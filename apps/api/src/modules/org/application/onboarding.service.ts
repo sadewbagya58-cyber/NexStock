@@ -253,6 +253,10 @@ export async function onboardBusinessAtomic(
 
   const rawBranchCode = input.request.firstBranchCode?.trim().toUpperCase();
   const branchCode = rawBranchCode && rawBranchCode.length > 0 ? rawBranchCode : 'MAIN';
+  const firstBranchPhone = input.request.firstBranchPhone?.trim() || null;
+  const firstBranchAddress = input.request.firstBranchAddress?.trim() || null;
+  const firstBranchCity = input.request.firstBranchCity?.trim() || null;
+  const firstBranchEmail = input.request.firstBranchEmail?.trim() || null;
 
   if (!/^[A-Z0-9_-]{1,32}$/.test(branchCode)) {
     throw new AppError({
@@ -315,6 +319,22 @@ export async function onboardBusinessAtomic(
           is_active: true,
         })
         .execute();
+
+      // 4b. Persist first branch extended metadata (Main Branch flag & contact info)
+      await appendAuditLog(trx, {
+        action: 'ORG_BRANCH_CREATED',
+        resourceType: 'BRANCH',
+        resourceId: branchId,
+        metadata: {
+          code: branchCode,
+          name: input.request.firstBranchName.trim(),
+          isMainBranch: true,
+          ...(firstBranchPhone ? { phone: firstBranchPhone } : {}),
+          ...(firstBranchAddress ? { address: firstBranchAddress } : {}),
+          ...(firstBranchCity ? { city: firstBranchCity } : {}),
+          ...(firstBranchEmail ? { email: firstBranchEmail } : {}),
+        },
+      });
 
       // 5. Create Default Warehouse for this Branch
       const warehouseId = generateUuidV7();
@@ -402,6 +422,10 @@ export async function onboardBusinessAtomic(
           currency,
           firstBranchName: input.request.firstBranchName,
           firstBranchCode: branchCode,
+          firstBranchPhone,
+          firstBranchAddress,
+          firstBranchCity,
+          firstBranchEmail,
           countryCode,
           timezone,
           ownerUserId: input.userId,

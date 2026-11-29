@@ -2842,6 +2842,10 @@ export async function getSyncCatalogPricingSnapshot(
   );
 
   let mainBranchId: string | null = branches[0]?.id ?? null;
+  const branchContactById = new Map<
+    string,
+    { address: string | null; phone: string | null; city: string | null; email: string | null }
+  >();
   for (const log of branchMainLogs) {
     if (!log.resource_id) continue;
     const meta =
@@ -2853,6 +2857,25 @@ export async function getSyncCatalogPricingSnapshot(
         mainBranchId = log.resource_id;
       }
     }
+    const contact = branchContactById.get(log.resource_id) ?? {
+      address: null,
+      phone: null,
+      city: null,
+      email: null,
+    };
+    if ('address' in meta) {
+      contact.address = typeof meta.address === 'string' && meta.address.trim() ? meta.address.trim() : null;
+    }
+    if ('phone' in meta) {
+      contact.phone = typeof meta.phone === 'string' && meta.phone.trim() ? meta.phone.trim() : null;
+    }
+    if ('city' in meta) {
+      contact.city = typeof meta.city === 'string' && meta.city.trim() ? meta.city.trim() : null;
+    }
+    if ('email' in meta) {
+      contact.email = typeof meta.email === 'string' && meta.email.trim() ? meta.email.trim() : null;
+    }
+    branchContactById.set(log.resource_id, contact);
   }
 
   const ruleMap = new Map(rules.map((r) => [r.product_id, r]));
@@ -3058,14 +3081,21 @@ export async function getSyncCatalogPricingSnapshot(
       email: cu.email ?? null,
       status: cu.status,
     })),
-    branches: branches.map((b) => ({
-      id: b.id,
-      code: b.code,
-      name: b.name,
-      isMainBranch: b.id === mainBranchId,
-      isActive: Boolean(b.is_active),
-      defaultWarehouseId: b.default_warehouse_id ?? null,
-    })),
+    branches: branches.map((b) => {
+      const contact = branchContactById.get(b.id);
+      return {
+        id: b.id,
+        code: b.code,
+        name: b.name,
+        isMainBranch: b.id === mainBranchId,
+        isActive: Boolean(b.is_active),
+        defaultWarehouseId: b.default_warehouse_id ?? null,
+        address: contact?.address ?? null,
+        phone: contact?.phone ?? null,
+        city: contact?.city ?? null,
+        email: contact?.email ?? null,
+      };
+    }),
     warehouses: warehouses.map((w) => ({
       id: w.id,
       branchId: w.branch_id ?? null,

@@ -1870,7 +1870,9 @@ export async function getBusinessReport(
   const shiftCashOut = cashAdjustments
     .filter(
       (ca) =>
-        ca.adjustment_type === 'CASH_OUT' || ca.adjustment_type === 'CASH_REFUND',
+        (ca.adjustment_type === 'CASH_OUT' || ca.adjustment_type === 'CASH_REFUND') &&
+        ca.pos_return_id == null &&
+        ca.source_type !== 'POS_RETURN',
     )
     .reduce((acc, ca) => acc + Number(ca.amount || 0), 0);
 

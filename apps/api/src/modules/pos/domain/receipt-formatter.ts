@@ -2,7 +2,13 @@ import type { ReceiptResponse } from '@nexstock/contracts';
 
 export interface FormatReceiptInput {
   readonly businessName: string;
+  readonly shopDisplayName?: string | null | undefined;
   readonly branchName: string;
+  readonly branchCode?: string | null | undefined;
+  readonly branchAddress?: string | null | undefined;
+  readonly branchPhone?: string | null | undefined;
+  readonly branchCity?: string | null | undefined;
+  readonly branchEmail?: string | null | undefined;
   readonly registerCode: string;
   readonly invoiceNumber: string;
   readonly cashierName: string;
@@ -69,7 +75,13 @@ export function formatReceiptData(input: FormatReceiptInput): ReceiptResponse {
 
   return {
     businessName: input.businessName,
+    ...(input.shopDisplayName !== undefined ? { shopDisplayName: input.shopDisplayName } : {}),
     branchName: input.branchName,
+    ...(input.branchCode !== undefined ? { branchCode: input.branchCode } : {}),
+    ...(input.branchAddress !== undefined ? { branchAddress: input.branchAddress } : {}),
+    ...(input.branchPhone !== undefined ? { branchPhone: input.branchPhone } : {}),
+    ...(input.branchCity !== undefined ? { branchCity: input.branchCity } : {}),
+    ...(input.branchEmail !== undefined ? { branchEmail: input.branchEmail } : {}),
     registerCode: input.registerCode,
     invoiceNumber: input.invoiceNumber,
     cashierName: input.cashierName,

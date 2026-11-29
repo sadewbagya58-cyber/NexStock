@@ -669,6 +669,13 @@ export function loadWasteLogManagementMigrationSql(): string {
   return sqlText;
 }
 
+export function loadQaProductQualityAndRefundReconciliationMigrationSql(): string {
+  const filename = '0035_qa_product_quality_and_refund_reconciliation.sql';
+  const sqlText = readFileSync(resolve(migrationsDir, filename), 'utf-8');
+  assertPostgresMigrationSqlCompatible(sqlText, filename);
+  return sqlText;
+}
+
 export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[] {
   return [
     {
@@ -908,6 +915,13 @@ export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[]
       name: '0034_waste_log_management',
       filename: '0034_waste_log_management.sql',
       sql: loadWasteLogManagementMigrationSql(),
+    },
+    {
+      dialect: 'postgres',
+      version: 35,
+      name: '0035_qa_product_quality_and_refund_reconciliation',
+      filename: '0035_qa_product_quality_and_refund_reconciliation.sql',
+      sql: loadQaProductQualityAndRefundReconciliationMigrationSql(),
     },
   ];
 }

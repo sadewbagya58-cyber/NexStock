@@ -293,6 +293,9 @@ export const ErrorCodeSchema = Type.Union([
   Type.Literal('POS_RETURN_DISPOSITION_EXCEEDS_QTY'),
   Type.Literal('POS_RETURN_DISPOSITION_EXCEEDS_PENDING'),
   Type.Literal('POS_SALE_HAS_RETURNS'),
+  Type.Literal('POS_NO_ACTIVE_SHIFT'),
+  Type.Literal('POS_RETURN_ALREADY_SETTLED'),
+  Type.Literal('POS_RETURN_INVALID_REFUND_SETTLEMENT'),
 ]);
 export type ErrorCode = Static<typeof ErrorCodeSchema>;
 
@@ -1957,6 +1960,9 @@ export const SalesInvoiceLineResponseSchema = Type.Object({
   priceUom: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   pricePerPriceUom: Type.Optional(Type.Union([DecimalMoneyStringSchema, Type.Null()])),
   entrySource: Type.Optional(Type.String()),
+  returnedBaseQty: Type.Optional(DecimalQuantityStringSchema),
+  remainingReturnableBaseQty: Type.Optional(DecimalQuantityStringSchema),
+  refundedAmount: Type.Optional(DecimalMoneyStringSchema),
 });
 export type SalesInvoiceLineResponse = Static<
   typeof SalesInvoiceLineResponseSchema
@@ -2010,6 +2016,18 @@ export const SalesInvoiceResponseSchema = Type.Object({
   createdAt: IsoTimestampSchema,
   voidedAt: Type.Union([IsoTimestampSchema, Type.Null()]),
   voidReason: Type.Union([Type.String(), Type.Null()]),
+  returnStatus: Type.Optional(
+    Type.Union([
+      Type.Literal('NOT_RETURNED'),
+      Type.Literal('PARTIALLY_RETURNED'),
+      Type.Literal('FULLY_RETURNED'),
+    ]),
+  ),
+  returnsCount: Type.Optional(Type.Integer({ minimum: 0 })),
+  totalReturnedAmount: Type.Optional(DecimalMoneyStringSchema),
+  netGrandTotal: Type.Optional(DecimalMoneyStringSchema),
+  hasPendingInspection: Type.Optional(Type.Boolean()),
+  latestReturnAt: Type.Optional(Type.Union([IsoTimestampSchema, Type.Null()])),
   lines: Type.Array(SalesInvoiceLineResponseSchema),
   payments: Type.Array(SalesPaymentResponseSchema),
 });
@@ -2105,6 +2123,9 @@ export const PrintableReceiptLineSchema = Type.Object({
   priceUom: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   pricePerPriceUom: Type.Optional(Type.Union([DecimalMoneyStringSchema, Type.Null()])),
   entrySource: Type.Optional(Type.String()),
+  returnedBaseQty: Type.Optional(DecimalQuantityStringSchema),
+  remainingReturnableBaseQty: Type.Optional(DecimalQuantityStringSchema),
+  refundedAmount: Type.Optional(DecimalMoneyStringSchema),
 });
 export type PrintableReceiptLine = Static<typeof PrintableReceiptLineSchema>;
 
@@ -2120,7 +2141,13 @@ export type PrintableReceiptPayment = Static<
 
 export const ReceiptResponseSchema = Type.Object({
   businessName: Type.String(),
+  shopDisplayName: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   branchName: Type.String(),
+  branchCode: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  branchAddress: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  branchPhone: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  branchCity: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  branchEmail: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   registerCode: Type.String(),
   invoiceNumber: Type.String(),
   cashierName: Type.String(),
@@ -2758,6 +2785,10 @@ export const OnboardBusinessRequestSchema = Type.Object(
     currency: CurrencyCodeSchema,
     firstBranchName: Type.String({ minLength: 2, maxLength: 160 }),
     firstBranchCode: Type.Optional(Type.String({ minLength: 1, maxLength: 32 })),
+    firstBranchPhone: Type.Optional(Type.Union([Type.String({ minLength: 3, maxLength: 40 }), Type.Null()])),
+    firstBranchAddress: Type.Optional(Type.Union([Type.String({ minLength: 3, maxLength: 300 }), Type.Null()])),
+    firstBranchCity: Type.Optional(Type.Union([Type.String({ maxLength: 100 }), Type.Null()])),
+    firstBranchEmail: Type.Optional(Type.Union([Type.String({ maxLength: 160 }), Type.Null()])),
     timezone: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
     countryCode: Type.Optional(Type.String({ pattern: '^[A-Z]{2}$' })),
   },
@@ -5040,6 +5071,14 @@ export const CreatePosReturnLineInputSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const PosReturnRefundStatusSchema = Type.Union([
+  Type.Literal('PAID'),
+  Type.Literal('PENDING'),
+  Type.Literal('RECORDED'),
+  Type.Literal('FAILED'),
+]);
+export type PosReturnRefundStatus = Static<typeof PosReturnRefundStatusSchema>;
+
 export const CreatePosReturnRequestSchema = Type.Object(
   {
     reason: Type.String({ minLength: 3, maxLength: 500 }),
@@ -5049,11 +5088,52 @@ export const CreatePosReturnRequestSchema = Type.Object(
       Type.Literal('CREDIT_ADJUSTMENT'),
       Type.Literal('OTHER'),
     ]),
+    shiftId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
+    registerId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
+    deferRefundPayout: Type.Optional(Type.Boolean()),
+    refundReference: Type.Optional(Type.Union([Type.String({ maxLength: 120 }), Type.Null()])),
     lines: Type.Array(CreatePosReturnLineInputSchema, { minItems: 1, maxItems: 50 }),
   },
   { additionalProperties: false },
 );
 export type CreatePosReturnRequest = Static<typeof CreatePosReturnRequestSchema>;
+
+export const SettlePosReturnRefundRequestSchema = Type.Object(
+  {
+    shiftId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
+    registerId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
+    refundMethod: Type.Optional(
+      Type.Union([
+        Type.Literal('CASH'),
+        Type.Literal('CARD'),
+        Type.Literal('CREDIT_ADJUSTMENT'),
+        Type.Literal('OTHER'),
+      ]),
+    ),
+    refundReference: Type.Optional(Type.Union([Type.String({ maxLength: 120 }), Type.Null()])),
+  },
+  { additionalProperties: false },
+);
+export type SettlePosReturnRefundRequest = Static<typeof SettlePosReturnRefundRequestSchema>;
+
+export const PosReturnDispositionEntryResponseSchema = Type.Object({
+  id: UuidSchema,
+  posReturnLineId: UuidSchema,
+  dispositionType: Type.Union([Type.Literal('RESTOCK'), Type.Literal('WASTE')]),
+  quantity: DecimalQuantityStringSchema,
+  uomCode: Type.String(),
+  normalizedBaseQty: DecimalQuantityStringSchema,
+  fromRestockedStock: Type.Boolean(),
+  wasteLogId: Type.Union([UuidSchema, Type.Null()]),
+  wasteNumber: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  ledgerEntryId: Type.Union([UuidSchema, Type.Null()]),
+  reasonCode: Type.Union([Type.String(), Type.Null()]),
+  notes: Type.Union([Type.String(), Type.Null()]),
+  actorUserId: UuidSchema,
+  actorUserName: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  createdAt: IsoTimestampSchema,
+});
+export type PosReturnDispositionEntryResponse = Static<typeof PosReturnDispositionEntryResponseSchema>;
 
 export const PosReturnLineResponseSchema = Type.Object({
   id: UuidSchema,
@@ -5087,13 +5167,23 @@ export const PosReturnResponseSchema = Type.Object({
   invoiceId: UuidSchema,
   branchId: UuidSchema,
   warehouseId: UuidSchema,
+  shiftId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
+  registerId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
+  cashAdjustmentId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
   returnNumber: Type.String(),
   reason: Type.String(),
   refundMethod: Type.String(),
+  refundStatus: Type.Optional(PosReturnRefundStatusSchema),
+  refundPaidAt: Type.Optional(Type.Union([IsoTimestampSchema, Type.Null()])),
+  refundPaidByUserId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
+  refundReference: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   totalRefundAmount: DecimalMoneyStringSchema,
   currencyCode: CurrencyCodeSchema,
+  createdByUserId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
+  createdByUserName: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   createdAt: IsoTimestampSchema,
   lines: Type.Array(PosReturnLineResponseSchema),
+  dispositions: Type.Optional(Type.Array(PosReturnDispositionEntryResponseSchema)),
   wasteLogIds: Type.Optional(Type.Array(UuidSchema)),
 });
 export type PosReturnResponse = Static<typeof PosReturnResponseSchema>;
@@ -5645,6 +5735,10 @@ export const SyncCatalogPricingResponseSchema = Type.Object({
         isMainBranch: Type.Boolean(),
         isActive: Type.Boolean(),
         defaultWarehouseId: Type.Union([UuidSchema, Type.Null()]),
+        address: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+        phone: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+        city: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+        email: Type.Optional(Type.Union([Type.String(), Type.Null()])),
       }),
     ),
   ),

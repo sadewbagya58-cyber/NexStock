@@ -514,6 +514,8 @@
     .modal-body {
       padding: 20px;
       overflow-y: auto;
+      overflow-x: hidden;
+      min-height: 0;
       flex: 1;
     }
     .modal-footer {
@@ -957,7 +959,32 @@
         grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)) !important;
       }
     }
+    .modal-grid-1-2 > *,
+    .modal-grid-2 > *,
+    .modal-grid-3 > *,
+    .modal-grid-uom-qty > *,
+    .modal-grid-move-row > * {
+      min-width: 0;
+    }
+    .onboard-form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    .onboard-form-grid > * {
+      min-width: 0;
+    }
+    .onboard-span-2 {
+      grid-column: span 2;
+    }
     @media (max-width: 640px) {
+      .onboard-form-grid {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+      .onboard-span-2 {
+        grid-column: span 1;
+      }
       .modal-grid-2,
       .modal-grid-1-2,
       .modal-grid-3,
@@ -1202,13 +1229,18 @@
     /* Responsive Package & Multi-UoM Editor & Barcode Management Grid (360px - 1920px) */
     .uom-conv-row {
       display: grid;
-      grid-template-columns: 90px minmax(110px, 1fr) 110px 130px auto auto auto;
-      gap: 8px;
+      grid-template-columns: minmax(66px, 82px) minmax(110px, 1.25fr) minmax(76px, 94px) minmax(88px, 108px) auto auto auto;
+      gap: 6px;
       align-items: center;
       padding: 8px 10px;
       background: var(--surface-bg);
       border: 1px solid var(--border-subtle);
       border-radius: 8px;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+    .uom-conv-row > * {
+      min-width: 0;
     }
     .barcode-add-grid {
       display: grid;
@@ -1457,14 +1489,21 @@
       .mobile-only {
         display: none !important;
       }
-      .desktop-only {
+      .desktop-only,
+      .desktop-table-container {
         display: block !important;
       }
+      .mobile-cards-container {
+        display: none !important;
+      }
+      main.main-content,
       main.content {
         margin: 0 !important;
         padding: 0 !important;
         width: 100% !important;
         max-width: 100% !important;
+        height: auto !important;
+        overflow: visible !important;
       }
       .card {
         border: 1px solid #d1d5db !important;
@@ -3555,10 +3594,23 @@
     }
     @media (max-width: 768px) {
       .waste-line-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      .waste-line-grid > div:nth-child(n+3) {
+        grid-column: span 2;
       }
       .waste-charts-grid {
         grid-template-columns: 1fr;
+      }
+      .modal-footer {
+        padding: 10px 12px !important;
+        gap: 6px !important;
+      }
+      .modal-footer .btn {
+        padding: 8px 10px;
+        font-size: 12px;
+        min-height: 38px;
       }
     }
   </style>
@@ -4150,11 +4202,32 @@
           state.plan = cachedM.status || cachedM.plan || 'TRIAL';
           state.timezone = cachedM.timezone || state.timezone;
           state.countryCode = cachedM.countryCode || cachedM.country || 'US';
-          const hq = (cachedM.branches || []).find(b => b.isHeadquarters) || (cachedM.branches || [])[0];
-          if (hq) {
-            state.branchId = hq.id;
-            state.branchName = hq.name;
-            state.warehouseId = hq.defaultWarehouseId || '';
+          const branchesList = Array.isArray(cachedM.branches) ? cachedM.branches : [];
+          let savedBootBranch = null;
+          try {
+            const rawBootBranch = (typeof localStorage !== 'undefined') ? localStorage.getItem(`nexstock_active_branch_${cachedM.tenantId}`) : null;
+            if (rawBootBranch) savedBootBranch = JSON.parse(rawBootBranch);
+          } catch {}
+          if (savedBootBranch && savedBootBranch.branchId === '' && state.allLocationsAccess) {
+            state.branchId = '';
+            state.branchName = 'All Branches';
+            state.warehouseId = '';
+          } else if (
+            savedBootBranch &&
+            savedBootBranch.branchId &&
+            (state.allLocationsAccess || (state.allowedBranchIds || []).includes(savedBootBranch.branchId))
+          ) {
+            const matchedBoot = branchesList.find(b => b.id === savedBootBranch.branchId);
+            state.branchId = matchedBoot ? matchedBoot.id : savedBootBranch.branchId;
+            state.branchName = matchedBoot ? matchedBoot.name : (savedBootBranch.branchName || 'Branch');
+            state.warehouseId = matchedBoot ? (matchedBoot.defaultWarehouseId || savedBootBranch.warehouseId || '') : (savedBootBranch.warehouseId || '');
+          } else {
+            const hq = branchesList.find(b => b.isMainBranch || b.isHeadquarters) || branchesList[0];
+            if (hq) {
+              state.branchId = hq.id;
+              state.branchName = hq.name;
+              state.warehouseId = hq.defaultWarehouseId || '';
+            }
           }
         }
       }
@@ -5619,6 +5692,10 @@
       state.currentBusinessReport = null;
       state.posCachedProducts = [];
       state.posProductsMap = new Map();
+      state.posCatalogWarehouseId = null;
+      state.posBatchesByProductId = new Map();
+      state.posCachedCategories = [];
+      window._productsCache = null;
       state.cart = [];
       state.registerId = '';
       state.registerCode = '';
@@ -5743,6 +5820,8 @@
     // Select Active Tenant Membership
     async function selectActiveTenant(membership) {
       const previousTenantId = state.tenantId;
+      const previousBranchId = state.branchId;
+      const previousWarehouseId = state.warehouseId;
       state.tenantId = membership.tenantId;
       if (previousTenantId && previousTenantId !== membership.tenantId) {
         clearTenantViewCache();
@@ -5799,6 +5878,23 @@
         state.branchName = state.allLocationsAccess ? 'All Branches' : 'Default Branch';
         state.warehouseId = '';
       }
+
+      // Clear cached POS/catalog state if active tenant, branch, or warehouse changed (DI-002)
+      if (
+        previousTenantId !== state.tenantId ||
+        previousBranchId !== state.branchId ||
+        previousWarehouseId !== state.warehouseId
+      ) {
+        state.posCachedProducts = [];
+        state.posProductsMap = new Map();
+        state.posCatalogWarehouseId = null;
+        state.posBatchesByProductId = new Map();
+        state.posCachedCategories = [];
+        state.cachedProducts = [];
+        window._productsCache = null;
+        clearTenantViewCache();
+      }
+      state._lastContextChangeKey = `${state.tenantId || ''}:${state.branchId || ''}:${state.warehouseId || ''}`;
 
       // Synchronize Topbar context immediately
       updateTopbarContext();
@@ -7693,8 +7789,8 @@
             <div id="onboardAlert" class="auth-alert auth-alert-error"></div>
 
             <form id="onboardForm" onsubmit="handleOnboardSubmit(event)">
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
-                <div class="form-group" style="grid-column: span 2;">
+              <div class="onboard-form-grid">
+                <div class="form-group onboard-span-2">
                   <label class="form-label" for="onboardBusinessName">Business / Company Legal Name *</label>
                   <input class="form-input" id="onboardBusinessName" type="text" required placeholder="e.g. Apex Retail Goods Inc.">
                 </div>
@@ -7764,6 +7860,14 @@
                   <label class="form-label" for="onboardBranchCode">Branch Code *</label>
                   <input class="form-input" id="onboardBranchCode" type="text" required value="MAIN-01" placeholder="MAIN-01">
                 </div>
+                <div class="form-group">
+                  <label class="form-label" for="onboardBranchPhone">First Branch Phone</label>
+                  <input class="form-input" id="onboardBranchPhone" type="tel" maxlength="40" placeholder="e.g. +1 555 234 5678">
+                </div>
+                <div class="form-group onboard-span-2">
+                  <label class="form-label" for="onboardBranchAddress">First Branch Address</label>
+                  <input class="form-input" id="onboardBranchAddress" type="text" maxlength="300" placeholder="Street address, city (shown on branch info &amp; receipts)">
+                </div>
               </div>
 
               <div style="background: var(--bg-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius); padding: 12px 16px; margin: 8px 0 20px; font-size: 12px; color: var(--text-secondary); line-height: 1.5;">
@@ -7794,8 +7898,21 @@
       const timezone = document.getElementById('onboardTimezone').value;
       const branchName = document.getElementById('onboardBranchName').value.trim();
       const branchCode = document.getElementById('onboardBranchCode').value.trim();
+      const branchPhone = document.getElementById('onboardBranchPhone')?.value.trim() || '';
+      const branchAddress = document.getElementById('onboardBranchAddress')?.value.trim() || '';
       const alertEl = document.getElementById('onboardAlert');
       const submitBtn = document.getElementById('onboardSubmitBtn');
+
+      if (branchPhone && branchPhone.length < 3) {
+        alertEl.textContent = 'First branch phone number must be at least 3 characters when provided.';
+        alertEl.style.display = 'block';
+        return;
+      }
+      if (branchAddress && branchAddress.length < 3) {
+        alertEl.textContent = 'First branch address must be at least 3 characters when provided.';
+        alertEl.style.display = 'block';
+        return;
+      }
 
       alertEl.style.display = 'none';
       submitBtn.disabled = true;
@@ -7823,6 +7940,8 @@
             timezone,
             firstBranchName: branchName,
             firstBranchCode: branchCode || undefined,
+            ...(branchPhone ? { firstBranchPhone: branchPhone } : {}),
+            ...(branchAddress ? { firstBranchAddress: branchAddress } : {}),
           })
         });
 
@@ -9461,7 +9580,7 @@
     function openCreateProductModal() {
       openModal({
         title: 'Create New Product',
-        maxWidth: '640px',
+        maxWidth: '820px',
         bodyHtml: `
           <div class="modal-grid-1-2">
             <div class="form-group">
@@ -9490,6 +9609,34 @@
               </select>
             </div>
           </div>
+          <div class="modal-grid-2">
+            <div class="form-group">
+              <label class="form-label">Purchase Cost (${escapeHtml(getTenantCurrency())}) * <span style="font-weight: 400; color: var(--text-secondary);">/ Base UoM</span></label>
+              <input type="number" step="${getCurrencyInputStep()}" class="form-input" id="newProdCost" value="${getCurrencyDefaultCost()}" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" id="newProdPriceLabel">Selling Price (${escapeHtml(getTenantCurrency())}) * <span id="newProdPriceUomBadge" style="font-weight: 400; color: var(--text-secondary);">/ PCS</span></label>
+              <input type="number" step="${getCurrencyInputStep()}" class="form-input" id="newProdPrice" value="${getCurrencyDefaultPrice()}" required>
+            </div>
+          </div>
+          <div class="form-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <label class="form-label" style="margin-bottom: 0;">Primary Barcode (Optional — Not required for weighted items)</label>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnGenNewProdBarcode" style="padding: 2px 8px; font-size: 11px;" onclick="generateBarcodeForInput('newProdBarcode', 'newProdBarcodeSymbology')">⚡ Generate</button>
+            </div>
+            <div style="display: grid; grid-template-columns: minmax(136px, 152px) minmax(0, 1fr); gap: 8px; align-items: stretch;">
+              <select class="form-select" id="newProdBarcodeSymbology" style="font-size: 12px; padding: 6px 8px;">
+                <option value="CODE128" selected>Code 128</option>
+                <option value="CODE39">Code 39</option>
+                <option value="EAN13">EAN-13</option>
+                <option value="EAN8">EAN-8</option>
+                <option value="UPCA">UPC-A</option>
+                <option value="UPCE">UPC-E</option>
+                <option value="ITF">ITF</option>
+              </select>
+              <input type="text" class="form-input" id="newProdBarcode" placeholder="Optional barcode">
+            </div>
+          </div>
           ${renderProductUomConfigHtml('newProd', null)}
           <div class="form-group">
             <label class="form-label">Product Image (Optional)</label>
@@ -9506,34 +9653,6 @@
               <input type="hidden" id="newProdImageUrl" value="">
             </div>
             <div id="newProdImageStatus" style="font-size: 11px; color: var(--text-secondary); margin-top: 4px; display: none;"></div>
-          </div>
-          <div class="form-group">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <label class="form-label" style="margin-bottom: 0;">Primary Barcode (Optional — Not required for weighted items)</label>
-              <button type="button" class="btn btn-secondary btn-sm" id="btnGenNewProdBarcode" style="padding: 1px 6px; font-size: 11px;" onclick="generateBarcodeForInput('newProdBarcode', 'newProdBarcodeSymbology')">⚡ Generate</button>
-            </div>
-            <div style="display: flex; gap: 6px;">
-              <select class="form-select" id="newProdBarcodeSymbology" style="width: 95px; font-size: 11px; padding: 4px;">
-                <option value="CODE128" selected>Code 128</option>
-                <option value="CODE39">Code 39</option>
-                <option value="EAN13">EAN-13</option>
-                <option value="EAN8">EAN-8</option>
-                <option value="UPCA">UPC-A</option>
-                <option value="UPCE">UPC-E</option>
-                <option value="ITF">ITF</option>
-              </select>
-              <input type="text" class="form-input" id="newProdBarcode" placeholder="Optional barcode" style="flex: 1;">
-            </div>
-          </div>
-          <div class="modal-grid-2">
-            <div class="form-group">
-              <label class="form-label">Purchase Cost (${escapeHtml(getTenantCurrency())}) * <span style="font-weight: 400; color: var(--text-secondary);">/ Base UoM</span></label>
-              <input type="number" step="${getCurrencyInputStep()}" class="form-input" id="newProdCost" value="${getCurrencyDefaultCost()}" required>
-            </div>
-            <div class="form-group">
-              <label class="form-label" id="newProdPriceLabel">Selling Price (${escapeHtml(getTenantCurrency())}) * <span id="newProdPriceUomBadge" style="font-weight: 400; color: var(--text-secondary);">/ PCS</span></label>
-              <input type="number" step="${getCurrencyInputStep()}" class="form-input" id="newProdPrice" value="${getCurrencyDefaultPrice()}" required>
-            </div>
           </div>
           <div class="form-group">
             <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer;">
@@ -9729,7 +9848,7 @@
 
       openModal({
         title: `Edit Product: ${escapeHtml(p.sku)}`,
-        maxWidth: '640px',
+        maxWidth: '820px',
         bodyHtml: `
           <div class="modal-grid-1-2">
             <div class="form-group">
@@ -9758,6 +9877,39 @@
               </select>
             </div>
           </div>
+          <div class="modal-grid-2">
+            <div class="form-group">
+              <label class="form-label">Purchase Cost (${escapeHtml(getTenantCurrency())}) *</label>
+              <input type="number" step="${getCurrencyInputStep()}" class="form-input" id="editProdCost" value="${cost}" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" id="editProdPriceLabel">Selling Price (${escapeHtml(getTenantCurrency())}) * <span id="editProdPriceUomBadge" style="font-weight: 400; color: var(--text-secondary);">/ ${priceUomDisplay}</span></label>
+              <input type="number" step="${getCurrencyInputStep()}" class="form-input" id="editProdPrice" value="${price}" required>
+            </div>
+          </div>
+          <div class="form-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <label class="form-label" style="margin-bottom: 0;">Primary Barcode (Optional)</label>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnGenEditProdBarcode" style="padding: 2px 8px; font-size: 11px;" onclick="generateBarcodeForInput('editProdBarcode', 'editProdBarcodeSymbology')">⚡ Generate</button>
+            </div>
+            <div style="display: grid; grid-template-columns: minmax(136px, 152px) minmax(0, 1fr); gap: 8px; align-items: stretch;">
+              <select class="form-select" id="editProdBarcodeSymbology" style="font-size: 12px; padding: 6px 8px;">
+                <option value="CODE128" selected>Code 128</option>
+                <option value="CODE39">Code 39</option>
+                <option value="EAN13">EAN-13</option>
+                <option value="EAN8">EAN-8</option>
+                <option value="UPCA">UPC-A</option>
+                <option value="UPCE">UPC-E</option>
+                <option value="ITF">ITF</option>
+              </select>
+              <input type="text" class="form-input" id="editProdBarcode" value="${escapeHtml(p.primaryBarcode || '')}" placeholder="Optional barcode">
+            </div>
+            <div style="margin-top: 6px; font-size: 12px;">
+              <a href="javascript:void(0)" onclick="closeModal(); openBarcodeLabelModal('${productId}');" style="color: var(--accent-primary); text-decoration: underline; font-weight: 500;">
+                🏷️ Manage Additional Barcodes &amp; Print Labels &rarr;
+              </a>
+            </div>
+          </div>
           ${renderProductUomConfigHtml('editProd', p)}
           <div class="form-group">
             <label class="form-label">Product Image (Optional)</label>
@@ -9775,39 +9927,6 @@
               <input type="hidden" id="editProdImageAction" value="keep">
             </div>
             <div id="editProdImageStatus" style="font-size: 11px; color: var(--text-secondary); margin-top: 4px; display: none;"></div>
-          </div>
-          <div class="form-group">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <label class="form-label" style="margin-bottom: 0;">Primary Barcode (Optional)</label>
-              <button type="button" class="btn btn-secondary btn-sm" id="btnGenEditProdBarcode" style="padding: 1px 6px; font-size: 11px;" onclick="generateBarcodeForInput('editProdBarcode', 'editProdBarcodeSymbology')">⚡ Generate</button>
-            </div>
-            <div style="display: flex; gap: 6px;">
-              <select class="form-select" id="editProdBarcodeSymbology" style="width: 95px; font-size: 11px; padding: 4px;">
-                <option value="CODE128" selected>Code 128</option>
-                <option value="CODE39">Code 39</option>
-                <option value="EAN13">EAN-13</option>
-                <option value="EAN8">EAN-8</option>
-                <option value="UPCA">UPC-A</option>
-                <option value="UPCE">UPC-E</option>
-                <option value="ITF">ITF</option>
-              </select>
-              <input type="text" class="form-input" id="editProdBarcode" value="${escapeHtml(p.primaryBarcode || '')}" placeholder="Optional barcode" style="flex: 1;">
-            </div>
-            <div style="margin-top: 6px; font-size: 12px;">
-              <a href="javascript:void(0)" onclick="closeModal(); openBarcodeLabelModal('${productId}');" style="color: var(--accent-primary); text-decoration: underline; font-weight: 500;">
-                🏷️ Manage Additional Barcodes &amp; Print Labels &rarr;
-              </a>
-            </div>
-          </div>
-          <div class="modal-grid-2">
-            <div class="form-group">
-              <label class="form-label">Purchase Cost (${escapeHtml(getTenantCurrency())}) *</label>
-              <input type="number" step="${getCurrencyInputStep()}" class="form-input" id="editProdCost" value="${cost}" required>
-            </div>
-            <div class="form-group">
-              <label class="form-label" id="editProdPriceLabel">Selling Price (${escapeHtml(getTenantCurrency())}) * <span id="editProdPriceUomBadge" style="font-weight: 400; color: var(--text-secondary);">/ ${priceUomDisplay}</span></label>
-              <input type="number" step="${getCurrencyInputStep()}" class="form-input" id="editProdPrice" value="${price}" required>
-            </div>
           </div>
           <div class="form-group">
             <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer;">
@@ -12485,12 +12604,16 @@
         batchEligibleOnly = false,
         initialProducts = [],
         onSelect = null,
+        branchIdGetter = null,
+        warehouseIdGetter = null,
+        autoFetchOnMount = true,
       } = config;
       const hiddenEl = document.getElementById(inputId);
       const searchEl = document.getElementById(`${inputId}_search`);
       const scanBtn = document.getElementById(`${inputId}_scanBtn`);
       const selectedBox = document.getElementById(`${inputId}_selectedBox`);
       const resultsEl = document.getElementById(`${inputId}_results`);
+      const wrapEl = document.getElementById(`${inputId}_pickerWrap`);
       if (!hiddenEl || !searchEl || !resultsEl) return;
 
       let items = Array.isArray(initialProducts) ? [...initialProducts] : [];
@@ -12503,8 +12626,12 @@
       let debounceTimer = null;
       let loading = false;
 
+      const getActiveBranchId = () => (typeof branchIdGetter === 'function' ? branchIdGetter() : '') || '';
+      const getActiveWarehouseId = () => (typeof warehouseIdGetter === 'function' ? warehouseIdGetter() : '') || state.warehouseId || '';
+
       const cacheProduct = (p) => {
         if (!p || !p.id) return;
+        if (typeof branchIdGetter === 'function') return;
         window._productsCache = window._productsCache || [];
         const idx = window._productsCache.findIndex(x => x.id === p.id);
         if (idx >= 0) window._productsCache[idx] = p;
@@ -12579,8 +12706,38 @@
         loading = true;
         renderResults();
         try {
+          const activeBranchId = getActiveBranchId();
+          const activeWarehouseId = getActiveWarehouseId();
+          const offlineMode = (typeof isDeviceOffline === 'function')
+            ? isDeviceOffline()
+            : (typeof navigator !== 'undefined' && navigator.onLine === false);
+
+          if (offlineMode && window.NexStockOfflineClient && state.tenantId && activeBranchId) {
+            const offData = await window.NexStockOfflineClient
+              .getPosProductsOffline(state.tenantId, activeBranchId, activeWarehouseId)
+              .catch(() => ({ products: [] }));
+            let offItems = Array.isArray(offData?.products) ? offData.products : [];
+            if (batchEligibleOnly) {
+              offItems = offItems.filter(p => p.trackingMode === 'BATCH' || p.trackingMode === 'BATCH_EXPIRY');
+            }
+            if (currentQuery) {
+              const q = currentQuery.toLowerCase();
+              offItems = offItems.filter(p =>
+                (p.name && p.name.toLowerCase().includes(q)) ||
+                (p.sku && p.sku.toLowerCase().includes(q)) ||
+                (p.primaryBarcode && p.primaryBarcode.toLowerCase().includes(q)) ||
+                (Array.isArray(p.barcodes) && p.barcodes.some(bc => String(bc.barcode || bc).toLowerCase().includes(q)))
+              );
+            }
+            items = offItems;
+            nextCursor = null;
+            hasMore = false;
+            return;
+          }
+
           const params = new URLSearchParams();
           params.set('limit', '25');
+          if (activeBranchId) params.set('branchId', activeBranchId);
           if (currentQuery) params.set('search', currentQuery);
           if (append && nextCursor) params.set('cursor', nextCursor);
           const res = await apiFetch(`/v1/products?${params.toString()}`, { silent: true }).catch(() => ({ data: [], pageInfo: {} }));
@@ -12601,23 +12758,37 @@
       const resolveScanOrFirst = async () => {
         const raw = searchEl.value.trim();
         if (!raw) return fetchPage(false);
-        // Try hybrid resolver endpoint if available (Phase 2), else exact barcode/SKU match via search
-        try {
-          const resolved = await apiFetch('/v1/barcodes/resolve', {
-            method: 'POST',
-            silent: true,
-            body: JSON.stringify({ code: raw, warehouseId: state.warehouseId || undefined, context: 'INVENTORY' })
-          }).catch(() => null);
-          if (resolved?.product && (!batchEligibleOnly || resolved.product.trackingMode === 'BATCH' || resolved.product.trackingMode === 'BATCH_EXPIRY')) {
-            selectProduct(resolved.product);
-            return;
-          }
-        } catch {}
+        const activeBranchId = getActiveBranchId();
+        const activeWarehouseId = getActiveWarehouseId();
+        const offlineMode = (typeof isDeviceOffline === 'function')
+          ? isDeviceOffline()
+          : (typeof navigator !== 'undefined' && navigator.onLine === false);
+
+        if (!offlineMode) {
+          try {
+            const resolved = await apiFetch('/v1/barcodes/resolve', {
+              method: 'POST',
+              silent: true,
+              body: JSON.stringify({
+                rawBarcode: raw,
+                ...(activeBranchId ? { branchId: activeBranchId } : {}),
+                ...(activeWarehouseId ? { warehouseId: activeWarehouseId } : {}),
+                context: 'INVENTORY'
+              })
+            }).catch(() => null);
+            if (resolved?.product && (!batchEligibleOnly || resolved.product.trackingMode === 'BATCH' || resolved.product.trackingMode === 'BATCH_EXPIRY')) {
+              selectProduct(resolved.product);
+              return;
+            }
+          } catch {}
+        }
         currentQuery = raw;
         await fetchPage(false);
+        const rawLower = raw.toLowerCase();
         const exact = items.find(p =>
-          (p.primaryBarcode && p.primaryBarcode.toLowerCase() === raw.toLowerCase()) ||
-          (p.sku && p.sku.toLowerCase() === raw.toLowerCase())
+          (p.primaryBarcode && p.primaryBarcode.toLowerCase() === rawLower) ||
+          (p.sku && p.sku.toLowerCase() === rawLower) ||
+          (Array.isArray(p.barcodes) && p.barcodes.some(bc => String(bc.barcode || bc).toLowerCase() === rawLower))
         );
         if (exact) {
           selectProduct(exact);
@@ -12626,9 +12797,37 @@
         }
       };
 
+      const controller = {
+        reset: () => {
+          items = [];
+          nextCursor = null;
+          hasMore = false;
+          currentQuery = '';
+          searchEl.value = '';
+          hiddenEl.value = '';
+          renderSelected(null);
+          resultsEl.style.display = 'none';
+          resultsEl.innerHTML = '';
+        },
+        collapse: () => {
+          resultsEl.style.display = 'none';
+        },
+        refresh: () => fetchPage(false),
+      };
+      if (wrapEl) {
+        wrapEl._pickerController = controller;
+      }
+
       searchEl.onfocus = () => {
         if (items.length === 0) fetchPage(false);
         else renderResults();
+      };
+      searchEl.onblur = () => {
+        setTimeout(() => {
+          if (wrapEl && !wrapEl.contains(document.activeElement)) {
+            resultsEl.style.display = 'none';
+          }
+        }, 180);
       };
       searchEl.oninput = () => {
         currentQuery = searchEl.value.trim();
@@ -12646,8 +12845,11 @@
         scanBtn.onclick = () => resolveScanOrFirst();
       }
 
-      // Eagerly fetch first clean page so large catalogs don't depend on stale caches
-      fetchPage(false);
+      // Eagerly fetch only when requested (disabled for mobile-first Record Waste drawer)
+      if (autoFetchOnMount) {
+        fetchPage(false);
+      }
+      return controller;
     }
 
     async function openRecordStockMovementModal() {
@@ -13480,17 +13682,20 @@
         if (showFeedback) showToast('Cannot refresh snapshot while offline — using local stored data.', 'warning');
         return null;
       }
+      const targetBranchId = state.branchId;
+      const targetWarehouseId = state.warehouseId || '';
       const syncBtn = document.getElementById('btnSyncOfflineSnapshot');
       if (syncBtn) { syncBtn.disabled = true; syncBtn.innerText = 'Syncing...'; }
       try {
-        const snap = await apiFetch(`/v1/sync/catalog-pricing?branchId=${encodeURIComponent(state.branchId)}`, { silent: true });
+        const snap = await apiFetch(`/v1/sync/catalog-pricing?branchId=${encodeURIComponent(targetBranchId)}`, { silent: true });
         if (snap && snap.tenantId) {
           const res = await window.NexStockOfflineClient.ingestServerSnapshot({
             tenantId: state.tenantId,
-            branchId: state.branchId,
-            warehouseId: state.warehouseId || '',
+            branchId: targetBranchId,
+            warehouseId: targetWarehouseId,
             snapshot: snap,
           });
+          if (state.branchId !== targetBranchId) return res;
           if (Array.isArray(snap.customers) && snap.customers.length > 0) {
             state.cachedCustomers = snap.customers;
           }
@@ -13656,10 +13861,16 @@
       const list = await window.NexStockOfflineClient.listLocalInvoices(state.tenantId, state.branchId);
       const found = list.find(x => x.invoiceId === invoiceId || x.id === invoiceId);
       if (!found) return showToast('Local receipt not found', 'error');
+      const cachedBr = (state.cachedBranches || []).find(b => b.id === (found.branchId || state.branchId)) || null;
       const receiptData = {
         invoiceNumber: found.invoiceNumber,
         businessName: state.tenantName || 'NexStock Retail',
-        branchName: state.branchName || 'Main Store',
+        shopDisplayName: found.shopDisplayName || state.tenantBranding?.shopDisplayName || null,
+        branchName: found.branchName || cachedBr?.name || state.branchName || 'Main Store',
+        branchCode: cachedBr?.code || null,
+        branchAddress: found.branchAddress || cachedBr?.address || null,
+        branchPhone: found.branchPhone || cachedBr?.phone || null,
+        branchCity: found.branchCity || cachedBr?.city || null,
         registerCode: state.registerCode || 'OFFLINE-REG',
         cashierName: state.fullName || 'Cashier',
         formattedTimestamp: new Date(found.createdAt).toLocaleString(),
@@ -13734,6 +13945,7 @@
     async function renderPosCheckoutView(options = {}) {
       const container = document.getElementById('mainContainer');
       const renderSeq = state.viewRenderSeq;
+      let requestedBranchId = state.branchId || '';
       const requestedRegisterId = state.registerId || null;
       const isRegisterSwitch = Boolean(options?.registerSwitched);
       try {
@@ -13741,6 +13953,7 @@
         let posBranches = (state.cachedBranches || []).filter(b => b.isActive !== false);
         if (posBranches.length === 0 || !state.branchId || !state.warehouseId) {
           const bRes = await apiFetch('/v1/org/branches?status=ACTIVE', { silent: true }).catch(() => ({ items: [] }));
+          if (!isCurrentViewRender('pos-checkout', renderSeq)) return;
           const loaded = (Array.isArray(bRes?.items) ? bRes.items : (Array.isArray(bRes) ? bRes : [])).filter(b => b.isActive !== false);
           if (loaded.length > 0) {
             posBranches = loaded;
@@ -13751,6 +13964,7 @@
             state.branchId = preferred.id;
             state.branchName = preferred.name;
             state.warehouseId = preferred.defaultWarehouseId || '';
+            requestedBranchId = state.branchId;
             updateTopbarContext();
           } else if (state.branchId && !state.warehouseId) {
             const matched = posBranches.find(b => b.id === state.branchId);
@@ -13760,6 +13974,8 @@
             }
           }
         }
+        const targetBranchId = state.branchId || '';
+        const targetWarehouseId = state.warehouseId || '';
 
         // Parallel register, shift, product, and category retrieval (BUG-066 Waterfall Optimization)
         let registers = state.cachedRegisters || [];
@@ -13814,8 +14030,9 @@
           batchesPromise
         ]);
 
-        // Race-condition guard (BUG-089): ignore stale async completion if user switched registers or views meanwhile
+        // Race-condition guard (BUG-089 & DI-002): ignore stale async completion if user switched branches, registers or views meanwhile
         if (!isCurrentViewRender('pos-checkout', renderSeq) || !container) return;
+        if ((state.branchId || '') !== targetBranchId || (state.warehouseId || '') !== targetWarehouseId) return;
         if (requestedRegisterId && state.registerId !== requestedRegisterId) return;
 
         registers = Array.isArray(regRes) ? regRes : (regRes?.data || []);
@@ -13842,17 +14059,17 @@
         const categories = Array.isArray(catRes) ? catRes : (catRes?.data || []);
         state.cachedCategories = categories;
 
-        // Offline Fallback & Restart Recovery (Phase 9.2 - 9.4)
+        // Offline Fallback ONLY when truly offline (never mask an online empty branch catalog with stale/other-branch snapshot)
         let products = Array.isArray(productsRes) ? productsRes : (productsRes?.data || productsRes?.items || []);
         let offlineLoadedData = null;
-        if ((isDeviceOffline() || products.length === 0) && window.NexStockOfflineClient && state.tenantId && state.branchId) {
+        if (isDeviceOffline() && window.NexStockOfflineClient && state.tenantId && state.branchId) {
           try {
             offlineLoadedData = await window.NexStockOfflineClient.getPosProductsOffline(
               state.tenantId,
               state.branchId,
               state.warehouseId || ''
             );
-            if (offlineLoadedData && offlineLoadedData.products && offlineLoadedData.products.length > 0 && (isDeviceOffline() || products.length === 0)) {
+            if (offlineLoadedData && offlineLoadedData.products && offlineLoadedData.products.length > 0) {
               products = offlineLoadedData.products;
               if (categories.length === 0 && offlineLoadedData.categories.length > 0) {
                 state.cachedCategories = offlineLoadedData.categories;
@@ -15599,6 +15816,14 @@
       doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>NexStock Print</title><style>* { box-sizing: border-box; margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; } html, body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #000; background: #fff; } ${pageStyles}</style></head><body>${printableHtml}</body></html>`);
       doc.close();
 
+      const cleanupDynamicPrintArtifacts = () => {
+        try {
+          if (dynamicStyle) dynamicStyle.textContent = '';
+          if (printMount) printMount.innerHTML = '';
+        } catch {}
+      };
+      window.addEventListener('afterprint', cleanupDynamicPrintArtifacts, { once: true });
+
       const isAndroidMobile = /Android/i.test(navigator.userAgent || '');
       setTimeout(() => {
         try {
@@ -15606,14 +15831,50 @@
             window.focus();
             window.print();
           } else {
+            printFrame.contentWindow?.addEventListener?.('afterprint', cleanupDynamicPrintArtifacts, { once: true });
             printFrame.contentWindow.focus();
             printFrame.contentWindow.print();
           }
         } catch (e) {
           window.print();
         }
+        setTimeout(cleanupDynamicPrintArtifacts, 2500);
       }, 200);
     }
+
+    function getBarcodeLabelShopHeaderHtml(spec = null, forPrint = false) {
+      const branding = state.tenantBranding || {};
+      const shopName = branding.shopDisplayName || state.tenantName || 'NexStock Store';
+      const logoUrl = branding.logoUrl ? resolveMediaUrl(branding.logoUrl) : '';
+      const logoH = (spec && spec.logoH) ? spec.logoH : '14px';
+      if (forPrint) {
+        return `
+          <div class="shop-label-header">
+            ${logoUrl ? `<img src="${escapeHtml(logoUrl)}" alt="" style="height:${logoH}; max-width:14mm; object-fit:contain;" onerror="this.style.display='none'" />` : ''}
+            <span class="shop-label-store">${escapeHtml(shopName)}</span>
+          </div>
+        `;
+      }
+      return `
+        <div class="shop-label-header">
+          ${logoUrl ? `<img src="${escapeHtml(logoUrl)}" alt="Shop Logo" class="shop-label-logo" onerror="this.style.display='none'" />` : ''}
+          <span>${escapeHtml(shopName)}</span>
+        </div>
+      `;
+    }
+
+    function updateBarcodeLabelPreviewFormat() {
+      const fmtSel = document.getElementById('labelPrintFormat');
+      const card = document.getElementById('printableBarcodeLabel');
+      const badge = document.getElementById('previewLabelFormatBadge');
+      if (!fmtSel || !card) return;
+      const spec = getLabelFormatSpec(fmtSel.value || 'THERMAL_50X30');
+      if (badge) {
+        badge.textContent = spec.isA4Grid ? 'A4 Grid (63.5 × 38.1 mm)' : `${spec.w} × ${spec.h}`;
+      }
+      card.setAttribute('data-format', fmtSel.value || 'THERMAL_50X30');
+    }
+    window.updateBarcodeLabelPreviewFormat = updateBarcodeLabelPreviewFormat;
 
     function getLabelFormatSpec(format) {
       const specs = {
@@ -15655,6 +15916,7 @@
 
       const singleLabelCard = `
         <div class="print-label-item batch-print-item">
+          ${getBarcodeLabelShopHeaderHtml(spec, true)}
           <div class="print-sku">${escapeHtml(p.sku)} &bull; ${escapeHtml(p.baseUom || 'PCS')}</div>
           <div class="print-name">${escapeHtml(p.name)}</div>
           <div class="print-barcode">${svg}</div>
@@ -15671,6 +15933,8 @@
           html, body { width: ${spec.w}; margin: 0; padding: 0; }
           .print-label-item { width: ${spec.w}; height: ${spec.h}; max-height: ${spec.h}; padding: ${spec.pad}; box-sizing: border-box; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; align-items: center; text-align: center; page-break-inside: avoid; break-inside: avoid; }
           .print-label-item:not(:last-child) { page-break-after: always; break-after: page; }
+          .shop-label-header { width: 100%; font-weight: 800; font-size: ${spec.headerPt}; line-height: 1.05; border-bottom: 0.5px solid #000; padding-bottom: 0.4mm; margin-bottom: 0.3mm; display: flex; align-items: center; justify-content: center; gap: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+          .shop-label-store { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
           .print-sku { font-size: ${spec.metaPt}; font-weight: 700; text-transform: uppercase; line-height: 1.05; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-name { font-size: ${spec.prodPt}; font-weight: 700; line-height: 1.1; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-barcode { width: 100%; display: flex; justify-content: center; align-items: center; overflow: hidden; }
@@ -15684,6 +15948,8 @@
           html, body { width: 210mm; margin: 0; padding: 0; }
           .print-sheet-grid { display: grid; grid-template-columns: repeat(3, ${spec.w}); grid-auto-rows: ${spec.h}; gap: 0mm 2.5mm; justify-content: center; }
           .print-label-item { width: ${spec.w}; height: ${spec.h}; max-height: ${spec.h}; border: 0.5px dashed #bbb; padding: ${spec.pad}; box-sizing: border-box; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; align-items: center; text-align: center; page-break-inside: avoid; break-inside: avoid; }
+          .shop-label-header { width: 100%; font-weight: 800; font-size: ${spec.headerPt}; line-height: 1.05; border-bottom: 0.5px solid #000; padding-bottom: 0.4mm; margin-bottom: 0.3mm; display: flex; align-items: center; justify-content: center; gap: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+          .shop-label-store { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
           .print-sku { font-size: ${spec.metaPt}; font-weight: 700; text-transform: uppercase; line-height: 1.05; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-name { font-size: ${spec.prodPt}; font-weight: 700; line-height: 1.1; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-barcode { width: 100%; display: flex; justify-content: center; align-items: center; overflow: hidden; }
@@ -15771,7 +16037,12 @@
           <!-- Printable Label Preview & Output Configuration -->
           <div class="card" style="margin-bottom: 16px; background: var(--surface-bg);">
             <div style="display: flex; gap: 16px; align-items: center; flex-wrap: wrap;">
-              <div class="barcode-label-card" id="printableBarcodeLabel" style="flex: 1; min-width: 200px; margin: 0;">
+              <div class="barcode-label-card" id="printableBarcodeLabel" data-format="THERMAL_50X30" style="flex: 1; min-width: 200px; margin: 0;">
+                <div style="display:flex; justify-content:space-between; align-items:center; font-size:10px; color:#64748b; margin-bottom:4px;">
+                  <span>Label Preview</span>
+                  <span id="previewLabelFormatBadge">50mm &times; 30mm</span>
+                </div>
+                ${getBarcodeLabelShopHeaderHtml(null, false)}
                 <div class="barcode-label-sku" id="previewLabelMeta">${escapeHtml(p.sku)} &bull; ${escapeHtml(primaryBarcodeObj?.uomCode || p.baseUom || 'PCS')}${primaryBarcodeObj?.intakeCode ? ` &bull; ${escapeHtml(primaryBarcodeObj.intakeCode)}` : ''}</div>
                 <div class="barcode-label-title" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
                 <div class="barcode-svg-container" id="previewLabelSvg">
@@ -15783,7 +16054,7 @@
                 <div style="font-weight: 600; font-size: 13px;">🖨️ Label &amp; Batch Print Setup</div>
                 <div>
                   <label class="form-label" style="font-size: 11px; margin-bottom: 2px;">Printer / Sheet Layout</label>
-                  <select class="form-select" id="labelPrintFormat" style="font-size: 12px; padding: 5px;">
+                  <select class="form-select" id="labelPrintFormat" style="font-size: 12px; padding: 5px;" onchange="updateBarcodeLabelPreviewFormat()">
                     <option value="THERMAL_50X30" selected>Thermal 50 &times; 30 mm</option>
                     <option value="THERMAL_40X30">Thermal 40 &times; 30 mm</option>
                     <option value="THERMAL_50X40">Thermal 50 &times; 40 mm</option>
@@ -16012,6 +16283,7 @@
         });
         const card = `
           <div class="print-label-item batch-print-item">
+            ${getBarcodeLabelShopHeaderHtml(spec, true)}
             <div class="print-sku">${escapeHtml(p.sku)} &bull; ${escapeHtml(uom)}${escapeHtml(refTag)}</div>
             <div class="print-name">${escapeHtml(p.name)}</div>
             <div class="print-barcode">${svg}</div>
@@ -16029,6 +16301,8 @@
           html, body { width: ${spec.w}; margin: 0; padding: 0; }
           .print-label-item { width: ${spec.w}; height: ${spec.h}; max-height: ${spec.h}; padding: ${spec.pad}; box-sizing: border-box; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; align-items: center; text-align: center; page-break-inside: avoid; break-inside: avoid; }
           .print-label-item:not(:last-child) { page-break-after: always; break-after: page; }
+          .shop-label-header { width: 100%; font-weight: 800; font-size: ${spec.headerPt}; line-height: 1.05; border-bottom: 0.5px solid #000; padding-bottom: 0.4mm; margin-bottom: 0.3mm; display: flex; align-items: center; justify-content: center; gap: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+          .shop-label-store { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
           .print-sku { font-size: ${spec.metaPt}; font-weight: 700; text-transform: uppercase; line-height: 1.05; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-name { font-size: ${spec.prodPt}; font-weight: 700; line-height: 1.1; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-barcode { width: 100%; display: flex; justify-content: center; align-items: center; overflow: hidden; }
@@ -16041,6 +16315,8 @@
           html, body { width: 210mm; margin: 0; padding: 0; }
           .print-sheet-grid { display: grid; grid-template-columns: repeat(3, ${spec.w}); grid-auto-rows: ${spec.h}; gap: 0mm 2.5mm; justify-content: center; }
           .print-label-item { width: ${spec.w}; height: ${spec.h}; max-height: ${spec.h}; border: 0.5px dashed #bbb; padding: ${spec.pad}; box-sizing: border-box; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; align-items: center; text-align: center; page-break-inside: avoid; break-inside: avoid; }
+          .shop-label-header { width: 100%; font-weight: 800; font-size: ${spec.headerPt}; line-height: 1.05; border-bottom: 0.5px solid #000; padding-bottom: 0.4mm; margin-bottom: 0.3mm; display: flex; align-items: center; justify-content: center; gap: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+          .shop-label-store { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
           .print-sku { font-size: ${spec.metaPt}; font-weight: 700; text-transform: uppercase; line-height: 1.05; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-name { font-size: ${spec.prodPt}; font-weight: 700; line-height: 1.1; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-barcode { width: 100%; display: flex; justify-content: center; align-items: center; overflow: hidden; }
@@ -18303,6 +18579,23 @@
 
     // Isolated Receipt Printer (BUG-028 / Android Concrete Thermal Dimensions)
     const activeReceiptPrintOps = new Set();
+    function buildReceiptBranchContactHtml(receipt, opts = {}) {
+      const subFont = opts.fontSize || '11px';
+      const subColor = opts.color || 'inherit';
+      const brName = receipt?.branchName || state.branchName || 'Main Store';
+      const city = receipt?.branchCity ? String(receipt.branchCity).trim() : '';
+      const addr = receipt?.branchAddress ? String(receipt.branchAddress).trim() : '';
+      const phone = receipt?.branchPhone ? String(receipt.branchPhone).trim() : '';
+      const addrLine = addr
+        ? (city && !addr.toLowerCase().includes(city.toLowerCase()) ? `${addr}, ${city}` : addr)
+        : city;
+      return `
+        <div style="font-size:${subFont}; color:${subColor};">${escapeHtml(brName)}</div>
+        ${addrLine ? `<div style="font-size:${subFont}; color:${subColor};">${escapeHtml(addrLine)}</div>` : ''}
+        ${phone ? `<div style="font-size:${subFont}; color:${subColor};">Tel: ${escapeHtml(phone)}</div>` : ''}
+      `;
+    }
+
     function printReceiptInvoice(saleId) {
       if (activeReceiptPrintOps.has(saleId)) return;
       const receipt = cachedReceipts.get(saleId);
@@ -18330,7 +18623,8 @@
       const receiptCurr = receipt.currencyCode || receipt.currency || getTenantCurrency();
       const lineCount = (receipt.lines || []).length;
       const payCount = (receipt.payments || []).length;
-      const estThermalHeightMm = Math.max(110, 74 + lineCount * 10 + payCount * 7);
+      const contactExtraMm = (receipt.branchAddress ? 6 : 0) + (receipt.branchPhone ? 5 : 0);
+      const estThermalHeightMm = Math.max(115, 76 + contactExtraMm + lineCount * 10 + payCount * 7);
 
       let pageStyles = '';
       let printableHtml = '';
@@ -18390,8 +18684,8 @@
           <div class="a4-invoice">
             <div class="a4-header">
               <div>
-                <div class="a4-brand">${escapeHtml(receipt.businessName || state.tenantName || 'NexStock Retail')}</div>
-                <div style="font-size: 12px; color: #555;">${escapeHtml(receipt.branchName || state.branchName || 'Main Store')}</div>
+                <div class="a4-brand">${escapeHtml(receipt.shopDisplayName || receipt.businessName || state.tenantName || 'NexStock Retail')}</div>
+                ${buildReceiptBranchContactHtml(receipt, { fontSize: '12px', color: '#555' })}
               </div>
               <div style="text-align: right;">
                 <div class="a4-title">SALES RECEIPT</div>
@@ -18456,8 +18750,8 @@
         printableHtml = `
           <div class="thermal-receipt-sheet">
             <div class="receipt-center">
-              <div class="receipt-bold" style="font-size: 14px;">${escapeHtml(receipt.businessName || state.tenantName || 'NexStock Retail')}</div>
-              <div>${escapeHtml(receipt.branchName || state.branchName || 'Main Store')}</div>
+              <div class="receipt-bold" style="font-size: 14px;">${escapeHtml(receipt.shopDisplayName || receipt.businessName || state.tenantName || 'NexStock Retail')}</div>
+              ${buildReceiptBranchContactHtml(receipt, { fontSize: '11px' })}
               <div style="font-size: 10px;">Reg: ${escapeHtml(receipt.registerCode || state.registerCode || 'REG-01')} | Cashier: ${escapeHtml(receipt.cashierName || state.fullName || 'Cashier')}</div>
             </div>
             <div class="receipt-divider"></div>
@@ -18601,8 +18895,8 @@
               </div>
             ` : ''}
             <div class="receipt-center">
-              <div class="receipt-bold" style="font-size: 15px;">${escapeHtml(receipt.businessName || state.tenantName || 'NexStock Retail')}</div>
-              <div style="font-size: 11px;">${escapeHtml(receipt.branchName || state.branchName || 'Main Store')}</div>
+              <div class="receipt-bold" style="font-size: 15px;">${escapeHtml(receipt.shopDisplayName || receipt.businessName || state.tenantName || 'NexStock Retail')}</div>
+              ${buildReceiptBranchContactHtml(receipt, { fontSize: '11px' })}
               <div style="font-size: 11px;">Register: ${escapeHtml(receipt.registerCode || state.registerCode || 'REG-01')} | Cashier: ${escapeHtml(receipt.cashierName || state.fullName || 'Cashier')}</div>
             </div>
             <div class="receipt-divider"></div>
@@ -18741,11 +19035,18 @@
       });
 
       try {
-        const [sale, existingReturns, wasteReasons] = await Promise.all([
+        const [sale, existingReturns, wasteReasons, branchActiveShift] = await Promise.all([
           apiFetch(`/v1/pos/sales/${saleId}`),
           apiFetch(`/v1/pos/sales/${saleId}/returns`, { silent: true }).catch(() => ({ data: [] })),
-          loadCachedWasteReasons()
+          loadCachedWasteReasons(),
+          apiFetch(`/v1/pos/shifts/active?branchId=${encodeURIComponent(state.branchId || '')}`, { silent: true }).catch(() => null)
         ]);
+        const effectiveShift = (branchActiveShift && branchActiveShift.status === 'OPEN' && branchActiveShift.branchId === sale.branchId)
+          ? branchActiveShift
+          : (state.activeShift && state.activeShift.status === 'OPEN' && state.activeShift.branchId === sale.branchId ? state.activeShift : null);
+        state._posReturnContextShift = effectiveShift;
+        state._posReturnSaleBranchId = sale.branchId;
+        state._posReturnSaleRegisterId = sale.registerId || state.registerId || null;
         const returnsList = Array.isArray(existingReturns) ? existingReturns : (existingReturns?.data || []);
         const priorByLine = new Map();
         for (const r of returnsList) {
@@ -18773,9 +19074,12 @@
               Select lines to return. Choose <strong>RESTOCK</strong> (resellable), <strong>DAMAGED</strong> (auto-log Customer Return Waste without double deduction), <strong>PENDING_INSPECTION</strong> (inspect later), or <strong>SPLIT</strong> (e.g. 7 Restock + 3 Waste).
             </div>
             ${returnsList.length > 0 ? `
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 12px; border-radius:8px; border:1px solid var(--border-subtle); background:var(--bg-primary); margin-bottom:10px; font-size:12px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:8px 12px; border-radius:8px; border:1px solid var(--border-subtle); background:var(--bg-primary); margin-bottom:10px; font-size:12px;">
                 <span><strong>${returnsList.length} prior return(s)</strong> recorded on this invoice.${hasPendingReturns ? ' You can inspect or reclassify returned items.' : ''}</span>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="openSaleReturnInspectionList('${saleId}')">Inspect / Dispose Prior Returns</button>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="openSaleReturnDetailsModal('${saleId}')">Return History &amp; Audit</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="openSaleReturnInspectionList('${saleId}')">Inspect / Dispose</button>
+                </div>
               </div>
             ` : ''}
             <div id="posReturnLinesContainer">
@@ -18854,7 +19158,7 @@
             <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 10px; margin-top: 10px;">
               <div class="form-group">
                 <label class="form-label">Refund Method *</label>
-                <select class="form-select" id="posReturnMethod">
+                <select class="form-select" id="posReturnMethod" onchange="refreshPosReturnCashShiftPanel()">
                   <option value="CASH" selected>CASH</option>
                   <option value="CARD">CARD</option>
                   <option value="CREDIT_ADJUSTMENT">CREDIT_ADJUSTMENT</option>
@@ -18865,6 +19169,20 @@
                 <label class="form-label">Return Audit Reason *</label>
                 <input type="text" class="form-input" id="posReturnReason" placeholder="e.g. Customer returned unopened portion" required>
               </div>
+            </div>
+            <div id="posReturnCashShiftPanel" style="padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--bg-primary); font-size: 12px; margin-top: 4px;">
+              ${effectiveShift ? `
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                  <span>💵 Active Open Shift Linked: <strong>${escapeHtml(effectiveShift.registerCode || state.registerCode || 'Register')}</strong> &bull; Cash refund deducts automatically from expected drawer cash.</span>
+                  <span class="badge-pill badge-green">SHIFT OPEN</span>
+                </div>
+              ` : `
+                <div style="color: var(--status-warning); font-weight: 600; margin-bottom: 4px;">⚠️ No active OPEN shift detected for this sale's branch</div>
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                  <input type="checkbox" id="posReturnDeferPayout" checked>
+                  <span>Record cash refund as <strong>Pending Payout</strong> (settle from drawer once a shift is open)</span>
+                </label>
+              `}
             </div>
           `,
           footerHtml: `
@@ -18942,27 +19260,225 @@
         return showToast('Waste description is required when reason is OTHER', 'error');
       }
 
+      const deferPayout = Boolean(document.getElementById('posReturnDeferPayout')?.checked);
+      const linkedShiftId = (refundMethod === 'CASH' && !deferPayout && state._posReturnContextShift?.id)
+        ? state._posReturnContextShift.id
+        : null;
+      const linkedRegisterId = state._posReturnContextShift?.registerId || state._posReturnSaleRegisterId || state.registerId || null;
+
       const btn = document.getElementById('btnSubmitPosReturn');
       if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-sm"></span> Processing...'; }
       try {
         const ret = await apiFetch(`/v1/pos/sales/${saleId}/returns`, {
           method: 'POST',
           headers: { 'idempotency-key': crypto.randomUUID() },
-          body: JSON.stringify({ reason, refundMethod, lines })
+          body: JSON.stringify({
+            reason,
+            refundMethod,
+            ...(linkedShiftId ? { shiftId: linkedShiftId } : {}),
+            ...(linkedRegisterId ? { registerId: linkedRegisterId } : {}),
+            ...(refundMethod === 'CASH' && deferPayout ? { deferRefundPayout: true } : {}),
+            lines
+          })
         });
         const wasteNote = Array.isArray(ret?.wasteLogIds) && ret.wasteLogIds.length > 0
           ? ` • Waste Log(s) recorded`
           : '';
-        showToast(`Customer Return ${ret?.returnNumber || ''} processed (${formatTenantMoney(ret?.totalRefundAmount || 0)} refunded)${wasteNote}`, 'success');
+        const refundNote = ret?.refundStatus === 'PAID'
+          ? ` • Paid from drawer`
+          : (ret?.refundStatus === 'PENDING' ? ` • Cash payout PENDING` : '');
+        showToast(`Customer Return ${ret?.returnNumber || ''} processed (${formatTenantMoney(ret?.totalRefundAmount || 0)})${refundNote}${wasteNote}`, 'success');
         cachedReceipts.delete(saleId);
+        if (state.registerId) {
+          apiFetch(`/v1/pos/shifts/active?registerId=${encodeURIComponent(state.registerId)}`, { silent: true })
+            .then(s => { if (s) state.activeShift = s; })
+            .catch(() => {});
+        }
         closeModal();
         if (state.activeView === 'pos-sales') renderPosSalesView();
+        if (state.activeView === 'pos-shifts') renderPosShiftsView();
         if (state.activeView === 'waste-log') renderWasteLogView();
       } catch (err) {
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Process Customer Return'; }
       }
     }
+
+    function refreshPosReturnCashShiftPanel() {
+      const panel = document.getElementById('posReturnCashShiftPanel');
+      const method = document.getElementById('posReturnMethod')?.value || 'CASH';
+      if (!panel) return;
+      panel.style.display = method === 'CASH' ? 'block' : 'none';
+    }
+
+    async function settlePosReturnRefundAction(returnId, saleId) {
+      const targetShift = (state.activeShift && state.activeShift.status === 'OPEN') ? state.activeShift : null;
+      const confirmMsg = targetShift
+        ? `Disburse cash refund from open shift on ${targetShift.registerCode || 'active register'} and record a CASH_REFUND drawer movement?`
+        : 'Settle pending cash refund now? Requires an OPEN register shift in this branch.';
+      if (!(await nexConfirm(confirmMsg, { title: 'Settle Pending Cash Refund', confirmText: 'Settle Refund' }))) {
+        return;
+      }
+      try {
+        const res = await apiFetch(`/v1/pos/returns/${encodeURIComponent(returnId)}/settle-refund`, {
+          method: 'POST',
+          headers: { 'idempotency-key': crypto.randomUUID() },
+          body: JSON.stringify({
+            ...(targetShift?.id ? { shiftId: targetShift.id } : {}),
+            ...(targetShift?.registerId ? { registerId: targetShift.registerId } : {}),
+          })
+        });
+        showToast(`Refund ${res?.returnNumber || ''} settled (${res?.refundStatus || 'PAID'})`, 'success');
+        await openSaleReturnDetailsModal(saleId);
+        if (state.activeView === 'pos-sales') renderPosSalesView();
+        if (state.activeView === 'pos-shifts') renderPosShiftsView();
+      } catch (err) {}
+    }
+
+    async function openSaleReturnDetailsModal(saleId) {
+      openModal({
+        title: 'Customer Return History & Financial Audit',
+        maxWidth: '820px',
+        bodyHtml: `<div style="padding: 28px; text-align: center; color: var(--text-secondary);">Loading returns, refund settlement &amp; audit trail...</div>`
+      });
+      try {
+        const [sale, returnsRes] = await Promise.all([
+          apiFetch(`/v1/pos/sales/${saleId}`),
+          apiFetch(`/v1/pos/sales/${saleId}/returns`)
+        ]);
+        const returnsList = Array.isArray(returnsRes) ? returnsRes : (returnsRes?.data || []);
+        const totalRefunded = returnsList.reduce((sum, r) => sum + (parseFloat(r.totalRefundAmount || '0') || 0), 0);
+        const netTotal = Math.max(0, (parseFloat(sale.grandTotal || '0') || 0) - totalRefunded);
+        const hasActionableDisps = returnsList.some(r =>
+          (r.lines || []).some(rl => (parseFloat(rl.pendingBaseQty || '0') || 0) > 0 || (parseFloat(rl.restockedBaseQty || '0') || 0) > 0)
+        );
+
+        openModal({
+          title: `Returns & Audit — Invoice #${escapeHtml(sale.invoiceNumber)}`,
+          maxWidth: '840px',
+          bodyHtml: `
+            <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px;">
+              <div class="kpi-card" style="padding: 10px 12px;">
+                <div class="kpi-label">Original Grand Total</div>
+                <div class="kpi-value" style="font-size: 16px;">${formatTenantMoney(sale.grandTotal, sale.currencyCode)}</div>
+              </div>
+              <div class="kpi-card" style="padding: 10px 12px;">
+                <div class="kpi-label">Total Returned</div>
+                <div class="kpi-value" style="font-size: 16px; color: var(--status-danger);">${formatTenantMoney(totalRefunded, sale.currencyCode)}</div>
+              </div>
+              <div class="kpi-card" style="padding: 10px 12px;">
+                <div class="kpi-label">Net Invoice Value</div>
+                <div class="kpi-value" style="font-size: 16px; color: var(--status-success);">${formatTenantMoney(netTotal, sale.currencyCode)}</div>
+              </div>
+              <div class="kpi-card" style="padding: 10px 12px;">
+                <div class="kpi-label">Return Events</div>
+                <div class="kpi-value" style="font-size: 16px;">${returnsList.length}</div>
+              </div>
+            </div>
+            ${returnsList.length === 0 ? `
+              <div class="empty-state-card" style="padding: 24px;">
+                <div class="empty-state-title">No Returns Recorded</div>
+                <p class="empty-state-desc">This invoice has no customer returns yet.</p>
+              </div>
+            ` : returnsList.map(r => {
+              const refStatus = r.refundStatus || 'RECORDED';
+              const statusBadgeClass = refStatus === 'PAID' ? 'badge-green' : (refStatus === 'PENDING' ? 'badge-yellow' : (refStatus === 'FAILED' ? 'badge-red' : 'badge-blue'));
+              const disps = Array.isArray(r.dispositions) ? r.dispositions : [];
+              return `
+                <div class="card" style="margin-bottom: 12px; padding: 14px; background: var(--bg-hover); border: 1px solid var(--border-subtle);">
+                  <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--border-subtle); margin-bottom: 10px;">
+                    <div>
+                      <div style="font-weight: 700; font-size: 15px;">${escapeHtml(r.returnNumber)}</div>
+                      <div style="font-size: 12px; color: var(--text-secondary);">
+                        Processed by <strong>${escapeHtml(r.createdByUserName || r.createdByUserId || 'Staff')}</strong> &bull; ${new Date(r.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    <div style="text-align: right;">
+                      <div style="display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; align-items:center;">
+                        <span class="badge-pill badge-gray">${escapeHtml(r.refundMethod)}</span>
+                        <span class="badge-pill ${statusBadgeClass}">Refund: ${escapeHtml(refStatus)}</span>
+                      </div>
+                      <div style="font-size: 15px; font-weight: 800; color: var(--status-danger); margin-top: 4px;">
+                        -${formatTenantMoney(r.totalRefundAmount, r.currencyCode || sale.currencyCode)}
+                      </div>
+                    </div>
+                  </div>
+                  <div style="font-size: 12px; margin-bottom: 10px; display: flex; flex-wrap: wrap; gap: 12px;">
+                    <span><strong>Audit Reason:</strong> ${escapeHtml(r.reason)}</span>
+                    ${r.shiftId ? `<span><strong>Shift:</strong> <code>${escapeHtml(String(r.shiftId).slice(0, 8))}</code></span>` : ''}
+                    ${r.cashAdjustmentId ? `<span><strong>Cash Adj:</strong> <code>${escapeHtml(String(r.cashAdjustmentId).slice(0, 8))}</code></span>` : ''}
+                  </div>
+                  ${(refStatus === 'PENDING' || refStatus === 'FAILED') && r.refundMethod === 'CASH' ? `
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 10px; border-radius:6px; border:1px solid var(--status-warning); background:rgba(245,158,11,0.1); margin-bottom:10px; font-size:12px;">
+                      <span>Cash refund not yet disbursed from a register drawer shift.</span>
+                      <button type="button" class="btn btn-primary btn-sm" onclick="settlePosReturnRefundAction('${escapeHtml(r.id)}', '${escapeHtml(saleId)}')">Settle Cash Refund Now</button>
+                    </div>
+                  ` : ''}
+                  <div class="desktop-table-container">
+                    <div class="table-responsive">
+                      <table class="data-table">
+                        <thead>
+                          <tr>
+                            <th>Product</th>
+                            <th>Returned Qty</th>
+                            <th>Condition / Status</th>
+                            <th>Restock / Waste / Pending</th>
+                            <th>Refund</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          ${(r.lines || []).map(rl => `
+                            <tr>
+                              <td><strong>${escapeHtml(rl.productName || rl.productSku || rl.productId)}</strong>${rl.batchNumber ? `<div style="font-size:11px;color:var(--text-secondary);">Batch: ${escapeHtml(rl.batchNumber)}</div>` : ''}</td>
+                              <td>${formatQty(rl.returnQty)} ${escapeHtml(rl.returnUom)}</td>
+                              <td><span class="badge-pill badge-blue">${escapeHtml(rl.dispositionStatus || rl.restockCondition)}</span></td>
+                              <td style="font-size:11px;">R: ${formatQty(rl.restockedBaseQty || 0)} &bull; W: ${formatQty(rl.wastedBaseQty || 0)} &bull; P: ${formatQty(rl.pendingBaseQty || 0)} ${escapeHtml(rl.baseUom || '')}</td>
+                              <td style="font-weight:700;">${formatTenantMoney(rl.refundAmount, r.currencyCode || sale.currencyCode)}</td>
+                            </tr>
+                          `).join('')}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                  <div class="mobile-cards-container">
+                    ${(r.lines || []).map(rl => `
+                      <div class="entity-card" style="margin-bottom:8px;">
+                        <div class="entity-card-header">
+                          <span class="entity-card-code">${escapeHtml(rl.productName || rl.productSku || rl.productId)}</span>
+                          <span class="badge-pill badge-blue">${escapeHtml(rl.dispositionStatus || rl.restockCondition)}</span>
+                        </div>
+                        <div class="entity-card-details">
+                          <div class="detail-row"><span class="detail-label">Returned</span><span class="detail-value">${formatQty(rl.returnQty)} ${escapeHtml(rl.returnUom)}</span></div>
+                          <div class="detail-row"><span class="detail-label">Split (R/W/P)</span><span class="detail-value">${formatQty(rl.restockedBaseQty || 0)} / ${formatQty(rl.wastedBaseQty || 0)} / ${formatQty(rl.pendingBaseQty || 0)}</span></div>
+                          <div class="detail-row"><span class="detail-label">Refund</span><span class="detail-value"><strong>${formatTenantMoney(rl.refundAmount, r.currencyCode || sale.currencyCode)}</strong></span></div>
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                  ${disps.length > 0 ? `
+                    <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border-subtle); font-size:11px; color:var(--text-secondary);">
+                      <strong>Dispositions:</strong>
+                      ${disps.map(d => `${escapeHtml(d.dispositionType)} ${formatQty(d.quantity)} ${escapeHtml(d.uomCode)}${d.wasteNumber ? ` (${escapeHtml(d.wasteNumber)})` : ''} by ${escapeHtml(d.actorUserName || 'Staff')}`).join(' &bull; ')}
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          `,
+          footerHtml: `
+            <button class="btn btn-secondary" onclick="closeModal()">Close</button>
+            ${hasActionableDisps ? `<button class="btn btn-secondary" onclick="openSaleReturnInspectionList('${saleId}')">Inspect / Dispose Pending</button>` : ''}
+            ${sale.status === 'COMPLETED' && sale.returnStatus !== 'FULLY_RETURNED' ? `<button class="btn btn-primary" onclick="openPosReturnModal('${saleId}')">+ New Return</button>` : ''}
+          `
+        });
+      } catch (err) {
+        closeModal();
+        showToast(`Failed to load return details: ${err.message}`, 'error');
+      }
+    }
+    window.openSaleReturnDetailsModal = openSaleReturnDetailsModal;
+    window.settlePosReturnRefundAction = settlePosReturnRefundAction;
+    window.refreshPosReturnCashShiftPanel = refreshPosReturnCashShiftPanel;
 
     async function openSaleReturnInspectionList(saleId) {
       openModal({
@@ -19963,6 +20479,25 @@
       renderPosSalesView();
     }
 
+    function getSaleReturnBadgeHtml(s) {
+      const retStatus = s?.returnStatus || 'NOT_RETURNED';
+      const count = Number(s?.returnsCount || 0);
+      const totalRet = parseFloat(s?.totalReturnedAmount || '0') || 0;
+      if (count <= 0 && retStatus === 'NOT_RETURNED') return '';
+      const label = retStatus === 'FULLY_RETURNED'
+        ? 'FULLY RETURNED'
+        : (count > 1 ? `PARTIAL RETURN (${count})` : 'PARTIAL RETURN');
+      const cls = retStatus === 'FULLY_RETURNED' ? 'badge-blue' : 'badge-yellow';
+      const inspBadge = s?.hasPendingInspection
+        ? ' <span class="badge-pill badge-gray" style="font-size:10px;">Pending Inspection</span>'
+        : '';
+      return `
+        <div style="margin-top:4px; display:flex; gap:4px; flex-wrap:wrap; align-items:center;">
+          <span class="badge-pill ${cls}" style="font-size:10px;" title="${totalRet > 0 ? `Returned: ${formatTenantMoney(totalRet, s.currencyCode)}` : ''}">${escapeHtml(label)}</span>${inspBadge}
+        </div>
+      `;
+    }
+
     async function renderPosSalesView() {
       const container = document.getElementById('mainContainer');
       container.innerHTML = `
@@ -20053,6 +20588,10 @@
                         const payMethod = s.payments && s.payments.length > 0
                           ? s.payments.map(p => escapeHtml(p.paymentMethod)).join(' + ')
                           : 'CASH';
+                        const retCount = Number(s.returnsCount || 0);
+                        const hasReturns = retCount > 0 || s.returnStatus === 'PARTIALLY_RETURNED' || s.returnStatus === 'FULLY_RETURNED';
+                        const isFullyReturned = s.returnStatus === 'FULLY_RETURNED';
+                        const totalRet = parseFloat(s.totalReturnedAmount || '0') || 0;
 
                         return `
                           <tr id="rowSale-${s.id}">
@@ -20065,16 +20604,25 @@
                             </td>
                             <td>${formatTenantMoney(s.subtotalAmount)}</td>
                             <td>${formatTenantMoney(s.taxAmount)}</td>
-                            <td style="font-weight: 700; color: var(--accent-primary);">${formatTenantMoney(s.grandTotal)}</td>
+                            <td style="font-weight: 700; color: var(--accent-primary);">
+                              ${formatTenantMoney(s.grandTotal)}
+                              ${totalRet > 0 ? `<div style="font-size:11px; color:var(--status-danger); font-weight:500;">Net: ${formatTenantMoney(s.netGrandTotal ?? 0)}</div>` : ''}
+                            </td>
                             <td><code>${payMethod}</code></td>
-                            <td><span id="badgeStatus-${s.id}" class="badge-pill ${isCompleted ? 'badge-green' : 'badge-red'}">${escapeHtml(s.status)}</span></td>
+                            <td>
+                              <span id="badgeStatus-${s.id}" class="badge-pill ${isCompleted ? 'badge-green' : 'badge-red'}">${escapeHtml(s.status)}</span>
+                              ${getSaleReturnBadgeHtml(s)}
+                            </td>
                             <td>
                               <button class="btn btn-secondary btn-sm" id="btnReceipt-${s.id}" onclick="openReceiptModal('${s.id}')" ${isReceiptLoading ? 'disabled' : ''}>
                                 ${isReceiptLoading ? '<span class="spinner-sm"></span> Loading...' : 'Receipt'}
                               </button>
+                              ${hasReturns ? `
+                                <button class="btn btn-secondary btn-sm" onclick="openSaleReturnDetailsModal('${s.id}')">Returns (${retCount || 1})</button>
+                              ` : ''}
                               ${isCompleted ? `
-                                <button class="btn btn-secondary btn-sm" onclick="openPosReturnModal('${s.id}')">Return</button>
-                                <button class="btn btn-danger btn-sm" id="btnVoid-${s.id}" onclick="openVoidModal('${s.id}', '${inv}')" ${isVoiding ? 'disabled' : ''} ${!hasPermission('pos:sale:void') ? 'disabled title="You do not have permission to void sales. Requires Owner/Admin or authorized role."' : ''}>
+                                <button class="btn btn-secondary btn-sm" onclick="openPosReturnModal('${s.id}')" ${isFullyReturned ? 'disabled title="All items on this invoice have already been returned."' : ''}>Return</button>
+                                <button class="btn btn-danger btn-sm" id="btnVoid-${s.id}" onclick="openVoidModal('${s.id}', '${inv}')" ${isVoiding || hasReturns ? 'disabled' : ''} ${hasReturns ? 'title="Void disabled: invoice already has customer returns."' : (!hasPermission('pos:sale:void') ? 'disabled title="You do not have permission to void sales. Requires Owner/Admin or authorized role."' : '')}>
                                   ${isVoiding ? '<span class="spinner-sm"></span> Voiding...' : 'Void'}
                                 </button>
                               ` : ''}
@@ -20103,14 +20651,24 @@
                   const payMethod = s.payments && s.payments.length > 0
                     ? s.payments.map(p => escapeHtml(p.paymentMethod)).join(' + ')
                     : 'CASH';
+                  const retCount = Number(s.returnsCount || 0);
+                  const hasReturns = retCount > 0 || s.returnStatus === 'PARTIALLY_RETURNED' || s.returnStatus === 'FULLY_RETURNED';
+                  const isFullyReturned = s.returnStatus === 'FULLY_RETURNED';
+                  const totalRet = parseFloat(s.totalReturnedAmount || '0') || 0;
 
                   return `
                     <div class="entity-card" id="cardSaleMobile-${s.id}">
                       <div class="entity-card-header">
                         <span class="entity-card-code"><strong>${inv}</strong> &bull; <span style="font-size:11px;">${branchLabel}</span></span>
-                        <span id="badgeStatusMobile-${s.id}" class="badge-pill ${isCompleted ? 'badge-green' : 'badge-red'}">${escapeHtml(s.status)}</span>
+                        <div>
+                          <span id="badgeStatusMobile-${s.id}" class="badge-pill ${isCompleted ? 'badge-green' : 'badge-red'}">${escapeHtml(s.status)}</span>
+                          ${getSaleReturnBadgeHtml(s)}
+                        </div>
                       </div>
-                      <div class="entity-card-title">${formatTenantMoney(s.grandTotal)} &bull; <span style="font-size: 13px; font-weight: normal; color: var(--text-secondary);">${cust}</span></div>
+                      <div class="entity-card-title">
+                        ${formatTenantMoney(s.grandTotal)} &bull; <span style="font-size: 13px; font-weight: normal; color: var(--text-secondary);">${cust}</span>
+                        ${totalRet > 0 ? `<div style="font-size:11px; color:var(--status-danger); margin-top:2px;">Returned: -${formatTenantMoney(totalRet)} &bull; Net: ${formatTenantMoney(s.netGrandTotal ?? 0)}</div>` : ''}
+                      </div>
                       <div class="entity-card-details">
                         <div class="detail-row">
                           <span class="detail-label">Items (${itemsCount})</span>
@@ -20133,9 +20691,12 @@
                         <button class="btn btn-secondary btn-sm" id="btnReceiptMobile-${s.id}" onclick="openReceiptModal('${s.id}')" ${isReceiptLoading ? 'disabled' : ''}>
                           ${isReceiptLoading ? '<span class="spinner-sm"></span> Loading...' : 'Receipt'}
                         </button>
+                        ${hasReturns ? `
+                          <button class="btn btn-secondary btn-sm" onclick="openSaleReturnDetailsModal('${s.id}')">Returns (${retCount || 1})</button>
+                        ` : ''}
                         ${isCompleted ? `
-                          <button class="btn btn-secondary btn-sm" onclick="openPosReturnModal('${s.id}')">Return</button>
-                          <button class="btn btn-danger btn-sm" id="btnVoidMobile-${s.id}" onclick="openVoidModal('${s.id}', '${inv}')" ${isVoiding ? 'disabled' : ''} ${!hasPermission('pos:sale:void') ? 'disabled title="You do not have permission to void sales. Requires Owner/Admin or authorized role."' : ''}>
+                          <button class="btn btn-secondary btn-sm" onclick="openPosReturnModal('${s.id}')" ${isFullyReturned ? 'disabled title="All items on this invoice have already been returned."' : ''}>Return</button>
+                          <button class="btn btn-danger btn-sm" id="btnVoidMobile-${s.id}" onclick="openVoidModal('${s.id}', '${inv}')" ${isVoiding || hasReturns ? 'disabled' : ''} ${hasReturns ? 'title="Void disabled: invoice already has customer returns."' : (!hasPermission('pos:sale:void') ? 'disabled title="You do not have permission to void sales. Requires Owner/Admin or authorized role."' : '')}>
                             ${isVoiding ? '<span class="spinner-sm"></span> Voiding...' : 'Void Sale'}
                           </button>
                         ` : ''}
@@ -36112,7 +36673,10 @@
 
           const savedTenantId = localStorage.getItem('nexstock_active_tenant_id');
           const activeMembership = activeMemberships.find(m => m.tenantId === savedTenantId) || activeMemberships[0];
+          const preSelectContextKey = `${state.tenantId || ''}:${state.branchId || ''}:${state.warehouseId || ''}`;
           await selectActiveTenant(activeMembership);
+          const postSelectContextKey = state._lastContextChangeKey || '';
+          const branchContextShifted = preSelectContextKey !== postSelectContextKey;
           updateTopbarContext();
           if (typeof renderSidebarNav === 'function') {
             renderSidebarNav();
@@ -36121,8 +36685,8 @@
           const locRoute = getRouteFromLocation() || bootRequestedRoute;
           const candidateRoute = state.pendingTargetView || locRoute;
           const needAdminRoute = candidateRoute === 'platform-admin' && state.user?.isPlatformAdmin === true && state.activeView !== 'platform-admin';
-          // Only re-navigate if we have not already rendered the view via cached fast-path
-          if (!hasCachedMembership || state.activeView === 'welcome' || needAdminRoute) {
+          // Re-render if initial fast-path was skipped, admin route changed, or saved branch context shifted after boot sync
+          if (!hasCachedMembership || state.activeView === 'welcome' || needAdminRoute || branchContextShifted) {
             const targetRoute = (candidateRoute && canAccessView(candidateRoute)) ? candidateRoute : resolveDefaultLandingView();
             state.pendingTargetView = null;
             if (!AUTH_VIEWS.includes(targetRoute)) {
@@ -38521,8 +39085,8 @@
       listQs.set('limit', String(st.limit));
       listQs.set('offset', String(st.offset));
 
-      const offlinePromise = (window.NexStockOfflineClient && state.tenantId && (st.branchId || state.branchId))
-        ? window.NexStockOfflineClient.listOfflineWasteDrafts(state.tenantId, st.branchId || state.branchId).catch(() => [])
+      const offlinePromise = (window.NexStockOfflineClient && state.tenantId)
+        ? window.NexStockOfflineClient.listOfflineWasteDrafts(state.tenantId, st.branchId || null).catch(() => [])
         : Promise.resolve([]);
 
       const capturedErrors = [];
@@ -38842,6 +39406,26 @@
       `;
     }
 
+    function formatWasteTotalQtySummary(w) {
+      const lines = Array.isArray(w?.lines) ? w.lines : [];
+      const lineCount = lines.length;
+      const lineWord = lineCount === 1 ? 'line' : 'lines';
+      if (lineCount === 0) {
+        return `${formatQty(w?.totalBaseQty ?? 0)} base units (0 lines)`;
+      }
+      const uomTotals = new Map();
+      for (const l of lines) {
+        const uom = String(l.wasteUom || l.baseUom || 'PCS').trim().toUpperCase();
+        const q = parseFloat(l.wasteQty || '0') || 0;
+        uomTotals.set(uom, (uomTotals.get(uom) || 0) + q);
+      }
+      if (uomTotals.size === 0) {
+        return `${formatQty(w?.totalBaseQty ?? 0)} base units (${lineCount} ${lineWord})`;
+      }
+      const parts = Array.from(uomTotals.entries()).map(([uom, total]) => `${formatQty(total)} ${escapeHtml(uom)}`);
+      return `${parts.join(' + ')} (${lineCount} ${lineWord})`;
+    }
+
     function renderWasteRecordsTabHtml(st, curr, pendingOffline) {
       const records = st.records || [];
       const total = Number(st.totalRecords || 0);
@@ -38951,7 +39535,7 @@
                   <div class="entity-card-details">
                     <div class="detail-row"><span class="detail-label">Location</span><span class="detail-value">${escapeHtml(w.branchName || '')} / ${escapeHtml(w.warehouseName || '')}</span></div>
                     <div class="detail-row"><span class="detail-label">Source</span><span class="detail-value">${escapeHtml(w.sourceType)}</span></div>
-                    <div class="detail-row"><span class="detail-label">Total Qty</span><span class="detail-value">${formatQty(w.totalQty)} base units (${(w.lines || []).length} lines)</span></div>
+                    <div class="detail-row"><span class="detail-label">Total Qty</span><span class="detail-value">${formatWasteTotalQtySummary(w)}</span></div>
                     <div class="detail-row"><span class="detail-label">Date</span><span class="detail-value">${new Date(w.confirmedAt || w.createdAt).toLocaleString()}</span></div>
                   </div>
                   <div class="entity-card-footer">
@@ -39000,7 +39584,7 @@
                 <button class="btn btn-secondary btn-sm" onclick="exportWasteReportCsv()">Export CSV</button>
                 <button class="btn btn-secondary btn-sm" onclick="exportWasteReportExcel()">Export Excel</button>
               ` : ''}
-              <button class="btn btn-secondary btn-sm" onclick="window.print && !window.__NEXSTOCK_SUPPRESS_PRINT_DIALOG__ && window.print()">Print / Save PDF</button>
+              <button class="btn btn-secondary btn-sm" onclick="printWasteReport()">Print / Save PDF</button>
             </div>
           </div>
 
@@ -39062,12 +39646,25 @@
       if (!window.NexStockOfflineClient || !state.tenantId) return;
       if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Syncing...'; }
       try {
-        await window.NexStockOfflineClient.syncNow({
-          tenantId: state.tenantId,
-          branchId: getWasteLogState().branchId || state.branchId,
-          warehouseId: getWasteLogState().warehouseId || state.warehouseId || '',
-          apiFetchFn: apiFetch
-        });
+        const drafts = await window.NexStockOfflineClient.listOfflineWasteDrafts(state.tenantId, null).catch(() => []);
+        const pendingBranches = Array.from(new Set(
+          drafts
+            .filter(d => d.syncState === 'PENDING_SYNC' || d.syncState === 'QUARANTINED')
+            .map(d => d.branchId)
+            .filter(Boolean)
+        ));
+        const branchesToSync = pendingBranches.length > 0
+          ? pendingBranches
+          : [getWasteLogState().branchId || state.branchId].filter(Boolean);
+        for (const brId of branchesToSync) {
+          const matchingDraft = drafts.find(d => d.branchId === brId);
+          await window.NexStockOfflineClient.syncNow({
+            tenantId: state.tenantId,
+            branchId: brId,
+            warehouseId: matchingDraft?.warehouseId || getWasteLogState().warehouseId || state.warehouseId || '',
+            apiFetchFn: apiFetch
+          });
+        }
         showToast('Offline waste drafts synced to server', 'success');
         await loadAndRenderWasteLog();
       } catch (err) {
@@ -39286,7 +39883,10 @@
       mountAsyncProductPicker({
         inputId: 'wasteProductPicker',
         batchEligibleOnly: false,
-        initialProducts: window._productsCache || [],
+        initialProducts: [],
+        autoFetchOnMount: false,
+        branchIdGetter: () => document.getElementById('wasteModalBranch')?.value || state.branchId || '',
+        warehouseIdGetter: () => document.getElementById('wasteModalWarehouse')?.value || state.warehouseId || '',
         onSelect: (prod) => addWasteProductLine(prod)
       });
       onWasteModalReasonChange();
@@ -39315,15 +39915,20 @@
       _wasteDraftLines = [];
       renderWasteDraftLines();
       refreshWasteCostPreview();
+      document.getElementById('wasteProductPicker_pickerWrap')?._pickerController?.reset();
     }
 
     async function addWasteProductLine(product) {
       if (!product || !product.id) return;
+      const modalBranchId = document.getElementById('wasteModalBranch')?.value || state.branchId || '';
       const warehouseId = document.getElementById('wasteModalWarehouse')?.value || state.warehouseId || '';
       const uoms = getCompatibleUomsForProduct(product);
       let batches = [];
       let serials = [];
-      if (navigator.onLine !== false && warehouseId) {
+      const offlineMode = (typeof isDeviceOffline === 'function')
+        ? isDeviceOffline()
+        : (typeof navigator !== 'undefined' && navigator.onLine === false);
+      if (!offlineMode && warehouseId) {
         if (product.trackingMode === 'BATCH' || product.trackingMode === 'BATCH_EXPIRY') {
           const bRes = await apiFetch(`/v1/inventory/batches?warehouseId=${encodeURIComponent(warehouseId)}&productId=${encodeURIComponent(product.id)}&limit=50`, { silent: true }).catch(() => ({ data: [] }));
           batches = Array.isArray(bRes?.data) ? bRes.data : (Array.isArray(bRes) ? bRes : []);
@@ -39331,6 +39936,15 @@
           const sRes = await apiFetch(`/v1/inventory/serials?warehouseId=${encodeURIComponent(warehouseId)}&productId=${encodeURIComponent(product.id)}&limit=50`, { silent: true }).catch(() => ({ data: [] }));
           const allSer = Array.isArray(sRes?.data) ? sRes.data : (Array.isArray(sRes) ? sRes : []);
           serials = allSer.filter(s => ['IN_STOCK', 'QUARANTINED', 'DAMAGED'].includes(s.status));
+        }
+      } else if (offlineMode && window.NexStockOfflineClient && state.tenantId && modalBranchId) {
+        const offData = await window.NexStockOfflineClient.getPosProductsOffline(state.tenantId, modalBranchId, warehouseId).catch(() => null);
+        if (offData) {
+          if (product.trackingMode === 'BATCH' || product.trackingMode === 'BATCH_EXPIRY') {
+            batches = (offData.batches || []).filter(b => b.productId === product.id);
+          } else if (product.trackingMode === 'SERIAL') {
+            serials = (offData.serials || []).filter(s => s.productId === product.id && ['IN_STOCK', 'QUARANTINED', 'DAMAGED'].includes(s.status));
+          }
         }
       }
       _wasteDraftLines.push({
@@ -39397,7 +40011,12 @@
                   <label class="form-label" style="font-size:11px;">Batch / Lot *</label>
                   <select class="form-select" onchange="updateWasteDraftLineField(${idx}, 'batchId', this.value)">
                     ${row.batches.length > 0
-                      ? row.batches.map(b => `<option value="${escapeHtml(b.id)}" ${b.id === row.batchId ? 'selected' : ''}>${escapeHtml(b.batchNumber)} (${formatQty(b.currentQuantity)} avail${b.expiryDate ? ` • Exp ${b.expiryDate}` : ''} • ${b.status})</option>`).join('')
+                      ? row.batches.map(b => {
+                          const availQty = b.availableQuantity != null
+                            ? b.availableQuantity
+                            : Math.max(0, (parseFloat(b.currentQuantity || '0') || 0) - (parseFloat(b.reservedQuantity || '0') || 0));
+                          return `<option value="${escapeHtml(b.id)}" ${b.id === row.batchId ? 'selected' : ''}>${escapeHtml(b.batchNumber)} (${formatQty(availQty)} avail${b.expiryDate ? ` • Exp ${b.expiryDate}` : ''} • ${escapeHtml(b.status || 'ACTIVE')})</option>`;
+                        }).join('')
                       : '<option value="">No batches found in warehouse</option>'}
                   </select>
                 </div>
@@ -39635,6 +40254,7 @@
       });
       try {
         const w = await apiFetch(`/v1/inventory/waste-logs/${wasteLogId}`);
+        window._activeWasteDetailRecord = w;
         const canConfirm = hasPermission('inv:waste:confirm');
         const canReverse = hasPermission('inv:waste:reverse');
         const canCancel = hasPermission('inv:waste:create');
@@ -39644,16 +40264,17 @@
           maxWidth: '800px',
           bodyHtml: `
             <div id="wasteVoucherPrint">
-              <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; padding-bottom:10px; border-bottom:1px solid var(--border-subtle); margin-bottom:12px;">
-                <div>
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px; padding-bottom:10px; border-bottom:1px solid var(--border-subtle); margin-bottom:12px;">
+                <div style="min-width: 180px; flex: 1;">
                   <div style="font-size:18px; font-weight:700;">${escapeHtml(w.wasteNumber)}</div>
                   <div style="font-size:12px; color:var(--text-secondary);">
                     ${escapeHtml(w.branchName || w.branchId)} / ${escapeHtml(w.warehouseName || w.warehouseId)} &bull; Source: <strong>${escapeHtml(w.sourceType)}</strong>
                   </div>
                 </div>
-                <div style="text-align:right;">
+                <div style="display:flex; flex-direction:column; align-items:flex-start; gap:4px;">
                   <span class="badge-pill ${getWasteStatusBadgeClass(w.status)}">${escapeHtml(w.status)}</span>
-                  <div style="font-size:15px; font-weight:700; color:var(--status-danger); margin-top:4px;">${formatTenantMoney(w.totalCost, w.currencyCode)}</div>
+                  <div style="font-size:15px; font-weight:700; color:var(--status-danger);">${formatTenantMoney(w.totalCost, w.currencyCode)}</div>
+                  <div style="font-size:11px; color:var(--text-secondary);">${formatWasteTotalQtySummary(w)}</div>
                 </div>
               </div>
 
@@ -39666,41 +40287,61 @@
                 ${w.sourceReferenceId ? `<div style="grid-column: 1 / -1;"><strong>Source Reference ID:</strong> <code>${escapeHtml(w.sourceReferenceId)}</code></div>` : ''}
               </div>
 
-              <div class="table-responsive">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Product</th>
-                      <th>Batch / Serial</th>
-                      <th>Entered Qty</th>
-                      <th>Base Qty</th>
-                      <th>Method</th>
-                      <th>Unit Cost</th>
-                      <th>Total Cost</th>
-                      <th>Ledger Entry</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${(w.lines || []).map(l => `
+              <div class="desktop-table-container">
+                <div class="table-responsive">
+                  <table class="data-table">
+                    <thead>
                       <tr>
-                        <td><strong>${escapeHtml(l.productName)}</strong><div style="font-size:11px; color:var(--text-secondary);">${escapeHtml(l.productSku)}</div></td>
-                        <td style="font-size:11px;">${l.batchNumber ? `Batch: ${escapeHtml(l.batchNumber)}` : ''}${l.serialNumber ? `Serial: ${escapeHtml(l.serialNumber)}` : (!l.batchNumber ? '—' : '')}</td>
-                        <td>${formatQty(l.wasteQty)} ${escapeHtml(l.wasteUom)}</td>
-                        <td>${formatQty(l.normalizedBaseQty)} ${escapeHtml(l.baseUom)}</td>
-                        <td><code>${escapeHtml(l.valuationMethodSnapshot)}</code></td>
-                        <td>${formatTenantMoney(l.unitCostSnapshot, w.currencyCode)}</td>
-                        <td style="font-weight:700;">${formatTenantMoney(l.totalCostSnapshot, w.currencyCode)}</td>
-                        <td style="font-size:11px;">${l.ledgerEntryId ? `<code>${escapeHtml(l.ledgerEntryId.slice(0, 8))}</code>` : (l.deductedFromOnHand === false ? 'No Ledger Deduction' : 'Draft')}</td>
+                        <th>Product</th>
+                        <th>Batch / Serial</th>
+                        <th>Entered Qty</th>
+                        <th>Base Qty</th>
+                        <th>Method</th>
+                        <th>Unit Cost</th>
+                        <th>Total Cost</th>
+                        <th>Ledger Entry</th>
                       </tr>
-                    `).join('')}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      ${(w.lines || []).map(l => `
+                        <tr>
+                          <td><strong>${escapeHtml(l.productName)}</strong><div style="font-size:11px; color:var(--text-secondary);">${escapeHtml(l.productSku)}</div></td>
+                          <td style="font-size:11px;">${l.batchNumber ? `Batch: ${escapeHtml(l.batchNumber)}` : ''}${l.serialNumber ? `Serial: ${escapeHtml(l.serialNumber)}` : (!l.batchNumber ? '—' : '')}</td>
+                          <td>${formatQty(l.wasteQty)} ${escapeHtml(l.wasteUom)}</td>
+                          <td>${formatQty(l.normalizedBaseQty)} ${escapeHtml(l.baseUom)}</td>
+                          <td><code>${escapeHtml(l.valuationMethodSnapshot)}</code></td>
+                          <td>${formatTenantMoney(l.unitCostSnapshot, w.currencyCode)}</td>
+                          <td style="font-weight:700;">${formatTenantMoney(l.totalCostSnapshot, w.currencyCode)}</td>
+                          <td style="font-size:11px;">${l.ledgerEntryId ? `<code>${escapeHtml(l.ledgerEntryId.slice(0, 8))}</code>` : (l.deductedFromOnHand === false ? 'No Ledger Deduction' : 'Draft')}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="mobile-cards-container">
+                ${(w.lines || []).map(l => `
+                  <div class="entity-card" style="margin-bottom:8px;">
+                    <div class="entity-card-header">
+                      <span class="entity-card-code">${escapeHtml(l.productName)}</span>
+                      <span class="badge-pill badge-gray">${escapeHtml(l.valuationMethodSnapshot || 'MAC')}</span>
+                    </div>
+                    <div class="entity-card-details">
+                      <div class="detail-row"><span class="detail-label">SKU</span><span class="detail-value">${escapeHtml(l.productSku)}</span></div>
+                      ${(l.batchNumber || l.serialNumber) ? `<div class="detail-row"><span class="detail-label">Batch / Serial</span><span class="detail-value">${l.batchNumber ? `Batch ${escapeHtml(l.batchNumber)}` : ''} ${l.serialNumber ? `SN ${escapeHtml(l.serialNumber)}` : ''}</span></div>` : ''}
+                      <div class="detail-row"><span class="detail-label">Entered / Base Qty</span><span class="detail-value">${formatQty(l.wasteQty)} ${escapeHtml(l.wasteUom)} (${formatQty(l.normalizedBaseQty)} ${escapeHtml(l.baseUom)})</span></div>
+                      <div class="detail-row"><span class="detail-label">Unit Cost / Loss</span><span class="detail-value">${formatTenantMoney(l.unitCostSnapshot, w.currencyCode)} &bull; <strong style="color:var(--status-danger);">${formatTenantMoney(l.totalCostSnapshot, w.currencyCode)}</strong></span></div>
+                      <div class="detail-row"><span class="detail-label">Ledger Ref</span><span class="detail-value">${l.ledgerEntryId ? `<code>${escapeHtml(l.ledgerEntryId.slice(0, 8))}</code>` : (l.deductedFromOnHand === false ? 'No Ledger Deduction' : 'Draft')}</span></div>
+                    </div>
+                  </div>
+                `).join('')}
               </div>
             </div>
           `,
           footerHtml: `
             <button class="btn btn-secondary" onclick="closeModal()">Close</button>
-            <button class="btn btn-secondary" onclick="window.print && !window.__NEXSTOCK_SUPPRESS_PRINT_DIALOG__ && window.print()">Print Voucher</button>
+            <button class="btn btn-secondary" onclick="printWasteVoucher('${escapeHtml(w.id)}')">Print Voucher</button>
             ${w.status === 'DRAFT' && canCancel ? `<button class="btn btn-secondary" onclick="cancelWasteLogAction('${escapeHtml(w.id)}', '${escapeHtml(w.wasteNumber)}', this)">Cancel Draft</button>` : ''}
             ${w.status === 'DRAFT' && canConfirm ? `<button class="btn btn-primary" onclick="confirmWasteLogAction('${escapeHtml(w.id)}', '${escapeHtml(w.wasteNumber)}', this)">Confirm &amp; Deduct Stock</button>` : ''}
             ${w.status === 'CONFIRMED' && canReverse ? `<button class="btn btn-danger" onclick="reverseWasteLogAction('${escapeHtml(w.id)}', '${escapeHtml(w.wasteNumber)}', this)">Reverse Waste</button>` : ''}
@@ -39710,6 +40351,131 @@
         closeModal();
         showToast(`Failed to load waste details: ${err.message}`, 'error');
       }
+    }
+
+    function printWasteVoucher(wasteLogId) {
+      const w = window._activeWasteDetailRecord;
+      if (!w || w.id !== wasteLogId) {
+        return showToast('Waste record not loaded for printing', 'error');
+      }
+      const shopName = state.tenantBranding?.shopDisplayName || state.tenantName || 'NexStock Store';
+      const pageStyles = `
+        @page { size: A4 portrait; margin: 14mm; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111827; font-size: 12px; line-height: 1.45; }
+        .voucher-header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #111827; padding-bottom: 10px; margin-bottom: 14px; }
+        .voucher-title { font-size: 18px; font-weight: 800; }
+        .voucher-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; margin-bottom: 14px; padding: 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; }
+        .voucher-table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+        .voucher-table th, .voucher-table td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+        .voucher-table th { background: #f1f5f9; font-weight: 700; }
+        .voucher-total { text-align: right; font-size: 15px; font-weight: 800; color: #991b1b; }
+      `;
+      const html = `
+        <div class="voucher-header">
+          <div>
+            <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; color: #475569;">${escapeHtml(shopName)}</div>
+            <div class="voucher-title">WASTE &amp; LOSS VOUCHER &mdash; ${escapeHtml(w.wasteNumber)}</div>
+            <div>${escapeHtml(w.branchName || w.branchId)} / ${escapeHtml(w.warehouseName || w.warehouseId)}</div>
+          </div>
+          <div style="text-align: right;">
+            <div><strong>Status:</strong> ${escapeHtml(w.status)}</div>
+            <div><strong>Source:</strong> ${escapeHtml(w.sourceType)}</div>
+            <div><strong>Date:</strong> ${new Date(w.confirmedAt || w.createdAt).toLocaleString()}</div>
+          </div>
+        </div>
+        <div class="voucher-meta">
+          <div><strong>Reason:</strong> ${escapeHtml(w.reasonName)} (${escapeHtml(w.reasonCode)})</div>
+          <div><strong>Recorded By:</strong> ${escapeHtml(w.createdByName || w.createdByUserId || 'Staff')}</div>
+          <div><strong>Total Quantity:</strong> ${formatWasteTotalQtySummary(w)}</div>
+          <div><strong>Currency:</strong> ${escapeHtml(w.currencyCode || getTenantCurrency())}</div>
+          ${w.description ? `<div style="grid-column: span 2;"><strong>Description:</strong> ${escapeHtml(w.description)}</div>` : ''}
+        </div>
+        <table class="voucher-table">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Batch / Serial</th>
+              <th>Entered Qty</th>
+              <th>Base Qty</th>
+              <th>Method</th>
+              <th>Unit Cost</th>
+              <th>Total Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${(w.lines || []).map(l => `
+              <tr>
+                <td><strong>${escapeHtml(l.productName)}</strong> (${escapeHtml(l.productSku)})</td>
+                <td>${l.batchNumber ? `Batch: ${escapeHtml(l.batchNumber)}` : ''}${l.serialNumber ? `SN: ${escapeHtml(l.serialNumber)}` : (!l.batchNumber ? '—' : '')}</td>
+                <td>${formatQty(l.wasteQty)} ${escapeHtml(l.wasteUom)}</td>
+                <td>${formatQty(l.normalizedBaseQty)} ${escapeHtml(l.baseUom)}</td>
+                <td>${escapeHtml(l.valuationMethodSnapshot || '')}</td>
+                <td>${formatTenantMoney(l.unitCostSnapshot, w.currencyCode)}</td>
+                <td><strong>${formatTenantMoney(l.totalCostSnapshot, w.currencyCode)}</strong></td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        <div class="voucher-total">Total Confirmed Loss Value: ${formatTenantMoney(w.totalCost, w.currencyCode)}</div>
+      `;
+      printHtmlDocument(html, pageStyles, { w: '210mm', h: '297mm' });
+    }
+
+    function printWasteReport() {
+      const st = getWasteLogState();
+      const dash = st.dashboard || { kpis: {} };
+      const kpis = dash.kpis || {};
+      const curr = getTenantCurrency();
+      const rows = Array.isArray(dash[st.reportBreakdown]) ? dash[st.reportBreakdown] : [];
+      const shopName = state.tenantBranding?.shopDisplayName || state.tenantName || 'NexStock Store';
+      const pageStyles = `
+        @page { size: A4 portrait; margin: 14mm; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111827; font-size: 12px; line-height: 1.45; }
+        .rep-header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #111827; padding-bottom: 10px; margin-bottom: 14px; }
+        .rep-kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+        .rep-kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; background: #f8fafc; }
+        .rep-table { width: 100%; border-collapse: collapse; }
+        .rep-table th, .rep-table td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+        .rep-table th { background: #f1f5f9; font-weight: 700; }
+      `;
+      const html = `
+        <div class="rep-header">
+          <div>
+            <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; color: #475569;">${escapeHtml(shopName)}</div>
+            <div style="font-size: 18px; font-weight: 800;">Confirmed Waste &amp; Inventory Loss Report</div>
+            <div>Breakdown: <strong>${escapeHtml(st.reportBreakdown)}</strong> &bull; Period: ${escapeHtml(st.startDate || 'All')} to ${escapeHtml(st.endDate || 'All')}</div>
+          </div>
+          <div style="text-align: right; font-size: 11px; color: #475569;">
+            Generated: ${new Date().toLocaleString()}
+          </div>
+        </div>
+        <div class="rep-kpis">
+          <div class="rep-kpi"><div>Total Confirmed Loss</div><strong>${formatTenantMoney(kpis.totalWasteCost || 0, curr)}</strong></div>
+          <div class="rep-kpi"><div>Confirmed Records</div><strong>${Number(kpis.totalWasteRecords || 0)}</strong></div>
+          <div class="rep-kpi"><div>Base Quantity Lost</div><strong>${formatQty(kpis.totalWasteQuantity || 0)}</strong></div>
+        </div>
+        <table class="rep-table">
+          <thead>
+            <tr>
+              ${st.reportBreakdown === 'customerReturnWaste'
+                ? '<th>Waste #</th><th>Product</th><th>Reason</th><th>Qty</th><th>Cost</th><th>Date</th>'
+                : '<th>Dimension</th><th>Code / Detail</th><th>Records</th><th>Base Qty</th><th>Confirmed Waste Cost</th>'}
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.length === 0 ? '<tr><td colspan="6" style="text-align:center;">No records match selected filters.</td></tr>' : (
+              st.reportBreakdown === 'customerReturnWaste'
+                ? rows.map(r => `<tr><td>${escapeHtml(r.wasteNumber)}</td><td>${escapeHtml(r.productName)} (${escapeHtml(r.productSku)})</td><td>${escapeHtml(r.reasonName)}</td><td>${formatQty(r.totalQty)}</td><td><strong>${formatTenantMoney(r.totalCost, curr)}</strong></td><td>${new Date(r.confirmedAt).toLocaleDateString()}</td></tr>`).join('')
+                : rows.map(r => {
+                    const primaryLabel = r.reasonName || r.name || r.categoryName || r.branchName || r.warehouseName || r.employeeName || '—';
+                    const secondary = r.reasonCode || r.sku || (r.warehouseId ? r.branchName : '') || r.baseUom || '';
+                    return `<tr><td>${escapeHtml(primaryLabel)}</td><td>${escapeHtml(secondary || '—')}</td><td>${Number(r.recordCount || 0)}</td><td>${formatQty(r.totalQty)} ${escapeHtml(r.baseUom || '')}</td><td><strong>${formatTenantMoney(r.totalCost, curr)}</strong></td></tr>`;
+                  }).join('')
+            )}
+          </tbody>
+        </table>
+      `;
+      printHtmlDocument(html, pageStyles, { w: '210mm', h: '297mm' });
     }
 
     window.renderWasteLogView = renderWasteLogView;
@@ -39731,6 +40497,9 @@
     window.cancelWasteLogAction = cancelWasteLogAction;
     window.reverseWasteLogAction = reverseWasteLogAction;
     window.openWasteLogDetailModal = openWasteLogDetailModal;
+    window.printWasteVoucher = printWasteVoucher;
+    window.printWasteReport = printWasteReport;
+    window.formatWasteTotalQtySummary = formatWasteTotalQtySummary;
     window.openWasteReasonsModal = openWasteReasonsModal;
     window.toggleWasteReasonActive = toggleWasteReasonActive;
     window.submitNewWasteReason = submitNewWasteReason;

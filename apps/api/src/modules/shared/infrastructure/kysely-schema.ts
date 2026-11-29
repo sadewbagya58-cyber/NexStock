@@ -890,6 +890,8 @@ export interface PosCashAdjustmentsTable {
   amount: string;
   currency_code: string;
   reason: string;
+  pos_return_id?: ColumnType<string | null, string | null | undefined, string | null | undefined>;
+  source_type?: Generated<'MANUAL' | 'POS_RETURN'>;
   performed_by_user_id: string;
   created_at: Generated<Date>;
 }
@@ -1921,9 +1923,16 @@ export interface PosReturnsTable {
   invoice_id: string;
   branch_id: string;
   warehouse_id: string;
+  shift_id?: ColumnType<string | null, string | null | undefined, string | null | undefined>;
+  register_id?: ColumnType<string | null, string | null | undefined, string | null | undefined>;
+  cash_adjustment_id?: ColumnType<string | null, string | null | undefined, string | null | undefined>;
   return_number: string;
   reason: string;
   refund_method: 'CASH' | 'CARD' | 'CREDIT_ADJUSTMENT' | 'OTHER';
+  refund_status?: Generated<'PAID' | 'PENDING' | 'RECORDED' | 'FAILED'>;
+  refund_paid_at?: ColumnType<Date | null, Date | string | null | undefined, Date | string | null | undefined>;
+  refund_paid_by_user_id?: ColumnType<string | null, string | null | undefined, string | null | undefined>;
+  refund_reference?: ColumnType<string | null, string | null | undefined, string | null | undefined>;
   total_refund_amount: string;
   currency_code: string;
   created_by_user_id: string;

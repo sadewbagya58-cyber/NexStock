@@ -208,9 +208,12 @@
         throw new Error(`Offline branch access denied for branch ${branchId}`);
       }
     }
-    if (requiredPermission && !dev.roleCodes.includes('TENANT_OWNER') && !dev.roleCodes.includes('ORG_ADMIN')) {
-      if (Array.isArray(dev.permissions) && dev.permissions.length > 0 && !dev.permissions.includes(requiredPermission)) {
-        throw new Error(`Missing offline permission ${requiredPermission}`);
+    const reqPerms = Array.isArray(requiredPermission)
+      ? requiredPermission.filter(Boolean)
+      : (requiredPermission ? [requiredPermission] : []);
+    if (reqPerms.length > 0 && !dev.roleCodes.includes('TENANT_OWNER') && !dev.roleCodes.includes('ORG_ADMIN')) {
+      if (Array.isArray(dev.permissions) && dev.permissions.length > 0 && !reqPerms.some((p) => dev.permissions.includes(p))) {
+        throw new Error(`Missing offline permission ${reqPerms.join(' or ')}`);
       }
     }
     const meta = await getSyncMetaState(tenantId);
@@ -289,6 +292,7 @@
       await invokeTauri('desktop_save_sync_snapshot', {
         req: {
           tenantId,
+          branchId,
           branding: snapshot.branding || null,
           policies: snapshot.policies || null,
           products: (snapshot.globalPrices || []).map((p) => ({
@@ -340,7 +344,12 @@
   }
 
   async function getPosProductsOffline(tenantId, branchId, warehouseId) {
-    await assertAuthorizedOfflineScope(tenantId, branchId, 'pos:sale:create', true);
+    await assertAuthorizedOfflineScope(
+      tenantId,
+      branchId,
+      ['pos:sale:create', 'inv:waste:create', 'inv:movement:read', 'cat:product:read'],
+      false,
+    );
     const snap = await getSnapshot(tenantId, branchId);
     if (!snap) return { products: [], categories: [], batches: [], taxRates: [], customers: [] };
 
@@ -677,6 +686,10 @@
     } = params;
 
     await assertAuthorizedOfflineScope(tenantId, branchId, 'pos:sale:create', true);
+    const snap = await getSnapshot(tenantId, branchId).catch(() => null);
+    const snapBranch = snap && Array.isArray(snap.branches)
+      ? snap.branches.find((b) => b.id === branchId) || null
+      : null;
     const now = new Date().toISOString();
     const invoiceId = idempotencyKey || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
     const commandId = crypto.randomUUID ? crypto.randomUUID() : `${invoiceId}-cmd`;
@@ -694,6 +707,11 @@
       customerId: customerId || null,
       customerName: customerName || null,
       cashierUserId,
+      shopDisplayName: params.shopDisplayName || snap?.branding?.shopDisplayName || null,
+      branchName: params.branchName || snapBranch?.name || null,
+      branchAddress: params.branchAddress || snapBranch?.address || null,
+      branchPhone: params.branchPhone || snapBranch?.phone || null,
+      branchCity: params.branchCity || snapBranch?.city || null,
       invoiceNumber,
       status: 'COMPLETED',
       syncState: 'PENDING_SYNC',
@@ -748,7 +766,6 @@
     await idbPut(STORES.OUTBOX, outboxCmd);
 
     // Update local stock projection ONLY (preserving server quantities cleanly)
-    const snap = await getSnapshot(tenantId, branchId);
     if (snap) {
       snap.pendingStockDeltas = snap.pendingStockDeltas || {};
       snap.pendingBatchDeltas = snap.pendingBatchDeltas || {};
@@ -1052,7 +1069,8 @@
 
   async function recordOfflineWasteDraft(params) {
     const { tenantId, branchId, warehouseId, reasonCode, description, lines } = params || {};
-    const { userId } = await assertAuthorizedOfflineScope(tenantId, branchId, 'inv:waste:create', true);
+    const dev = await assertAuthorizedOfflineScope(tenantId, branchId, 'inv:waste:create', true);
+    const actorUserId = (dev && dev.actorUserId) || (params && params.actorUserId) || '';
     if (!warehouseId) throw new Error('Warehouse is required for waste draft.');
     const normalizedReason = String(reasonCode || '').trim().toUpperCase();
     if (!normalizedReason) throw new Error('Waste reason is required.');
@@ -1099,7 +1117,7 @@
       serverWasteLogId: null,
       serverWasteNumber: null,
       conflictReason: null,
-      actorUserId: userId,
+      actorUserId,
       createdAt: now,
       syncedAt: null,
     };
@@ -1110,7 +1128,7 @@
       tenantId,
       branchId,
       deviceId,
-      actorUserId: userId,
+      actorUserId,
       commandType: 'INV_CREATE_WASTE_DRAFT',
       schemaVersion: 1,
       occurredAt: now,

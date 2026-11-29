@@ -1076,11 +1076,29 @@ export async function listPosShifts(
 
   const rows = await baseQuery.execute();
 
+  const liveReconByShiftId = new Map<
+    string,
+    Awaited<ReturnType<typeof calculateShiftReconciliation>>
+  >();
+  const openRows = rows.filter((r) => r.status === 'OPEN');
+  if (openRows.length > 0) {
+    const reconResults = await Promise.all(
+      openRows.map(async (r) => ({
+        id: r.id,
+        recon: await calculateShiftReconciliation(trx, r),
+      })),
+    );
+    for (const item of reconResults) {
+      liveReconByShiftId.set(item.id, item.recon);
+    }
+  }
+
   return rows.map((row) => {
     const isShiftOwner = row.opened_by_user_id === trx.userId;
     const meta = (row.metadata_json && typeof row.metadata_json === 'object')
       ? (row.metadata_json as Record<string, unknown>)
       : {};
+    const liveRecon = liveReconByShiftId.get(row.id);
 
     return {
       id: row.id,
@@ -1092,7 +1110,9 @@ export async function listPosShifts(
       closedByUserName: row.closer_name ?? row.closer_email ?? (row.closed_by_user_id ? 'Unknown' : null),
       currencyCode: row.currency_code,
       openingCashFloat: Money.fromDecimalString(row.opening_cash_float, row.currency_code).toDecimalString(),
-      expectedClosingCash: Money.fromDecimalString(row.expected_closing_cash, row.currency_code).toDecimalString(),
+      expectedClosingCash: liveRecon
+        ? liveRecon.expectedClosingCash
+        : Money.fromDecimalString(row.expected_closing_cash, row.currency_code).toDecimalString(),
       countedClosingCash: row.counted_closing_cash
         ? Money.fromDecimalString(row.counted_closing_cash, row.currency_code).toDecimalString()
         : null,
@@ -4249,6 +4269,149 @@ export async function voidSale(
 // 6. SALE DETAIL & SALES HISTORY
 // ============================================================================
 
+interface InvoiceReturnAggregation {
+  returnStatus: 'NOT_RETURNED' | 'PARTIALLY_RETURNED' | 'FULLY_RETURNED';
+  returnsCount: number;
+  totalReturnedAmount: string;
+  netGrandTotal: string;
+  hasPendingInspection: boolean;
+  latestReturnAt: string | null;
+  lineMap: Map<
+    string,
+    {
+      returnedBaseQty: Quantity;
+      refundedAmount: Money;
+    }
+  >;
+}
+
+async function computeInvoiceReturnAggregations(
+  trx: TenantTransactionContext,
+  sales: ReadonlyArray<{ id: string; grand_total: string; currency_code: string }>,
+  linesByInvoice: ReadonlyMap<
+    string,
+    ReadonlyArray<{ id: string; quantity: string; normalized_base_qty?: string | null }>
+  >,
+): Promise<Map<string, InvoiceReturnAggregation>> {
+  const result = new Map<string, InvoiceReturnAggregation>();
+  if (sales.length === 0) return result;
+
+  const saleIds = sales.map((s) => s.id);
+  const returnRows = await trx.db
+    .selectFrom('pos_returns')
+    .select(['id', 'invoice_id', 'total_refund_amount', 'created_at'])
+    .where('tenant_id', '=', trx.tenantId)
+    .where('invoice_id', 'in', saleIds)
+    .execute();
+
+  const returnIds = returnRows.map((r) => r.id);
+  const returnLineRows =
+    returnIds.length > 0
+      ? await trx.db
+          .selectFrom('pos_return_lines')
+          .select([
+            'pos_return_id',
+            'invoice_line_id',
+            'normalized_base_qty',
+            'refund_amount',
+            'disposition_status',
+            'pending_base_qty',
+          ])
+          .where('tenant_id', '=', trx.tenantId)
+          .where('pos_return_id', 'in', returnIds)
+          .execute()
+      : [];
+
+  const returnToInvoiceMap = new Map(returnRows.map((r) => [r.id, r.invoice_id]));
+  const returnsBySale = new Map<string, typeof returnRows>();
+  for (const r of returnRows) {
+    const arr = returnsBySale.get(r.invoice_id) ?? [];
+    arr.push(r);
+    returnsBySale.set(r.invoice_id, arr);
+  }
+
+  const returnLinesBySale = new Map<string, typeof returnLineRows>();
+  for (const rl of returnLineRows) {
+    const invId = returnToInvoiceMap.get(rl.pos_return_id);
+    if (!invId) continue;
+    const arr = returnLinesBySale.get(invId) ?? [];
+    arr.push(rl);
+    returnLinesBySale.set(invId, arr);
+  }
+
+  for (const sale of sales) {
+    const sReturns = returnsBySale.get(sale.id) ?? [];
+    const sRetLines = returnLinesBySale.get(sale.id) ?? [];
+    const invLines = linesByInvoice.get(sale.id) ?? [];
+    const ccy = sale.currency_code;
+
+    const lineMap = new Map<string, { returnedBaseQty: Quantity; refundedAmount: Money }>();
+    let hasPendingInspection = false;
+    for (const rl of sRetLines) {
+      const prev = lineMap.get(rl.invoice_line_id) ?? {
+        returnedBaseQty: Quantity.zero(),
+        refundedAmount: Money.zero(ccy),
+      };
+      lineMap.set(rl.invoice_line_id, {
+        returnedBaseQty: prev.returnedBaseQty.add(
+          Quantity.fromDecimalString(String(rl.normalized_base_qty ?? '0')),
+        ),
+        refundedAmount: prev.refundedAmount.add(
+          Money.fromDecimalString(String(rl.refund_amount ?? '0'), ccy),
+        ),
+      });
+      if (
+        rl.disposition_status === 'PENDING_INSPECTION' ||
+        rl.disposition_status === 'PARTIAL' ||
+        Quantity.fromDecimalString(String(rl.pending_base_qty ?? '0')).isPositive()
+      ) {
+        hasPendingInspection = true;
+      }
+    }
+
+    let totalReturnedMoney = Money.zero(ccy);
+    let latestReturnTs: Date | null = null;
+    for (const r of sReturns) {
+      totalReturnedMoney = totalReturnedMoney.add(
+        Money.fromDecimalString(String(r.total_refund_amount ?? '0'), ccy),
+      );
+      const dt = r.created_at instanceof Date ? r.created_at : new Date(r.created_at);
+      if (!latestReturnTs || dt.getTime() > latestReturnTs.getTime()) {
+        latestReturnTs = dt;
+      }
+    }
+
+    const grandMoney = Money.fromDecimalString(sale.grand_total, ccy);
+    const netScaled = grandMoney.scaledUnits - totalReturnedMoney.scaledUnits;
+    const netGrandMoney =
+      netScaled > 0n ? Money.fromScaledUnits(netScaled, ccy) : Money.zero(ccy);
+
+    let returnStatus: 'NOT_RETURNED' | 'PARTIALLY_RETURNED' | 'FULLY_RETURNED' = 'NOT_RETURNED';
+    if (sReturns.length > 0) {
+      const allLinesFullyReturned =
+        invLines.length > 0 &&
+        invLines.every((il) => {
+          const soldBase = Quantity.fromDecimalString(String(il.normalized_base_qty ?? il.quantity));
+          const retBase = lineMap.get(il.id)?.returnedBaseQty ?? Quantity.zero();
+          return !soldBase.subtract(retBase).isPositive();
+        });
+      returnStatus = allLinesFullyReturned ? 'FULLY_RETURNED' : 'PARTIALLY_RETURNED';
+    }
+
+    result.set(sale.id, {
+      returnStatus,
+      returnsCount: sReturns.length,
+      totalReturnedAmount: totalReturnedMoney.toDecimalString(),
+      netGrandTotal: netGrandMoney.toDecimalString(),
+      hasPendingInspection,
+      latestReturnAt: latestReturnTs ? latestReturnTs.toISOString() : null,
+      lineMap,
+    });
+  }
+
+  return result;
+}
+
 export async function getSaleById(
   trx: TenantTransactionContext,
   saleId: string,
@@ -4289,6 +4452,13 @@ export async function getSaleById(
     .where('tenant_id', '=', trx.tenantId)
     .where('invoice_id', '=', saleId)
     .execute();
+
+  const returnAggMap = await computeInvoiceReturnAggregations(
+    trx,
+    [sale],
+    new Map([[sale.id, lines]]),
+  );
+  const retAgg = returnAggMap.get(sale.id)!;
 
   return {
     id: sale.id,
@@ -4332,55 +4502,71 @@ export async function getSaleById(
     createdAt: sale.created_at.toISOString(),
     voidedAt: sale.voided_at ? (sale.voided_at as Date).toISOString() : null,
     voidReason: sale.void_reason,
-    lines: lines.map((l) => ({
-      id: l.id,
-      lineNumber: l.line_number,
-      productId: l.product_id,
-      sku: l.sku,
-      productName: l.product_name,
-      uomCode: l.uom_code,
-      quantity: l.quantity,
-      unitPrice: Money.fromDecimalString(
-        l.unit_price,
-        sale.currency_code,
-      ).toDecimalString(),
-      discountAmount: Money.fromDecimalString(
-        l.discount_amount,
-        sale.currency_code,
-      ).toDecimalString(),
-      taxAmount: Money.fromDecimalString(
-        l.tax_amount,
-        sale.currency_code,
-      ).toDecimalString(),
-      lineTotal: Money.fromDecimalString(
-        l.line_total,
-        sale.currency_code,
-      ).toDecimalString(),
-      unitCostSnapshot: l.unit_cost_snapshot,
-      batchId: l.batch_id ?? null,
-      stockIntakeLotId: l.stock_intake_lot_id ?? null,
-      intakeCode: l.intake_code_snapshot ?? null,
-      scannedBarcode: l.scanned_barcode ?? null,
-      serialId: l.serial_id ?? null,
-      serialGroupId: l.serial_group_id ?? null,
-      serialNumber: l.serial_number ?? null,
-      serialInternalBarcode: l.serial_internal_barcode ?? null,
-      originalEnteredQty: l.original_entered_qty
-        ? Quantity.fromDecimalString(String(l.original_entered_qty)).toDecimalString()
-        : null,
-      originalUomCode: l.original_uom_code ?? null,
-      conversionFactorToBase: l.conversion_factor_to_base
-        ? Quantity.fromDecimalString(String(l.conversion_factor_to_base)).toDecimalString()
-        : null,
-      normalizedBaseQty: l.normalized_base_qty
-        ? Quantity.fromDecimalString(String(l.normalized_base_qty)).toDecimalString()
-        : null,
-      priceUom: l.price_uom ?? null,
-      pricePerPriceUom: l.price_per_price_uom
-        ? Money.fromDecimalString(String(l.price_per_price_uom), sale.currency_code).toDecimalString()
-        : null,
-      entrySource: l.entry_source ?? 'MANUAL',
-    })),
+    returnStatus: retAgg.returnStatus,
+    returnsCount: retAgg.returnsCount,
+    totalReturnedAmount: retAgg.totalReturnedAmount,
+    netGrandTotal: retAgg.netGrandTotal,
+    hasPendingInspection: retAgg.hasPendingInspection,
+    latestReturnAt: retAgg.latestReturnAt,
+    lines: lines.map((l) => {
+      const lineRet = retAgg.lineMap.get(l.id);
+      const soldBase = Quantity.fromDecimalString(String(l.normalized_base_qty ?? l.quantity));
+      const returnedBase = lineRet?.returnedBaseQty ?? Quantity.zero();
+      const diffBase = soldBase.subtract(returnedBase);
+      const remBase = diffBase.isPositive() ? diffBase : Quantity.zero();
+      return {
+        id: l.id,
+        lineNumber: l.line_number,
+        productId: l.product_id,
+        sku: l.sku,
+        productName: l.product_name,
+        uomCode: l.uom_code,
+        quantity: l.quantity,
+        unitPrice: Money.fromDecimalString(
+          l.unit_price,
+          sale.currency_code,
+        ).toDecimalString(),
+        discountAmount: Money.fromDecimalString(
+          l.discount_amount,
+          sale.currency_code,
+        ).toDecimalString(),
+        taxAmount: Money.fromDecimalString(
+          l.tax_amount,
+          sale.currency_code,
+        ).toDecimalString(),
+        lineTotal: Money.fromDecimalString(
+          l.line_total,
+          sale.currency_code,
+        ).toDecimalString(),
+        unitCostSnapshot: l.unit_cost_snapshot,
+        batchId: l.batch_id ?? null,
+        stockIntakeLotId: l.stock_intake_lot_id ?? null,
+        intakeCode: l.intake_code_snapshot ?? null,
+        scannedBarcode: l.scanned_barcode ?? null,
+        serialId: l.serial_id ?? null,
+        serialGroupId: l.serial_group_id ?? null,
+        serialNumber: l.serial_number ?? null,
+        serialInternalBarcode: l.serial_internal_barcode ?? null,
+        originalEnteredQty: l.original_entered_qty
+          ? Quantity.fromDecimalString(String(l.original_entered_qty)).toDecimalString()
+          : null,
+        originalUomCode: l.original_uom_code ?? null,
+        conversionFactorToBase: l.conversion_factor_to_base
+          ? Quantity.fromDecimalString(String(l.conversion_factor_to_base)).toDecimalString()
+          : null,
+        normalizedBaseQty: l.normalized_base_qty
+          ? Quantity.fromDecimalString(String(l.normalized_base_qty)).toDecimalString()
+          : null,
+        priceUom: l.price_uom ?? null,
+        pricePerPriceUom: l.price_per_price_uom
+          ? Money.fromDecimalString(String(l.price_per_price_uom), sale.currency_code).toDecimalString()
+          : null,
+        entrySource: l.entry_source ?? 'MANUAL',
+        returnedBaseQty: returnedBase.toDecimalString(),
+        remainingReturnableBaseQty: remBase.toDecimalString(),
+        refundedAmount: (lineRet?.refundedAmount ?? Money.zero(sale.currency_code)).toDecimalString(),
+      };
+    }),
     payments: payments.map((p) => ({
       id: p.id,
       paymentMethod: p.payment_method,
@@ -4511,10 +4697,17 @@ export async function listSales(
     paymentsByInvoice.set(p.invoice_id, list);
   }
 
+  const returnAggBySale = await computeInvoiceReturnAggregations(
+    trx,
+    sales,
+    linesByInvoice,
+  );
+
   return sales.map((sale) => {
     const lines = linesByInvoice.get(sale.id) ?? [];
     const payments = paymentsByInvoice.get(sale.id) ?? [];
     const brInfo = branchInfoMap.get(sale.branch_id);
+    const retAgg = returnAggBySale.get(sale.id)!;
 
     return {
       id: sale.id,
@@ -4561,46 +4754,62 @@ export async function listSales(
       createdAt: sale.created_at.toISOString(),
       voidedAt: sale.voided_at ? (sale.voided_at as Date).toISOString() : null,
       voidReason: sale.void_reason,
-      lines: lines.map((l) => ({
-        id: l.id,
-        lineNumber: l.line_number,
-        productId: l.product_id,
-        sku: l.sku,
-        productName: l.product_name,
-        uomCode: l.uom_code,
-        quantity: l.quantity,
-        unitPrice: Money.fromDecimalString(
-          l.unit_price,
-          sale.currency_code,
-        ).toDecimalString(),
-        discountAmount: Money.fromDecimalString(
-          l.discount_amount,
-          sale.currency_code,
-        ).toDecimalString(),
-        taxAmount: Money.fromDecimalString(
-          l.tax_amount,
-          sale.currency_code,
-        ).toDecimalString(),
-        lineTotal: Money.fromDecimalString(
-          l.line_total,
-          sale.currency_code,
-        ).toDecimalString(),
-        originalEnteredQty: l.original_entered_qty
-          ? Quantity.fromDecimalString(String(l.original_entered_qty)).toDecimalString()
-          : null,
-        originalUomCode: l.original_uom_code ?? null,
-        conversionFactorToBase: l.conversion_factor_to_base
-          ? Quantity.fromDecimalString(String(l.conversion_factor_to_base)).toDecimalString()
-          : null,
-        normalizedBaseQty: l.normalized_base_qty
-          ? Quantity.fromDecimalString(String(l.normalized_base_qty)).toDecimalString()
-          : null,
-        priceUom: l.price_uom ?? null,
-        pricePerPriceUom: l.price_per_price_uom
-          ? Money.fromDecimalString(String(l.price_per_price_uom), sale.currency_code).toDecimalString()
-          : null,
-        entrySource: l.entry_source ?? 'MANUAL',
-      })),
+      returnStatus: retAgg.returnStatus,
+      returnsCount: retAgg.returnsCount,
+      totalReturnedAmount: retAgg.totalReturnedAmount,
+      netGrandTotal: retAgg.netGrandTotal,
+      hasPendingInspection: retAgg.hasPendingInspection,
+      latestReturnAt: retAgg.latestReturnAt,
+      lines: lines.map((l) => {
+        const lineRet = retAgg.lineMap.get(l.id);
+        const soldBase = Quantity.fromDecimalString(String(l.normalized_base_qty ?? l.quantity));
+        const returnedBase = lineRet?.returnedBaseQty ?? Quantity.zero();
+        const diffBase = soldBase.subtract(returnedBase);
+        const remBase = diffBase.isPositive() ? diffBase : Quantity.zero();
+        return {
+          id: l.id,
+          lineNumber: l.line_number,
+          productId: l.product_id,
+          sku: l.sku,
+          productName: l.product_name,
+          uomCode: l.uom_code,
+          quantity: l.quantity,
+          unitPrice: Money.fromDecimalString(
+            l.unit_price,
+            sale.currency_code,
+          ).toDecimalString(),
+          discountAmount: Money.fromDecimalString(
+            l.discount_amount,
+            sale.currency_code,
+          ).toDecimalString(),
+          taxAmount: Money.fromDecimalString(
+            l.tax_amount,
+            sale.currency_code,
+          ).toDecimalString(),
+          lineTotal: Money.fromDecimalString(
+            l.line_total,
+            sale.currency_code,
+          ).toDecimalString(),
+          originalEnteredQty: l.original_entered_qty
+            ? Quantity.fromDecimalString(String(l.original_entered_qty)).toDecimalString()
+            : null,
+          originalUomCode: l.original_uom_code ?? null,
+          conversionFactorToBase: l.conversion_factor_to_base
+            ? Quantity.fromDecimalString(String(l.conversion_factor_to_base)).toDecimalString()
+            : null,
+          normalizedBaseQty: l.normalized_base_qty
+            ? Quantity.fromDecimalString(String(l.normalized_base_qty)).toDecimalString()
+            : null,
+          priceUom: l.price_uom ?? null,
+          pricePerPriceUom: l.price_per_price_uom
+            ? Money.fromDecimalString(String(l.price_per_price_uom), sale.currency_code).toDecimalString()
+            : null,
+          entrySource: l.entry_source ?? 'MANUAL',
+          returnedBaseQty: returnedBase.toDecimalString(),
+          remainingReturnableBaseQty: remBase.toDecimalString(),
+          refundedAmount: (lineRet?.refundedAmount ?? Money.zero(sale.currency_code)).toDecimalString(),
+        };
+      }),
       payments: payments.map((p) => ({
         id: p.id,
         paymentMethod: p.payment_method,
@@ -4732,16 +4941,45 @@ export async function getReceiptData(
 
   const tenant = await trx.db
     .selectFrom('tenants')
-    .select(['legal_name'])
+    .select(['legal_name', 'shop_display_name'])
     .where('id', '=', trx.tenantId)
     .executeTakeFirstOrThrow();
 
   const branch = await trx.db
     .selectFrom('branches')
-    .select(['name'])
+    .select(['code', 'name'])
     .where('tenant_id', '=', trx.tenantId)
     .where('id', '=', sale.branch_id)
     .executeTakeFirstOrThrow();
+
+  const branchMetaLogs = await trx.db
+    .selectFrom('audit_logs')
+    .select(['metadata_json'])
+    .where('tenant_id', '=', trx.tenantId)
+    .where('resource_type', '=', 'BRANCH')
+    .where('resource_id', '=', sale.branch_id)
+    .orderBy('created_at', 'asc')
+    .execute();
+
+  let branchAddress: string | null = null;
+  let branchPhone: string | null = null;
+  let branchCity: string | null = null;
+  let branchEmail: string | null = null;
+  for (const log of branchMetaLogs) {
+    const meta = (log.metadata_json ?? {}) as Record<string, unknown>;
+    if ('address' in meta) {
+      branchAddress = typeof meta.address === 'string' && meta.address.trim() ? meta.address.trim() : null;
+    }
+    if ('phone' in meta) {
+      branchPhone = typeof meta.phone === 'string' && meta.phone.trim() ? meta.phone.trim() : null;
+    }
+    if ('city' in meta) {
+      branchCity = typeof meta.city === 'string' && meta.city.trim() ? meta.city.trim() : null;
+    }
+    if ('email' in meta) {
+      branchEmail = typeof meta.email === 'string' && meta.email.trim() ? meta.email.trim() : null;
+    }
+  }
 
   const register = await trx.db
     .selectFrom('pos_registers')
@@ -4779,7 +5017,13 @@ export async function getReceiptData(
 
   return formatReceiptData({
     businessName: tenant.legal_name,
+    shopDisplayName: tenant.shop_display_name ?? null,
     branchName: branch.name,
+    branchCode: branch.code,
+    branchAddress,
+    branchPhone,
+    branchCity,
+    branchEmail,
     registerCode: register.code,
     invoiceNumber: sale.invoice_number,
     cashierName: cashier.full_name,

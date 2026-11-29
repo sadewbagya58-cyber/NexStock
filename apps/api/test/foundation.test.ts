@@ -405,6 +405,11 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
           name: '0034_waste_log_management',
           filename: '0034_waste_log_management.sql',
         },
+        {
+          version: 35,
+          name: '0035_qa_product_quality_and_refund_reconciliation',
+          filename: '0035_qa_product_quality_and_refund_reconciliation.sql',
+        },
       ]);
     });
 
@@ -497,6 +502,7 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
         '0032_smart_stock_intake_and_barcodes.sql',
         '0033_branch_catalog_isolation_and_customer_address.sql',
         '0034_waste_log_management.sql',
+        '0035_qa_product_quality_and_refund_reconciliation.sql',
       ]);
 
       await expect(

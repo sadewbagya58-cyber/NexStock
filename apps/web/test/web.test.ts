@@ -3738,4 +3738,125 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(sim.getWasteLogState().branchId).toBe('b-2');
     });
   });
+
+  describe('9. Comprehensive QA Product Quality & UX Improvements (#1-#14)', () => {
+    it('verifies #1-#14 architectural & UI invariants in index.html & nexstock-offline-client.js', () => {
+      const indexHtml = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const offlineJs = readFileSync(resolve(WEB_ROOT, 'public/nexstock-offline-client.js'), 'utf8');
+
+      // #1 Product Barcode Labels display tenant/shop branding & update preview format
+      expect(indexHtml).toContain('function getBarcodeLabelShopHeaderHtml(');
+      expect(indexHtml).toContain('onchange="updateBarcodeLabelPreviewFormat()"');
+      expect(indexHtml).toContain('${getBarcodeLabelShopHeaderHtml(spec, true)}');
+
+      // #2 POS Branch Catalog Isolation across boot, tenant selection, branch switch & online empty branch
+      expect(indexHtml).toContain('nexstock_active_branch_${cachedM.tenantId}');
+      expect(indexHtml).toContain('state.posCatalogWarehouseId = null;');
+      expect(indexHtml).toContain('state.posBatchesByProductId = new Map();');
+      expect(indexHtml).toContain('branchContextShifted');
+      expect(indexHtml).not.toContain('if ((isDeviceOffline() || products.length === 0) && window.NexStockOfflineClient');
+      expect(offlineJs).toContain('branchId,');
+
+      // #3 Waste Log Branch-Aware Product Selection, rawBarcode & offline fixes
+      expect(indexHtml).toContain('rawBarcode: raw');
+      expect(indexHtml).toContain("if (activeBranchId) params.set('branchId', activeBranchId);");
+      expect(indexHtml).toContain('branchIdGetter:');
+      expect(offlineJs).toContain('const actorUserId = (dev && dev.actorUserId)');
+      expect(offlineJs).toContain("['pos:sale:create', 'inv:waste:create', 'inv:movement:read', 'cat:product:read']");
+
+      // #4, #5, #6, #7 Waste Modal mobile ergonomics, Detail mobile cards, Print cleanup, UoM Total Qty Summary
+      expect(indexHtml).toContain('autoFetchOnMount: false');
+      expect(indexHtml).toContain('function printWasteVoucher(wasteLogId)');
+      expect(indexHtml).toContain('function printWasteReport()');
+      expect(indexHtml).toContain('function formatWasteTotalQtySummary(w)');
+      expect(indexHtml).not.toContain('formatQty(w.totalQty)');
+      expect(indexHtml).toContain('window.addEventListener(\'afterprint\', cleanupDynamicPrintArtifacts');
+      expect(indexHtml).toContain('main.main-content,');
+
+      // #8, #9, #10 Sales Return badges, Return History audit modal & Cash Refund shift settlement
+      expect(indexHtml).toContain('function getSaleReturnBadgeHtml(s)');
+      expect(indexHtml).toContain('function openSaleReturnDetailsModal(saleId)');
+      expect(indexHtml).toContain('function settlePosReturnRefundAction(returnId, saleId)');
+      expect(indexHtml).toContain('id="posReturnDeferPayout"');
+
+      // #11, #12, #13, #14 Responsive onboarding + branch contact, receipt branch phone/address, wider desktop product modal
+      expect(indexHtml).toContain('class="onboard-form-grid"');
+      expect(indexHtml).toContain('id="onboardBranchPhone"');
+      expect(indexHtml).toContain('id="onboardBranchAddress"');
+      expect(indexHtml).toContain('function buildReceiptBranchContactHtml(receipt');
+      expect(indexHtml).toContain('minmax(136px, 152px) minmax(0, 1fr)');
+      expect(indexHtml).toContain('maxWidth: \'820px\'');
+    });
+
+    it('verifies formatWasteTotalQtySummary & getSaleReturnBadgeHtml runtime formatting', () => {
+      const indexPath = resolve(WEB_ROOT, 'public/index.html');
+      const html = readFileSync(indexPath, 'utf8');
+      const startMarker = '    function formatWasteTotalQtySummary(w) {';
+      const endMarker = '    function renderWasteRecordsTabHtml(';
+      const startIdx = html.indexOf(startMarker);
+      const endIdx = html.indexOf(endMarker);
+      expect(startIdx).toBeGreaterThan(-1);
+      expect(endIdx).toBeGreaterThan(startIdx);
+
+      const retBadgeStart = html.indexOf('    function getSaleReturnBadgeHtml(s) {');
+      const retBadgeEnd = html.indexOf('    async function renderPosSalesView() {');
+      expect(retBadgeStart).toBeGreaterThan(-1);
+      expect(retBadgeEnd).toBeGreaterThan(retBadgeStart);
+
+      const snippet = `${html.slice(startIdx, endIdx)}\n${html.slice(retBadgeStart, retBadgeEnd)}\nreturn { formatWasteTotalQtySummary, getSaleReturnBadgeHtml };`;
+      const fn = new Function(
+        'escapeHtml',
+        'formatQty',
+        'formatTenantMoney',
+        snippet,
+      );
+      const escapeHtml = (v: unknown) =>
+        String(v ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      const formatQty = (q: unknown) => String(Number(q || 0));
+      const formatTenantMoney = (amt: unknown, ccy = 'USD') => `${ccy} ${Number(amt || 0).toFixed(2)}`;
+      const helpers = fn(escapeHtml, formatQty, formatTenantMoney) as {
+        formatWasteTotalQtySummary: (w: unknown) => string;
+        getSaleReturnBadgeHtml: (s: unknown) => string;
+      };
+
+      expect(
+        helpers.formatWasteTotalQtySummary({
+          totalBaseQty: '1.000000',
+          lines: [{ wasteQty: '1.000000', wasteUom: 'KG', baseUom: 'KG' }],
+        }),
+      ).toBe('1 KG (1 line)');
+
+      expect(
+        helpers.formatWasteTotalQtySummary({
+          totalBaseQty: '3.000000',
+          lines: [
+            { wasteQty: '1.000000', wasteUom: 'KG' },
+            { wasteQty: '2.000000', wasteUom: 'PCS' },
+          ],
+        }),
+      ).toBe('1 KG + 2 PCS (2 lines)');
+
+      expect(helpers.getSaleReturnBadgeHtml({ returnStatus: 'NOT_RETURNED', returnsCount: 0 })).toBe('');
+      const partialHtml = helpers.getSaleReturnBadgeHtml({
+        returnStatus: 'PARTIALLY_RETURNED',
+        returnsCount: 1,
+        totalReturnedAmount: '100.0000',
+        hasPendingInspection: true,
+        currencyCode: 'USD',
+      });
+      expect(partialHtml).toContain('PARTIAL RETURN');
+      expect(partialHtml).toContain('Pending Inspection');
+
+      const fullHtml = helpers.getSaleReturnBadgeHtml({
+        returnStatus: 'FULLY_RETURNED',
+        returnsCount: 2,
+        totalReturnedAmount: '200.0000',
+        currencyCode: 'USD',
+      });
+      expect(fullHtml).toContain('FULLY RETURNED');
+    });
+  });
 });

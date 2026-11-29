@@ -2,9 +2,12 @@ import crypto from 'node:crypto';
 import type {
   ApplyPosReturnDispositionsRequest,
   CreatePosReturnRequest,
+  PosReturnDispositionEntryResponse,
   PosReturnDispositionStatus,
   PosReturnLineResponse,
+  PosReturnRefundStatus,
   PosReturnResponse,
+  SettlePosReturnRefundRequest,
 } from '@nexstock/contracts';
 import {
   Money,
@@ -49,6 +52,93 @@ function computeLineDispositionStatus(
   if (restocked.isPositive()) return 'RESTOCKED';
   if (wasted.isPositive()) return 'WASTED';
   return 'DAMAGED_UNPOSTED';
+}
+
+async function resolveOpenShiftForCashRefund(
+  trx: TenantTransactionContext,
+  params: {
+    branchId: string;
+    preferredRegisterId?: string | null | undefined;
+    explicitShiftId?: string | null | undefined;
+  },
+): Promise<{ id: string; branch_id: string; register_id: string } | null> {
+  if (params.explicitShiftId) {
+    const shift = await trx.db
+      .selectFrom('pos_shifts')
+      .select(['id', 'branch_id', 'register_id', 'status'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', '=', params.explicitShiftId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!shift) {
+      throw new AppError({
+        statusCode: 404,
+        errorCode: 'POS_SHIFT_NOT_FOUND',
+        title: 'Shift Not Found',
+        detail: `POS Shift "${params.explicitShiftId}" was not found.`,
+      });
+    }
+    if (shift.branch_id !== params.branchId) {
+      throw new AppError({
+        statusCode: 409,
+        errorCode: 'INV_BRANCH_WAREHOUSE_MISMATCH',
+        title: 'Shift Branch Mismatch',
+        detail: 'Refund cash drawer shift must belong to the same branch as the original sale.',
+      });
+    }
+    if (shift.status !== 'OPEN') {
+      throw new AppError({
+        statusCode: 409,
+        errorCode: 'POS_SHIFT_NOT_OPEN',
+        title: 'Shift Is Not Open',
+        detail: 'Cannot disburse a cash refund from a closed POS shift. Open a register shift or hold the refund as Pending.',
+      });
+    }
+    return {
+      id: shift.id,
+      branch_id: shift.branch_id,
+      register_id: shift.register_id,
+    };
+  }
+
+  const openShifts = await trx.db
+    .selectFrom('pos_shifts')
+    .select(['id', 'branch_id', 'register_id', 'opened_by_user_id'])
+    .where('tenant_id', '=', trx.tenantId)
+    .where('branch_id', '=', params.branchId)
+    .where('status', '=', 'OPEN')
+    .orderBy('opened_at', 'desc')
+    .forUpdate()
+    .execute();
+
+  if (openShifts.length === 0) {
+    return null;
+  }
+
+  const preferred =
+    (params.preferredRegisterId
+      ? openShifts.find(
+          (s) =>
+            s.opened_by_user_id === trx.userId &&
+            s.register_id === params.preferredRegisterId,
+        )
+      : undefined) ??
+    openShifts.find((s) => s.opened_by_user_id === trx.userId) ??
+    (params.preferredRegisterId
+      ? openShifts.find((s) => s.register_id === params.preferredRegisterId)
+      : undefined) ??
+    (openShifts.length === 1 ? openShifts[0] : undefined);
+
+  if (!preferred) {
+    return null;
+  }
+
+  return {
+    id: preferred.id,
+    branch_id: preferred.branch_id,
+    register_id: preferred.register_id,
+  };
 }
 
 export async function createPosReturn(
@@ -340,6 +430,41 @@ export async function createPosReturn(
     });
   }
 
+  const refundReference = input.refundReference?.trim() || null;
+  let targetShiftForCash: { id: string; branch_id: string; register_id: string } | null = null;
+  let refundStatus: PosReturnRefundStatus = 'RECORDED';
+  let refundPaidAt: Date | null = null;
+  let refundPaidByUserId: string | null = null;
+  let cashAdjustmentId: string | null = null;
+
+  if (input.refundMethod === 'CASH' && totalRefund.isPositive()) {
+    if (input.deferRefundPayout === true) {
+      refundStatus = 'PENDING';
+    } else {
+      targetShiftForCash = await resolveOpenShiftForCashRefund(trx, {
+        branchId: sale.branch_id,
+        preferredRegisterId: input.registerId ?? sale.register_id,
+        explicitShiftId: input.shiftId ?? null,
+      });
+      if (targetShiftForCash) {
+        refundStatus = 'PAID';
+        refundPaidAt = now;
+        refundPaidByUserId = trx.userId;
+      } else {
+        refundStatus = 'PENDING';
+      }
+    }
+  } else if (input.refundMethod !== 'CASH') {
+    refundStatus = refundReference ? 'PAID' : 'RECORDED';
+    if (refundStatus === 'PAID') {
+      refundPaidAt = now;
+      refundPaidByUserId = trx.userId;
+    }
+  }
+
+  const effectiveShiftId = targetShiftForCash?.id ?? input.shiftId ?? sale.shift_id ?? null;
+  const effectiveRegisterId = targetShiftForCash?.register_id ?? input.registerId ?? sale.register_id ?? null;
+
   await trx.db
     .insertInto('pos_returns')
     .values({
@@ -348,9 +473,16 @@ export async function createPosReturn(
       invoice_id: sale.id,
       branch_id: sale.branch_id,
       warehouse_id: sale.warehouse_id,
+      shift_id: effectiveShiftId,
+      register_id: effectiveRegisterId,
+      cash_adjustment_id: null,
       return_number: returnNumber,
       reason,
       refund_method: input.refundMethod,
+      refund_status: refundStatus,
+      refund_paid_at: refundPaidAt,
+      refund_paid_by_user_id: refundPaidByUserId,
+      refund_reference: refundReference,
       total_refund_amount: totalRefund.toDecimalString(),
       currency_code: currencyCode,
       created_by_user_id: trx.userId,
@@ -358,6 +490,35 @@ export async function createPosReturn(
       created_at: now,
     })
     .execute();
+
+  if (refundStatus === 'PAID' && input.refundMethod === 'CASH' && targetShiftForCash && totalRefund.isPositive()) {
+    cashAdjustmentId = generateUuidV7();
+    await trx.db
+      .insertInto('pos_cash_adjustments')
+      .values({
+        id: cashAdjustmentId,
+        tenant_id: trx.tenantId,
+        branch_id: targetShiftForCash.branch_id,
+        register_id: targetShiftForCash.register_id,
+        shift_id: targetShiftForCash.id,
+        adjustment_type: 'CASH_REFUND',
+        amount: totalRefund.toDecimalString(),
+        currency_code: currencyCode,
+        reason: `Customer Return ${returnNumber} (Invoice ${sale.invoice_number}): ${reason}`.slice(0, 500),
+        pos_return_id: posReturnId,
+        source_type: 'POS_RETURN',
+        performed_by_user_id: trx.userId,
+        created_at: now,
+      })
+      .execute();
+
+    await trx.db
+      .updateTable('pos_returns')
+      .set({ cash_adjustment_id: cashAdjustmentId })
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', '=', posReturnId)
+      .execute();
+  }
 
   const todayStr = new Date().toISOString().slice(0, 10);
   const wasteLineQueue: Array<{
@@ -632,6 +793,10 @@ export async function createPosReturn(
       invoiceId: sale.id,
       invoiceNumber: sale.invoice_number,
       refundMethod: input.refundMethod,
+      refundStatus,
+      shiftId: effectiveShiftId,
+      registerId: effectiveRegisterId,
+      cashAdjustmentId,
       totalRefundAmount: totalRefund.toDecimalString(),
       lineCount: responseLines.length,
       linkedWasteLogId: createdWasteLogId,
@@ -648,9 +813,17 @@ export async function createPosReturn(
       invoiceId: sale.id,
       branchId: sale.branch_id,
       warehouseId: sale.warehouse_id,
+      refundStatus,
+      cashAdjustmentId,
       linkedWasteLogId: createdWasteLogId,
     },
   });
+
+  const actorUser = await trx.db
+    .selectFrom('users')
+    .select(['full_name', 'email'])
+    .where('id', '=', trx.userId)
+    .executeTakeFirst();
 
   return {
     id: posReturnId,
@@ -658,11 +831,20 @@ export async function createPosReturn(
     invoiceId: sale.id,
     branchId: sale.branch_id,
     warehouseId: sale.warehouse_id,
+    shiftId: effectiveShiftId,
+    registerId: effectiveRegisterId,
+    cashAdjustmentId,
     returnNumber,
     reason,
     refundMethod: input.refundMethod,
+    refundStatus,
+    refundPaidAt: refundPaidAt ? refundPaidAt.toISOString() : null,
+    refundPaidByUserId,
+    refundReference,
     totalRefundAmount: totalRefund.toDecimalString(),
     currencyCode,
+    createdByUserId: trx.userId,
+    createdByUserName: actorUser?.full_name ?? actorUser?.email ?? null,
     createdAt: now.toISOString(),
     lines: responseLines,
     ...(createdWasteLogId ? { wasteLogIds: [createdWasteLogId] } : { wasteLogIds: [] }),
@@ -1020,6 +1202,150 @@ export async function applyPosReturnDispositions(
   return refreshed.find((r) => r.id === retRow.id)!;
 }
 
+export async function settlePosReturnRefund(
+  trx: TenantTransactionContext,
+  idempotencyKey: string,
+  returnId: string,
+  input: SettlePosReturnRefundRequest,
+): Promise<PosReturnResponse> {
+  const retRow = await trx.db
+    .selectFrom('pos_returns')
+    .selectAll()
+    .where('tenant_id', '=', trx.tenantId)
+    .where('id', '=', returnId)
+    .forUpdate()
+    .executeTakeFirst();
+
+  if (!retRow) {
+    throw new AppError({
+      statusCode: 404,
+      errorCode: 'POS_RETURN_NOT_FOUND',
+      title: 'Customer Return Not Found',
+      detail: `Customer return "${returnId}" was not found.`,
+    });
+  }
+
+  await assertAuthorized(trx, {
+    permission: 'pos:sale:return',
+    branchId: retRow.branch_id,
+    warehouseId: retRow.warehouse_id,
+  });
+  await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
+
+  const existingAdj = await trx.db
+    .selectFrom('pos_cash_adjustments')
+    .select(['id'])
+    .where('tenant_id', '=', trx.tenantId)
+    .where('pos_return_id', '=', retRow.id)
+    .executeTakeFirst();
+
+  if (
+    retRow.refund_status === 'PAID' ||
+    retRow.cash_adjustment_id != null ||
+    existingAdj != null
+  ) {
+    throw new AppError({
+      statusCode: 409,
+      errorCode: 'POS_RETURN_ALREADY_SETTLED',
+      title: 'Refund Already Settled',
+      detail: `Return "${retRow.return_number}" has already been settled.`,
+    });
+  }
+
+  const effectiveMethod = (input.refundMethod ?? retRow.refund_method) as
+    | 'CASH'
+    | 'CARD'
+    | 'CREDIT_ADJUSTMENT'
+    | 'OTHER';
+  const refundMoney = Money.fromDecimalString(
+    String(retRow.total_refund_amount),
+    retRow.currency_code,
+  );
+  const now = new Date();
+  const refundReference = input.refundReference?.trim() || retRow.refund_reference || null;
+
+  let shiftIdToSave: string | null = retRow.shift_id ?? null;
+  let registerIdToSave: string | null = input.registerId ?? retRow.register_id ?? null;
+  let cashAdjustmentId: string | null = null;
+  let nextStatus: PosReturnRefundStatus = 'RECORDED';
+
+  if (effectiveMethod === 'CASH' && refundMoney.isPositive()) {
+    const openShift = await resolveOpenShiftForCashRefund(trx, {
+      branchId: retRow.branch_id,
+      preferredRegisterId: input.registerId ?? retRow.register_id,
+      explicitShiftId: input.shiftId ?? null,
+    });
+    if (!openShift) {
+      throw new AppError({
+        statusCode: 409,
+        errorCode: 'POS_NO_ACTIVE_SHIFT',
+        title: 'No Active Open Shift',
+        detail:
+          'An open POS register shift in this branch is required to settle a pending cash refund.',
+      });
+    }
+
+    cashAdjustmentId = generateUuidV7();
+    await trx.db
+      .insertInto('pos_cash_adjustments')
+      .values({
+        id: cashAdjustmentId,
+        tenant_id: trx.tenantId,
+        branch_id: openShift.branch_id,
+        register_id: openShift.register_id,
+        shift_id: openShift.id,
+        adjustment_type: 'CASH_REFUND',
+        amount: refundMoney.toDecimalString(),
+        currency_code: retRow.currency_code,
+        reason: `Customer Return ${retRow.return_number} Settlement: ${retRow.reason}`.slice(0, 500),
+        pos_return_id: retRow.id,
+        source_type: 'POS_RETURN',
+        performed_by_user_id: trx.userId,
+        created_at: now,
+      })
+      .execute();
+
+    shiftIdToSave = openShift.id;
+    registerIdToSave = openShift.register_id;
+    nextStatus = 'PAID';
+  }
+
+  await trx.db
+    .updateTable('pos_returns')
+    .set({
+      refund_method: effectiveMethod,
+      shift_id: shiftIdToSave,
+      register_id: registerIdToSave,
+      cash_adjustment_id: cashAdjustmentId,
+      refund_status: nextStatus,
+      refund_paid_at: now,
+      refund_paid_by_user_id: trx.userId,
+      refund_reference: refundReference,
+    })
+    .where('tenant_id', '=', trx.tenantId)
+    .where('id', '=', retRow.id)
+    .execute();
+
+  await appendAuditLog(trx, {
+    action: 'POS_RETURN_REFUND_SETTLED',
+    resourceType: 'POS_RETURN',
+    resourceId: retRow.id,
+    metadata: {
+      idempotencyKey,
+      returnNumber: retRow.return_number,
+      refundMethod: effectiveMethod,
+      refundStatus: nextStatus,
+      shiftId: shiftIdToSave,
+      registerId: registerIdToSave,
+      cashAdjustmentId,
+      amount: refundMoney.toDecimalString(),
+    },
+  });
+
+  const refreshed = await listPosReturnsForSale(trx, retRow.invoice_id);
+  return refreshed.find((r) => r.id === retRow.id)!;
+}
+
 export async function listPosReturnsForSale(
   trx: TenantTransactionContext,
   saleId: string,
@@ -1057,46 +1383,123 @@ export async function listPosReturnsForSale(
   if (rows.length === 0) return [];
 
   const returnIds = rows.map((r) => r.id);
-  const lineRows = await trx.db
-    .selectFrom('pos_return_lines')
-    .leftJoin('products', (join) =>
-      join
-        .onRef('pos_return_lines.tenant_id', '=', 'products.tenant_id')
-        .onRef('pos_return_lines.product_id', '=', 'products.id'),
-    )
-    .leftJoin('inventory_batches', (join) =>
-      join
-        .onRef('pos_return_lines.tenant_id', '=', 'inventory_batches.tenant_id')
-        .onRef('pos_return_lines.batch_id', '=', 'inventory_batches.id'),
-    )
-    .select([
-      'pos_return_lines.id',
-      'pos_return_lines.pos_return_id',
-      'pos_return_lines.invoice_line_id',
-      'pos_return_lines.product_id',
-      'products.name as product_name',
-      'products.sku as product_sku',
-      'products.base_uom as base_uom',
-      'pos_return_lines.return_uom',
-      'pos_return_lines.return_qty',
-      'pos_return_lines.conversion_factor_to_base',
-      'pos_return_lines.normalized_base_qty',
-      'pos_return_lines.restock_condition',
-      'pos_return_lines.disposition_status',
-      'pos_return_lines.restocked_base_qty',
-      'pos_return_lines.wasted_base_qty',
-      'pos_return_lines.pending_base_qty',
-      'pos_return_lines.waste_log_id',
-      'pos_return_lines.unit_price',
-      'pos_return_lines.refund_amount',
-      'pos_return_lines.batch_id',
-      'inventory_batches.batch_number',
-      'pos_return_lines.serial_id',
-      'pos_return_lines.ledger_entry_id',
-    ])
-    .where('pos_return_lines.tenant_id', '=', trx.tenantId)
-    .where('pos_return_lines.pos_return_id', 'in', returnIds)
-    .execute();
+  const userIds = Array.from(
+    new Set(
+      rows
+        .flatMap((r) => [r.created_by_user_id, r.refund_paid_by_user_id])
+        .filter((x): x is string => typeof x === 'string' && x.length > 0),
+    ),
+  );
+
+  const [lineRows, dispositionRows, returnUsers] = await Promise.all([
+    trx.db
+      .selectFrom('pos_return_lines')
+      .leftJoin('products', (join) =>
+        join
+          .onRef('pos_return_lines.tenant_id', '=', 'products.tenant_id')
+          .onRef('pos_return_lines.product_id', '=', 'products.id'),
+      )
+      .leftJoin('inventory_batches', (join) =>
+        join
+          .onRef('pos_return_lines.tenant_id', '=', 'inventory_batches.tenant_id')
+          .onRef('pos_return_lines.batch_id', '=', 'inventory_batches.id'),
+      )
+      .select([
+        'pos_return_lines.id',
+        'pos_return_lines.pos_return_id',
+        'pos_return_lines.invoice_line_id',
+        'pos_return_lines.product_id',
+        'products.name as product_name',
+        'products.sku as product_sku',
+        'products.base_uom as base_uom',
+        'pos_return_lines.return_uom',
+        'pos_return_lines.return_qty',
+        'pos_return_lines.conversion_factor_to_base',
+        'pos_return_lines.normalized_base_qty',
+        'pos_return_lines.restock_condition',
+        'pos_return_lines.disposition_status',
+        'pos_return_lines.restocked_base_qty',
+        'pos_return_lines.wasted_base_qty',
+        'pos_return_lines.pending_base_qty',
+        'pos_return_lines.waste_log_id',
+        'pos_return_lines.unit_price',
+        'pos_return_lines.refund_amount',
+        'pos_return_lines.batch_id',
+        'inventory_batches.batch_number',
+        'pos_return_lines.serial_id',
+        'pos_return_lines.ledger_entry_id',
+      ])
+      .where('pos_return_lines.tenant_id', '=', trx.tenantId)
+      .where('pos_return_lines.pos_return_id', 'in', returnIds)
+      .execute(),
+    trx.db
+      .selectFrom('pos_return_dispositions')
+      .leftJoin('waste_logs', (join) =>
+        join
+          .onRef('pos_return_dispositions.tenant_id', '=', 'waste_logs.tenant_id')
+          .onRef('pos_return_dispositions.waste_log_id', '=', 'waste_logs.id'),
+      )
+      .leftJoin('users as disp_actor', 'disp_actor.id', 'pos_return_dispositions.actor_user_id')
+      .select([
+        'pos_return_dispositions.id',
+        'pos_return_dispositions.pos_return_id',
+        'pos_return_dispositions.pos_return_line_id',
+        'pos_return_dispositions.disposition_type',
+        'pos_return_dispositions.quantity',
+        'pos_return_dispositions.uom_code',
+        'pos_return_dispositions.normalized_base_qty',
+        'pos_return_dispositions.from_restocked_stock',
+        'pos_return_dispositions.waste_log_id',
+        'waste_logs.waste_number as waste_number',
+        'pos_return_dispositions.ledger_entry_id',
+        'pos_return_dispositions.reason_code',
+        'pos_return_dispositions.notes',
+        'pos_return_dispositions.actor_user_id',
+        'disp_actor.full_name as actor_full_name',
+        'disp_actor.email as actor_email',
+        'pos_return_dispositions.created_at',
+      ])
+      .where('pos_return_dispositions.tenant_id', '=', trx.tenantId)
+      .where('pos_return_dispositions.pos_return_id', 'in', returnIds)
+      .orderBy('pos_return_dispositions.created_at', 'asc')
+      .execute(),
+    userIds.length > 0
+      ? trx.db
+          .selectFrom('users')
+          .select(['id', 'full_name', 'email'])
+          .where('id', 'in', userIds)
+          .execute()
+      : Promise.resolve([]),
+  ]);
+
+  const userNameMap = new Map(
+    returnUsers.map((u) => [u.id, u.full_name ?? u.email ?? 'Unknown']),
+  );
+
+  const dispositionsByRet = new Map<string, PosReturnDispositionEntryResponse[]>();
+  for (const disp of dispositionRows) {
+    const arr = dispositionsByRet.get(disp.pos_return_id) ?? [];
+    arr.push({
+      id: disp.id,
+      posReturnLineId: disp.pos_return_line_id,
+      dispositionType: disp.disposition_type,
+      quantity: Quantity.fromDecimalString(String(disp.quantity)).toDecimalString(),
+      uomCode: disp.uom_code,
+      normalizedBaseQty: Quantity.fromDecimalString(
+        String(disp.normalized_base_qty),
+      ).toDecimalString(),
+      fromRestockedStock: Boolean(disp.from_restocked_stock),
+      wasteLogId: disp.waste_log_id ?? null,
+      wasteNumber: disp.waste_number ?? null,
+      ledgerEntryId: disp.ledger_entry_id ?? null,
+      reasonCode: disp.reason_code ?? null,
+      notes: disp.notes ?? null,
+      actorUserId: disp.actor_user_id,
+      actorUserName: disp.actor_full_name ?? disp.actor_email ?? null,
+      createdAt: new Date(disp.created_at).toISOString(),
+    });
+    dispositionsByRet.set(disp.pos_return_id, arr);
+  }
 
   const ccyMap = new Map(rows.map((r) => [r.id, r.currency_code]));
   const linesByRet = new Map<string, PosReturnLineResponse[]>();
@@ -1136,11 +1539,13 @@ export async function listPosReturnsForSale(
 
   return rows.map((r) => {
     const rLines = linesByRet.get(r.id) ?? [];
+    const rDisps = dispositionsByRet.get(r.id) ?? [];
     const wIds = Array.from(
       new Set(
-        rLines
-          .map((rl) => rl.wasteLogId)
-          .filter((x): x is string => typeof x === 'string' && x.length > 0),
+        [
+          ...rLines.map((rl) => rl.wasteLogId),
+          ...rDisps.map((rd) => rd.wasteLogId),
+        ].filter((x): x is string => typeof x === 'string' && x.length > 0),
       ),
     );
     return {
@@ -1149,16 +1554,26 @@ export async function listPosReturnsForSale(
       invoiceId: r.invoice_id,
       branchId: r.branch_id,
       warehouseId: r.warehouse_id,
+      shiftId: r.shift_id ?? null,
+      registerId: r.register_id ?? null,
+      cashAdjustmentId: r.cash_adjustment_id ?? null,
       returnNumber: r.return_number,
       reason: r.reason,
       refundMethod: r.refund_method,
+      refundStatus: (r.refund_status ?? 'RECORDED') as PosReturnRefundStatus,
+      refundPaidAt: r.refund_paid_at ? new Date(r.refund_paid_at).toISOString() : null,
+      refundPaidByUserId: r.refund_paid_by_user_id ?? null,
+      refundReference: r.refund_reference ?? null,
       totalRefundAmount: Money.fromDecimalString(
         String(r.total_refund_amount),
         r.currency_code,
       ).toDecimalString(),
       currencyCode: r.currency_code,
+      createdByUserId: r.created_by_user_id,
+      createdByUserName: userNameMap.get(r.created_by_user_id) ?? null,
       createdAt: new Date(r.created_at).toISOString(),
       lines: rLines,
+      dispositions: rDisps,
       wasteLogIds: wIds,
     };
   });

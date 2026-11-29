@@ -124,6 +124,7 @@ import {
   SalesSummaryResponseSchema,
   SerialResponseSchema,
   SerialStockGroupResponseSchema,
+  SettlePosReturnRefundRequestSchema,
   SignUpRequestSchema,
   SignUpResponseSchema,
   StaffInvitationResponseSchema,
@@ -519,6 +520,7 @@ import {
   listSales,
   openPosShift,
   searchPosProducts,
+  settlePosReturnRefund,
   updatePosRegister,
   voidSale,
 } from './modules/pos/index.js';
@@ -9456,6 +9458,65 @@ export async function buildApp(
             },
             execute: async (innerTrx) => {
               const body = await applyPosReturnDispositions(
+                innerTrx,
+                idempotencyKey,
+                request.params.returnId,
+                request.body,
+              );
+              return { statusCode: 200, body };
+            },
+          }),
+      );
+
+      return reply
+        .status(outcome.statusCode as 200)
+        .header('x-idempotent-replayed', String(outcome.replayed))
+        .send(outcome.body);
+    },
+  );
+
+  app.post(
+    '/v1/pos/returns/:returnId/settle-refund',
+    {
+      schema: {
+        headers: AuthenticatedIdempotentHeadersSchema,
+        params: Type.Object({ returnId: UuidSchema }),
+        body: SettlePosReturnRefundRequestSchema,
+        response: {
+          200: PosReturnResponseSchema,
+          400: ProblemDetailsSchema,
+          401: ProblemDetailsSchema,
+          403: ProblemDetailsSchema,
+          404: ProblemDetailsSchema,
+          409: ProblemDetailsSchema,
+          422: ProblemDetailsSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      const tenantId = request.headers['x-tenant-id'];
+      const idempotencyKey = request.headers['idempotency-key'];
+      const traceId = String(request.id);
+
+      const outcome = await withTenantTransaction(
+        options.db,
+        { tenantId, userId: principal.userId, traceId },
+        (trx) =>
+          executeIdempotentMutation({
+            trx,
+            idempotencyKey,
+            endpoint: `POST /v1/pos/returns/${request.params.returnId}/settle-refund`,
+            requestPayload: {
+              returnId: request.params.returnId,
+              body: request.body,
+            },
+            execute: async (innerTrx) => {
+              const body = await settlePosReturnRefund(
                 innerTrx,
                 idempotencyKey,
                 request.params.returnId,
