@@ -281,7 +281,9 @@ import {
   SyncPullResponseSchema,
   SubscriptionPlanCodeSchema,
   CalculateSubscriptionPricingRequestSchema,
+  CancelSubscriptionRequestSchema,
   StartFreeTrialRequestSchema,
+  SubmitEnterpriseEnquiryRequestSchema,
   UpgradeCheckoutRequestSchema,
   ScheduleDowngradeRequestSchema,
   PurchaseBranchAddonRequestSchema,
@@ -649,6 +651,7 @@ import {
   assertSubscriptionEntitlement,
   calculateServerSubscriptionPricing,
   cancelScheduledSubscriptionDowngrade,
+  cancelTenantSubscription,
   createBranchAddonCheckout,
   createOnlineGatewayPaymentSession,
   createRenewalInvoice,
@@ -670,6 +673,7 @@ import {
   listPlatformAdminAccounts,
   listPlatformAuditLogs,
   listPlatformBusinesses,
+  listPlatformEnterpriseEnquiries,
   listPlatformPaymentSubmissions,
   listPlatformPlanConfigHistory,
   listPlatformSystemAlerts,
@@ -689,8 +693,11 @@ import {
   scheduleSubscriptionDowngrade,
   setupPlatformAdminTotp,
   startTenantFreeTrial,
+  submitEnterpriseEnquiry,
   submitManualBankTransferPayment,
   suspendPlatformBusiness,
+  sweepExpiredSubscriptionsPlatformBatch,
+  reactivateTenantSubscriptionCancellation,
   updatePlatformAdminAccount,
   updatePlatformBankSettings,
   updatePlatformPlanConfig,
@@ -1878,8 +1885,9 @@ export async function buildApp(
             planCode: Type.Optional(
               Type.Union([
                 Type.Literal('STARTER'),
-                Type.Literal('PROFESSIONAL'),
                 Type.Literal('GROWTH'),
+                Type.Literal('SCALE'),
+                Type.Literal('PROFESSIONAL'),
                 Type.Literal('ENTERPRISE'),
               ]),
             ),
@@ -2580,7 +2588,12 @@ export async function buildApp(
         options.db,
         { tenantId, userId: principal.userId, traceId },
         async (trx) => {
-          await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
+          await assertFeatureEntitlement(
+            trx,
+            'customRoles',
+            'Custom RBAC roles and permission builder require the Scale plan or higher.',
+            { requireWriteAccess: true },
+          );
           return createRole(trx, request.body);
         },
       );
@@ -2652,7 +2665,12 @@ export async function buildApp(
         options.db,
         { tenantId, userId: principal.userId, traceId },
         async (trx) => {
-          await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
+          await assertFeatureEntitlement(
+            trx,
+            'customRoles',
+            'Modifying custom RBAC roles requires the Scale plan or higher.',
+            { requireWriteAccess: true },
+          );
           return updateRole(trx, request.params.roleId, request.body);
         },
       );
@@ -2909,7 +2927,14 @@ export async function buildApp(
         options.db,
         { tenantId, userId: principal.userId, traceId },
         async (trx) => {
-          await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
+          const targetStatus =
+            typeof request.body === 'object' && request.body && 'status' in request.body
+              ? (request.body as { status?: string }).status
+              : undefined;
+          await assertSubscriptionEntitlement(trx, {
+            requireWriteAccess: true,
+            ...(targetStatus === 'ACTIVE' ? { quotaCheck: { resource: 'USER' } } : {}),
+          });
           return updateMemberStatus(
             trx,
             request.params.membershipId,
@@ -2983,7 +3008,10 @@ export async function buildApp(
         options.db,
         { tenantId, userId: principal.userId, traceId },
         async (trx) => {
-          await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
+          await assertSubscriptionEntitlement(trx, {
+            requireWriteAccess: true,
+            quotaCheck: { resource: 'USER', includePendingInvitations: true },
+          });
           return createStaffInvitation(trx, request.body);
         },
       );
@@ -3136,14 +3164,7 @@ export async function buildApp(
         body: Type.Object(
           {
             status: Type.Optional(SubscriptionStatusSchema),
-            planCode: Type.Optional(
-              Type.Union([
-                Type.Literal('STARTER'),
-                Type.Literal('PROFESSIONAL'),
-                Type.Literal('GROWTH'),
-                Type.Literal('ENTERPRISE'),
-              ]),
-            ),
+            planCode: Type.Optional(SubscriptionPlanCodeSchema),
             allowAdminOverride: Type.Optional(Type.Boolean()),
             overrideReason: Type.Optional(
               Type.Union([Type.String(), Type.Null()]),
@@ -3159,18 +3180,28 @@ export async function buildApp(
         jwksProvider,
         jwtOptions,
       );
-      const tenantId = request.headers['x-tenant-id'];
+      const targetTenantId = request.headers['x-tenant-id'];
       const traceId = String(request.id);
 
-      return withTenantTransaction(
+      // SECURITY: Tenant owners/members are strictly prohibited from self-upgrading or overriding lifecycle.
+      // Only authenticated Platform Super Admin / Billing Admin with verified MFA may mutate lifecycle directly.
+      return withPlatformAdminTransaction(
         options.db,
-        { tenantId, userId: principal.userId, traceId },
+        {
+          userId: principal.userId,
+          targetTenantId,
+          traceId,
+          allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'],
+          requireMfaStepUp: true,
+          jwtAal: principal.aal,
+          jwtAmr: principal.amr,
+        },
         async (trx) => {
-          await assertAuthorized(trx, {
-            permission: 'sub:subscription:manage',
-            requireAllLocationsAccess: true,
+          const scopedTrx: TenantTransactionContext = Object.assign(trx, {
+            tenantId: targetTenantId,
+            tenantContext: { ...trx.tenantContext, tenantId: targetTenantId },
           });
-          return updateSubscriptionLifecycleAndOverride(trx, {
+          return updateSubscriptionLifecycleAndOverride(scopedTrx, {
             status: request.body.status,
             planCode: request.body.planCode as SubscriptionPlanCode | undefined,
             allowAdminOverride: request.body.allowAdminOverride,
@@ -3181,7 +3212,7 @@ export async function buildApp(
     },
   );
 
-  // 15. Issue Subscription Invoice & Record Verified Subscription Payment
+  // 15. Admin-Only Invoice Issuance & Verified Payment Settlement (Never Customer Self-Settlement)
   app.post(
     '/v1/subscriptions/invoices',
     {
@@ -3204,17 +3235,26 @@ export async function buildApp(
         jwksProvider,
         jwtOptions,
       );
-      const tenantId = request.headers['x-tenant-id'];
+      const targetTenantId = request.headers['x-tenant-id'];
       const traceId = String(request.id);
 
-      const invoice = await withTenantTransaction(
+      const invoice = await withPlatformAdminTransaction(
         options.db,
-        { tenantId, userId: principal.userId, traceId },
+        {
+          userId: principal.userId,
+          targetTenantId,
+          traceId,
+          allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'],
+          requireMfaStepUp: true,
+          jwtAal: principal.aal,
+          jwtAmr: principal.amr,
+        },
         async (trx) => {
-          await assertAuthorized(trx, {
-            permission: 'sub:subscription:manage',
+          const scopedTrx: TenantTransactionContext = Object.assign(trx, {
+            tenantId: targetTenantId,
+            tenantContext: { ...trx.tenantContext, tenantId: targetTenantId },
           });
-          return issueSubscriptionInvoice(trx, request.body);
+          return issueSubscriptionInvoice(scopedTrx, request.body);
         },
       );
 
@@ -3257,17 +3297,26 @@ export async function buildApp(
         jwksProvider,
         jwtOptions,
       );
-      const tenantId = request.headers['x-tenant-id'];
+      const targetTenantId = request.headers['x-tenant-id'];
       const traceId = String(request.id);
 
-      const result = await withTenantTransaction(
+      const result = await withPlatformAdminTransaction(
         options.db,
-        { tenantId, userId: principal.userId, traceId },
+        {
+          userId: principal.userId,
+          targetTenantId,
+          traceId,
+          allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'],
+          requireMfaStepUp: true,
+          jwtAal: principal.aal,
+          jwtAmr: principal.amr,
+        },
         async (trx) => {
-          await assertAuthorized(trx, {
-            permission: 'sub:payment:record',
+          const scopedTrx: TenantTransactionContext = Object.assign(trx, {
+            tenantId: targetTenantId,
+            tenantContext: { ...trx.tenantContext, tenantId: targetTenantId },
           });
-          return defaultManualBillingAdapter.recordVerifiedPayment(trx, {
+          return defaultManualBillingAdapter.recordVerifiedPayment(scopedTrx, {
             invoiceId: request.params.invoiceId,
             currencyCode: request.body.currencyCode,
             amount: request.body.amount,
@@ -3289,6 +3338,7 @@ export async function buildApp(
         querystring: Type.Object(
           {
             includeHidden: Type.Optional(Type.Boolean()),
+            currencyCode: Type.Optional(CurrencyCodeSchema),
           },
           { additionalProperties: false },
         ),
@@ -3302,6 +3352,7 @@ export async function buildApp(
           const items = await listSubscriptionPlans(
             trx,
             Boolean(request.query.includeHidden),
+            request.query.currencyCode,
           );
           return { items };
         },
@@ -3591,6 +3642,101 @@ export async function buildApp(
           return evaluateSubscriptionLifecycle(trx);
         },
       );
+    },
+  );
+
+  app.post(
+    '/v1/subscriptions/cancel',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+        body: CancelSubscriptionRequestSchema,
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      return withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        async (trx) => {
+          await assertAuthorized(trx, {
+            permission: 'sub:subscription:manage',
+            requireAllLocationsAccess: true,
+          });
+          return cancelTenantSubscription(trx, request.body);
+        },
+      );
+    },
+  );
+
+  app.post(
+    '/v1/subscriptions/cancel/reactivate',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      return withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        async (trx) => {
+          await assertAuthorized(trx, {
+            permission: 'sub:subscription:manage',
+            requireAllLocationsAccess: true,
+          });
+          return reactivateTenantSubscriptionCancellation(trx);
+        },
+      );
+    },
+  );
+
+  app.post(
+    '/v1/subscriptions/enterprise-enquiry',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+        body: SubmitEnterpriseEnquiryRequestSchema,
+      },
+    },
+    async (request, reply) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      const result = await withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        async (trx) => {
+          await assertAuthorized(trx, {
+            permission: 'sub:subscription:manage',
+          });
+          return submitEnterpriseEnquiry(trx, request.body);
+        },
+      );
+      return reply.status(201).send(result);
     },
   );
 
@@ -3885,6 +4031,7 @@ export async function buildApp(
         {
           userId: principal.userId,
           traceId: String(request.id),
+          allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN', 'SUPPORT_ADMIN', 'ANALYST'],
           jwtAal: principal.aal,
           jwtAmr: principal.amr,
         },
@@ -3926,7 +4073,13 @@ export async function buildApp(
       );
       const proof = await withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id) },
+        {
+          userId: principal.userId,
+          traceId: String(request.id),
+          allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN', 'SUPPORT_ADMIN'],
+          jwtAal: principal.aal,
+          jwtAmr: principal.amr,
+        },
         async (trx) =>
           getAuthorizedPaymentProofBytes(trx, request.params.submissionId, true),
       );
@@ -4578,6 +4731,40 @@ export async function buildApp(
     },
   );
 
+  app.post(
+    '/v1/platform/subscriptions/sweep-lifecycle',
+    {
+      schema: {
+        headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
+      return withPlatformAdminTransaction(
+        options.db,
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'], requireMfaStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        (trx) => sweepExpiredSubscriptionsPlatformBatch(trx),
+      );
+    },
+  );
+
+  app.get(
+    '/v1/platform/subscriptions/enterprise-enquiries',
+    {
+      schema: {
+        headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
+      return withPlatformAdminTransaction(
+        options.db,
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN', 'SUPPORT_ADMIN'], jwtAal: principal.aal, jwtAmr: principal.amr },
+        async (trx) => ({ items: await listPlatformEnterpriseEnquiries(trx) }),
+      );
+    },
+  );
+
   // 16. I18N Localization Settings & Exchange Rates
   app.put(
     '/v1/i18n/localization',
@@ -4636,9 +4823,12 @@ export async function buildApp(
           await assertAuthorized(trx, {
             permission: 'i18n:fx:manage',
           });
-          await assertSubscriptionEntitlement(trx, {
-            requireWriteAccess: true,
-          });
+          await assertFeatureEntitlement(
+            trx,
+            'multiCurrency',
+            'Multi-currency exchange rates require the Scale plan or higher.',
+            { requireWriteAccess: true },
+          );
           return recordTenantExchangeRate(trx, request.body);
         },
       );
@@ -4678,6 +4868,17 @@ export async function buildApp(
           await assertAuthorized(trx, {
             permission: 'i18n:settings:read',
           });
+          await assertSubscriptionEntitlement(trx, { requireWriteAccess: false });
+          if (
+            request.body.sourceCurrency.trim().toUpperCase() !==
+            request.body.targetCurrency.trim().toUpperCase()
+          ) {
+            await assertFeatureEntitlement(
+              trx,
+              'multiCurrency',
+              'Multi-currency FX conversion requires the Scale plan or higher.',
+            );
+          }
           return convertTenantCurrencyAmount(trx, request.body);
         },
       );
@@ -9457,6 +9658,12 @@ export async function buildApp(
               body: request.body,
             },
             execute: async (innerTrx) => {
+              await assertFeatureEntitlement(
+                innerTrx,
+                'advancedReturns',
+                'Multi-disposition POS return inspection & split workflows require the Growth plan or higher.',
+                { requireWriteAccess: true },
+              );
               const body = await applyPosReturnDispositions(
                 innerTrx,
                 idempotencyKey,
@@ -12728,7 +12935,18 @@ export async function buildApp(
       return withTenantTransaction(
         options.db,
         { tenantId, userId: principal.userId, traceId },
-        (trx) => calculateAndAccrueInterest(trx, (request.body as { accountId?: string; asOfDate?: string } | undefined)),
+        async (trx) => {
+          await assertFeatureEntitlement(
+            trx,
+            'creditAdvancedFeesWriteoff',
+            'Automated customer credit interest accrual requires the Scale plan or higher.',
+            { requireWriteAccess: true },
+          );
+          return calculateAndAccrueInterest(
+            trx,
+            request.body as { accountId?: string; asOfDate?: string } | undefined,
+          );
+        },
       );
     },
   );
@@ -12765,7 +12983,18 @@ export async function buildApp(
       return withTenantTransaction(
         options.db,
         { tenantId, userId: principal.userId, traceId },
-        (trx) => calculateAndApplyLateFees(trx, (request.body as { accountId?: string; asOfDate?: string } | undefined)),
+        async (trx) => {
+          await assertFeatureEntitlement(
+            trx,
+            'creditAdvancedFeesWriteoff',
+            'Automated customer late-fee charging requires the Scale plan or higher.',
+            { requireWriteAccess: true },
+          );
+          return calculateAndApplyLateFees(
+            trx,
+            request.body as { accountId?: string; asOfDate?: string } | undefined,
+          );
+        },
       );
     },
   );
@@ -12906,7 +13135,15 @@ export async function buildApp(
       return withTenantTransaction(
         options.db,
         { tenantId, userId: principal.userId, traceId },
-        (trx) => processBadDebtWriteOff(trx, request.body),
+        async (trx) => {
+          await assertFeatureEntitlement(
+            trx,
+            'creditAdvancedFeesWriteoff',
+            'Bad-debt credit write-offs require the Scale plan or higher.',
+            { requireWriteAccess: true },
+          );
+          return processBadDebtWriteOff(trx, request.body);
+        },
       );
     },
   );
@@ -13026,7 +13263,14 @@ export async function buildApp(
       return withTenantTransaction(
         options.db,
         { tenantId, userId: principal.userId, traceId },
-        (trx) => getCreditAgingReport(trx, request.query.asOfDate),
+        async (trx) => {
+          await assertFeatureEntitlement(
+            trx,
+            'advancedCustomerCredit',
+            'Customer credit aging & collection analytics require the Growth plan or higher.',
+          );
+          return getCreditAgingReport(trx, request.query.asOfDate);
+        },
       );
     },
   );
@@ -13256,7 +13500,20 @@ export async function buildApp(
       return withTenantTransaction(
         options.db,
         { tenantId, userId: principal.userId, traceId },
-        (trx) => getBusinessReport(trx, request.query as BusinessReportQuery),
+        async (trx) => {
+          await assertSubscriptionEntitlement(trx, { requireWriteAccess: false });
+          if (
+            request.query.comparePrevious === 'true' ||
+            request.query.comparePeriod === 'true'
+          ) {
+            await assertFeatureEntitlement(
+              trx,
+              'advancedReports',
+              'Period-over-period comparative analytics require the Growth plan or higher.',
+            );
+          }
+          return getBusinessReport(trx, request.query as BusinessReportQuery);
+        },
       );
     },
   );

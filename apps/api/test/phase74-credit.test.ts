@@ -133,7 +133,7 @@ describe('@nexstock/api — Phase 7.4: Customer Credit Management (Subphases 7.4
         countryCode: 'LK',
         ownerEmail: 'owner@alpha-credit.example.com',
         ownerFullName: 'Alpha Owner',
-        planCode: 'GROWTH',
+        planCode: 'SCALE',
       },
     });
     expect(alphaOnboardRes.statusCode).toBe(201);
@@ -173,7 +173,7 @@ describe('@nexstock/api — Phase 7.4: Customer Credit Management (Subphases 7.4
         countryCode: 'LK',
         ownerEmail: 'owner@beta-credit.example.com',
         ownerFullName: 'Beta Owner',
-        planCode: 'GROWTH',
+        planCode: 'SCALE',
       },
     });
     expect(betaOnboardRes.statusCode).toBe(201);

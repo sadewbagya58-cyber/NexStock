@@ -141,7 +141,7 @@ describe('@nexstock/api — Phase 6: Universal Barcode Management & Dual-Mode PO
         countryCode: 'US',
         ownerEmail: 'owner@alpha-barcodes.example.com',
         ownerFullName: 'Alpha Barcode Admin',
-        planCode: 'GROWTH',
+        planCode: 'SCALE',
       },
     });
     expect(alphaOnboardRes.statusCode).toBe(201);

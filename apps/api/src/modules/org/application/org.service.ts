@@ -590,21 +590,18 @@ export async function createBranch(
     requireAllLocationsAccess: true,
   });
 
+  await assertSubscriptionEntitlement(trx, {
+    requireWriteAccess: true,
+    quotaCheck: {
+      resource: 'BRANCH',
+    },
+  });
+
   const existingBranches = await trx.db
     .selectFrom('branches')
     .select(['id', 'code', 'is_active'])
     .where('tenant_id', '=', trx.tenantId)
     .execute();
-
-  const activeBranchesCount = existingBranches.filter((b) => b.is_active).length;
-
-  await assertSubscriptionEntitlement(trx, {
-    requireWriteAccess: true,
-    quotaCheck: {
-      resource: 'BRANCH',
-      currentActiveCount: activeBranchesCount,
-    },
-  });
 
   const normalizedCode = input.code.trim().toUpperCase();
   const duplicateCode = existingBranches.find(
@@ -868,6 +865,13 @@ export async function updateBranch(
   const nextIsActive =
     input.isActive !== undefined ? input.isActive : existing.is_active;
 
+  if (!existing.is_active && nextIsActive === true) {
+    await assertSubscriptionEntitlement(trx, {
+      requireWriteAccess: true,
+      quotaCheck: { resource: 'BRANCH' },
+    });
+  }
+
   await trx.db
     .updateTable('branches')
     .set({
@@ -1117,18 +1121,10 @@ export async function restoreBranch(
     return hydrated!;
   }
 
-  const activeBranches = await trx.db
-    .selectFrom('branches')
-    .select(['id'])
-    .where('tenant_id', '=', trx.tenantId)
-    .where('is_active', '=', true)
-    .execute();
-
   await assertSubscriptionEntitlement(trx, {
     requireWriteAccess: true,
     quotaCheck: {
       resource: 'BRANCH',
-      currentActiveCount: activeBranches.length,
     },
   });
 
@@ -1464,22 +1460,10 @@ export async function createWarehouse(
   });
 
   // Auto-provisioned branch default warehouses (`WH-*-DEF`) are part of the branch entitlement
-  const existingWarehouses = await trx.db
-    .selectFrom('warehouses')
-    .select(['id', 'code'])
-    .where('tenant_id', '=', trx.tenantId)
-    .where('is_active', '=', true)
-    .execute();
-
-  const nonAutoDefaultCount = existingWarehouses.filter(
-    (w) => !(w.code.startsWith('WH-') && w.code.endsWith('-DEF')),
-  ).length;
-
   await assertSubscriptionEntitlement(trx, {
     requireWriteAccess: true,
     quotaCheck: {
       resource: 'WAREHOUSE',
-      currentActiveCount: nonAutoDefaultCount,
     },
   });
 
@@ -1731,6 +1715,13 @@ export async function updateWarehouse(
 
   const nextIsActive =
     input.isActive !== undefined ? input.isActive : existing.is_active;
+
+  if (!existing.is_active && nextIsActive === true) {
+    await assertSubscriptionEntitlement(trx, {
+      requireWriteAccess: true,
+      quotaCheck: { resource: 'WAREHOUSE' },
+    });
+  }
 
   await trx.db
     .updateTable('warehouses')

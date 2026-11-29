@@ -289,7 +289,7 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       // Verifies presence of landing page structure
       expect(html).toContain('function renderWelcomeView()');
       expect(html).toContain('Universal Real-Time Inventory &amp; Multi-Branch');
-      expect(html).toContain('Start 14-Day Free Trial');
+      expect(html).toContain('Start 30-Day Free Trial');
       expect(html).toContain('Sign In to Your Store');
       expect(html).toContain('No credit card required');
       expect(html).toContain('Instant tenant onboarding');
@@ -3337,16 +3337,29 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('setSubBillingCycleView(\'ANNUAL\')');
       expect(html).toContain('Annual (-15%)');
 
-      // Exact plan fallback / catalog attributes (LKR pricing & limits, no Loyalty V1)
-      expect(html).toContain('2990.0000');
-      expect(html).toContain('5990.0000');
-      expect(html).toContain('750.0000');
-      expect(html).toContain('500.0000');
+      // Exact redesigned 4-plan fallback & dual-currency catalog attributes (Starter/Growth/Scale/Enterprise)
+      expect(html).toContain('2490.0000');
+      expect(html).toContain('4990.0000');
+      expect(html).toContain('9990.0000');
+      expect(html).toContain('19990.0000');
+      expect(html).toContain('19.0000');
+      expect(html).toContain('39.0000');
+      expect(html).toContain('79.0000');
+      expect(html).toContain('199.0000');
+      expect(html).toContain('maxStorageMb: 2048');
+      expect(html).toContain('maxStorageMb: 10240');
+      expect(html).toContain('maxStorageMb: 51200');
+      expect(html).toContain('openSubscriptionUpgradeModal(');
+      expect(html).toContain('openEnterpriseEnquiryModal(');
+      expect(html).toContain('cancelSubscriptionAtPeriodEndAction(');
+      expect(html).toContain('productImagesBytes');
+      expect(html).toContain('employeeDocumentsBytes');
+      expect(html).toContain('expenseAttachmentsBytes');
 
       // Prorated additional branch add-on & feature disclaimer
       expect(html).toContain('Additional Branch Capacity (Hybrid Add-On)');
       expect(html).toContain('/v1/subscriptions/branch-addons/checkout');
-      expect(html).toContain('does not unlock Pro features');
+      expect(html).toContain('keeps your current plan');
 
       // Manual Bank Transfer Details & Private Proof Flow
       expect(html).toContain('W.Swarnalatha');
@@ -3450,8 +3463,10 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('openGrnSmartPricingModal(');
       expect(html).toContain('/v1/pricing/market-price-lookup');
 
-      // 4.6, 5.1, 5.4 Pro naming & Starter Batch/Expiry
-      expect(html).toContain("name: 'Pro'");
+      // Redesigned commercial plan structure (Starter / Growth / Scale / Enterprise) & dynamic feature gating
+      expect(html).toContain("name: 'Growth'");
+      expect(html).toContain("name: 'Scale'");
+      expect(html).toContain('getRequiredPlanForFeature(');
       expect(html).toContain('hasPlanFeature(');
     });
   });

@@ -5,6 +5,8 @@ import {
   generateUuidV7,
   getOrCreateDevKeyMaterial,
   StaticJwksProvider,
+  updateSubscriptionLifecycleAndOverride,
+  withTenantTransaction,
 } from '../src/index.js';
 import {
   type TestPostgresHarness,
@@ -55,6 +57,7 @@ describe('Master QA Resolution — End-to-End Backend & Business Logic Verificat
   let app: Awaited<ReturnType<typeof buildApp>>;
 
   let ownerToken = '';
+  let ownerUserId = '';
   let tenantId = '';
   let branchId = '';
   let warehouseId = '';
@@ -88,6 +91,7 @@ describe('Master QA Resolution — End-to-End Backend & Business Logic Verificat
     });
     expect(signupRes.statusCode).toBe(201);
     ownerToken = signupRes.json().token;
+    ownerUserId = signupRes.json().userId;
 
     const onboardKey = generateUuidV7();
     const ob1 = await app.inject({
@@ -346,23 +350,38 @@ describe('Master QA Resolution — End-to-End Backend & Business Logic Verificat
       'x-tenant-id': tenantId,
     };
 
-    // Move tenant explicitly onto STARTER ACTIVE to confirm Starter rules
-    const setStarter = await app.inject({
-      method: 'PATCH',
-      url: '/v1/subscriptions/lifecycle',
-      headers: authHeaders,
-      payload: { planCode: 'STARTER', status: 'ACTIVE', allowAdminOverride: false },
-    });
-    expect(setStarter.statusCode).toBe(200);
-    expect(setStarter.json().features.batchTracking).toBe(true);
-    expect(setStarter.json().features.expiryTracking).toBe(true);
-    expect(setStarter.json().features.serialTracking).toBe(false);
+    // Move tenant explicitly onto STARTER ACTIVE to confirm Starter feature restrictions
+    const starterEnt = await withTenantTransaction(
+      harness.db,
+      { tenantId, userId: ownerUserId, traceId: generateUuidV7() },
+      (trx) =>
+        updateSubscriptionLifecycleAndOverride(trx, {
+          planCode: 'STARTER',
+          status: 'ACTIVE',
+          allowAdminOverride: false,
+        }),
+    );
+    expect(starterEnt.features.batchTracking).toBe(false);
+    expect(starterEnt.features.expiryTracking).toBe(false);
+    expect(starterEnt.features.serialTracking).toBe(false);
 
-    // 4.6 & 5.4: Catalog reports 'Pro' display name
+    // 4.6 & 5.4: Catalog reports Growth & Scale plans with updated commercial tiers
     const plansRes = await app.inject({ method: 'GET', url: '/v1/subscriptions/plans' });
     expect(plansRes.statusCode).toBe(200);
-    const proPlan = plansRes.json().items.find((p: { code: string }) => p.code === 'PROFESSIONAL');
-    expect(proPlan.name).toBe('Pro');
+    const scalePlan = plansRes.json().items.find((p: { code: string }) => p.code === 'SCALE');
+    expect(scalePlan.name).toBe('Scale');
+
+    // Upgrade to GROWTH ACTIVE to test Batch & Expiry (FEFO/FIFO) + UoM normalization
+    await withTenantTransaction(
+      harness.db,
+      { tenantId, userId: ownerUserId, traceId: generateUuidV7() },
+      (trx) =>
+        updateSubscriptionLifecycleAndOverride(trx, {
+          planCode: 'GROWTH',
+          status: 'ACTIVE',
+          allowAdminOverride: false,
+        }),
+    );
 
     // Create 4 products: Oil (L), Rice (KG), Cable (M), Soap (PCS w/ BOX=12) — with Starter BATCH_EXPIRY on Oil!
     const createProd = async (payload: Record<string, unknown>) => {
@@ -656,7 +675,17 @@ describe('Master QA Resolution — End-to-End Backend & Business Logic Verificat
     expect(phoneRes.statusCode).toBe(201);
     const phoneId = phoneRes.json().id as string;
 
-    // On STARTER plan, registering serials is blocked by backend entitlement (5.2)
+    // Downgrade to STARTER -> confirm serials still blocked on STARTER
+    await withTenantTransaction(
+      harness.db,
+      { tenantId, userId: ownerUserId, traceId: generateUuidV7() },
+      (trx) =>
+        updateSubscriptionLifecycleAndOverride(trx, {
+          planCode: 'STARTER',
+          status: 'ACTIVE',
+          allowAdminOverride: false,
+        }),
+    );
     const blockedStarterSerial = await app.inject({
       method: 'POST',
       url: '/v1/inventory/serials',
@@ -673,14 +702,18 @@ describe('Master QA Resolution — End-to-End Backend & Business Logic Verificat
     expect(blockedStarterSerial.statusCode).toBe(403);
     expect(blockedStarterSerial.json().errorCode).toBe('SUB_FEATURE_NOT_ENTITLED');
 
-    // Upgrade to PRO (PROFESSIONAL) to use Serial Stock Groups
-    const upgradePro = await app.inject({
-      method: 'PATCH',
-      url: '/v1/subscriptions/lifecycle',
-      headers: authHeaders,
-      payload: { planCode: 'PROFESSIONAL', status: 'ACTIVE', allowAdminOverride: false },
-    });
-    expect(upgradePro.statusCode).toBe(200);
+    // Upgrade to SCALE to use Serial Stock Groups
+    const upgradeScale = await withTenantTransaction(
+      harness.db,
+      { tenantId, userId: ownerUserId, traceId: generateUuidV7() },
+      (trx) =>
+        updateSubscriptionLifecycleAndOverride(trx, {
+          planCode: 'SCALE',
+          status: 'ACTIVE',
+          allowAdminOverride: false,
+        }),
+    );
+    expect(upgradeScale.planCode).toBe('SCALE');
 
     // 4.1 & 4.2 Register Stock Group A & Stock Group B with independent cost & selling price
     const grpAIntake = await app.inject({
@@ -800,13 +833,16 @@ describe('Master QA Resolution — End-to-End Backend & Business Logic Verificat
     expect(grpAFetch.json().remainingQuantity).toBe(1);
 
     // 5.3 Downgrade to STARTER: historical serial groups & serial records MUST remain readable
-    const downgradeStarter = await app.inject({
-      method: 'PATCH',
-      url: '/v1/subscriptions/lifecycle',
-      headers: authHeaders,
-      payload: { planCode: 'STARTER', status: 'ACTIVE', allowAdminOverride: false },
-    });
-    expect(downgradeStarter.statusCode).toBe(200);
+    await withTenantTransaction(
+      harness.db,
+      { tenantId, userId: ownerUserId, traceId: generateUuidV7() },
+      (trx) =>
+        updateSubscriptionLifecycleAndOverride(trx, {
+          planCode: 'STARTER',
+          status: 'ACTIVE',
+          allowAdminOverride: false,
+        }),
+    );
     const historyGroupsOnStarter = await app.inject({
       method: 'GET',
       url: '/v1/inventory/serial-groups',

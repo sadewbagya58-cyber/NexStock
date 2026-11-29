@@ -1840,34 +1840,50 @@ export async function createStaffInvitation(
   const normalizedEmail = input.email.trim().toLowerCase();
   const roleCode = input.roleCode?.trim() || 'STAFF';
 
-  // 1. Quota check
+  // Concurrency-safe lock on tenant_subscriptions in case createStaffInvitation is called directly
+  await sql`SELECT id FROM tenant_subscriptions WHERE tenant_id = ${trx.tenantId} FOR UPDATE`.execute(trx.db);
   const activeMembers = await trx.db
     .selectFrom('tenant_memberships')
-    .select(['id'])
+    .select(['user_id'])
     .where('tenant_id', '=', trx.tenantId)
     .where('status', '=', 'ACTIVE')
     .execute();
+  const pendingInvites = await trx.db
+    .selectFrom('tenant_invitations')
+    .select(['email'])
+    .where('tenant_id', '=', trx.tenantId)
+    .where('status', '=', 'PENDING')
+    .where('expires_at', '>', new Date())
+    .execute();
+  const projectedUserCount =
+    new Set(activeMembers.map((m) => m.user_id)).size +
+    new Set(pendingInvites.map((p) => p.email.trim().toLowerCase())).size;
 
-  const plan = await trx.db
+  const subPlan = await trx.db
     .selectFrom('tenant_subscriptions')
     .innerJoin('subscription_plans', 'subscription_plans.id', 'tenant_subscriptions.plan_id')
     .select([
       'subscription_plans.max_users',
+      'tenant_subscriptions.is_grandfathered',
+      'tenant_subscriptions.locked_limits_json',
       'tenant_subscriptions.custom_limits_json',
       'tenant_subscriptions.allow_admin_override',
     ])
     .where('tenant_subscriptions.tenant_id', '=', trx.tenantId)
     .executeTakeFirst();
 
-  let effectiveMaxUsers = plan?.max_users ?? null;
-  if (plan?.custom_limits_json && typeof plan.custom_limits_json === 'object') {
-    const cu = (plan.custom_limits_json as Record<string, unknown>).maxUsers;
-    if (typeof cu === 'number' && Number.isFinite(cu) && cu >= 1) {
-      effectiveMaxUsers = Math.floor(cu);
-    }
-  }
+  const parseMaxUsers = (raw: unknown): number | null => {
+    const obj = typeof raw === 'string' ? (JSON.parse(raw) as Record<string, unknown>) : (raw as Record<string, unknown> | null);
+    const val = obj?.maxUsers;
+    return typeof val === 'number' && Number.isFinite(val) && val >= 1 ? Math.floor(val) : null;
+  };
+  const effectiveMaxUsers =
+    parseMaxUsers(subPlan?.custom_limits_json) ??
+    (subPlan?.is_grandfathered ? parseMaxUsers(subPlan.locked_limits_json) : null) ??
+    subPlan?.max_users ??
+    null;
 
-  if (!plan?.allow_admin_override && effectiveMaxUsers != null && activeMembers.length >= effectiveMaxUsers) {
+  if (!subPlan?.allow_admin_override && effectiveMaxUsers != null && projectedUserCount >= effectiveMaxUsers) {
     throw new AppError({
       statusCode: 403,
       errorCode: 'SUB_QUOTA_EXCEEDED',
@@ -2953,30 +2969,47 @@ export async function acceptStaffInvitation(
       const existingActiveMembership = existingMemberships.find((m) => m.status === 'ACTIVE');
       const existingInactiveMembership = existingMemberships.find((m) => m.status !== 'REVOKED');
 
-      const activeMembers = await trx.db
-        .selectFrom('tenant_memberships')
-        .select(['id'])
-        .where('tenant_id', '=', trx.tenantId)
-        .where('status', '=', 'ACTIVE')
-        .execute();
+      if (!existingActiveMembership) {
+        await sql`SELECT id FROM tenant_subscriptions WHERE tenant_id = ${trx.tenantId} FOR UPDATE`.execute(trx.db);
+        const activeMembers = await trx.db
+          .selectFrom('tenant_memberships')
+          .select(['user_id'])
+          .where('tenant_id', '=', trx.tenantId)
+          .where('status', '=', 'ACTIVE')
+          .execute();
+        const distinctActiveCount = new Set(activeMembers.map((m) => m.user_id)).size;
 
-      const plan = await trx.db
-        .selectFrom('tenant_subscriptions')
-        .innerJoin('subscription_plans', 'subscription_plans.id', 'tenant_subscriptions.plan_id')
-        .select(['subscription_plans.max_users'])
-        .where('tenant_subscriptions.tenant_id', '=', trx.tenantId)
-        .executeTakeFirst();
+        const subPlan = await trx.db
+          .selectFrom('tenant_subscriptions')
+          .innerJoin('subscription_plans', 'subscription_plans.id', 'tenant_subscriptions.plan_id')
+          .select([
+            'subscription_plans.max_users',
+            'tenant_subscriptions.is_grandfathered',
+            'tenant_subscriptions.locked_limits_json',
+            'tenant_subscriptions.custom_limits_json',
+            'tenant_subscriptions.allow_admin_override',
+          ])
+          .where('tenant_subscriptions.tenant_id', '=', trx.tenantId)
+          .executeTakeFirst();
 
-      const isNewActive = !existingActiveMembership;
-      const projectedCount = isNewActive ? activeMembers.length + 1 : activeMembers.length;
+        const customMax = (subPlan?.custom_limits_json as Record<string, unknown> | null)?.maxUsers;
+        const lockedMax = subPlan?.is_grandfathered
+          ? (subPlan?.locked_limits_json as Record<string, unknown> | null)?.maxUsers
+          : undefined;
+        const effectiveMax =
+          (typeof customMax === 'number' ? customMax : null) ??
+          (typeof lockedMax === 'number' ? lockedMax : null) ??
+          subPlan?.max_users ??
+          null;
 
-      if (plan?.max_users != null && projectedCount > plan.max_users) {
-        throw new AppError({
-          statusCode: 403,
-          errorCode: 'SUB_QUOTA_EXCEEDED',
-          title: 'Subscription Quota Exceeded',
-          detail: `Your organization has reached the maximum user limit (${plan.max_users}) allowed by your subscription plan.`,
-        });
+        if (!subPlan?.allow_admin_override && effectiveMax != null && distinctActiveCount + 1 > effectiveMax) {
+          throw new AppError({
+            statusCode: 403,
+            errorCode: 'SUB_QUOTA_EXCEEDED',
+            title: 'Subscription Quota Exceeded',
+            detail: `Your organization has reached the maximum user limit (${effectiveMax}) allowed by your subscription plan.`,
+          });
+        }
       }
 
       // B. Create or update tenant_memberships
@@ -3317,26 +3350,44 @@ export async function updateMemberStatus(
     }
 
     // Check user quota before reactivating
+    await sql`SELECT id FROM tenant_subscriptions WHERE tenant_id = ${trx.tenantId} FOR UPDATE`.execute(trx.db);
     const activeMembers = await trx.db
       .selectFrom('tenant_memberships')
-      .select(['id'])
+      .select(['user_id'])
       .where('tenant_id', '=', trx.tenantId)
       .where('status', '=', 'ACTIVE')
       .execute();
+    const distinctActiveCount = new Set(activeMembers.map((m) => m.user_id)).size;
 
-    const plan = await trx.db
+    const subPlan = await trx.db
       .selectFrom('tenant_subscriptions')
       .innerJoin('subscription_plans', 'subscription_plans.id', 'tenant_subscriptions.plan_id')
-      .select(['subscription_plans.max_users'])
+      .select([
+        'subscription_plans.max_users',
+        'tenant_subscriptions.is_grandfathered',
+        'tenant_subscriptions.locked_limits_json',
+        'tenant_subscriptions.custom_limits_json',
+        'tenant_subscriptions.allow_admin_override',
+      ])
       .where('tenant_subscriptions.tenant_id', '=', trx.tenantId)
       .executeTakeFirst();
 
-    if (plan?.max_users != null && activeMembers.length + 1 > plan.max_users) {
+    const customMax = (subPlan?.custom_limits_json as Record<string, unknown> | null)?.maxUsers;
+    const lockedMax = subPlan?.is_grandfathered
+      ? (subPlan?.locked_limits_json as Record<string, unknown> | null)?.maxUsers
+      : undefined;
+    const effectiveMax =
+      (typeof customMax === 'number' ? customMax : null) ??
+      (typeof lockedMax === 'number' ? lockedMax : null) ??
+      subPlan?.max_users ??
+      null;
+
+    if (!subPlan?.allow_admin_override && effectiveMax != null && distinctActiveCount + 1 > effectiveMax) {
       throw new AppError({
         statusCode: 403,
         errorCode: 'SUB_QUOTA_EXCEEDED',
         title: 'Subscription Quota Exceeded',
-        detail: `Your organization has reached the maximum user limit (${plan.max_users}) allowed by your subscription plan.`,
+        detail: `Your organization has reached the maximum user limit (${effectiveMax}) allowed by your subscription plan.`,
       });
     }
 

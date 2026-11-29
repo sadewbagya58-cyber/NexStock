@@ -141,7 +141,7 @@ describe('@nexstock/api — Phase 7.1: Employee Management & Flexible Payroll En
         countryCode: 'US',
         ownerEmail: 'owner@alpha-hrm.example.com',
         ownerFullName: 'Alpha HRM Admin',
-        planCode: 'GROWTH',
+        planCode: 'SCALE',
       },
     });
     expect(alphaOnboardRes.statusCode).toBe(201);

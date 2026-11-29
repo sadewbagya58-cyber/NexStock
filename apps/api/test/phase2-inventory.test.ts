@@ -8,6 +8,7 @@ import {
   buildApp,
   createTaxGroupWithRates,
   generateUuidV7,
+  updateSubscriptionLifecycleAndOverride,
   withTenantTransaction,
 } from '../src/index.js';
 import {
@@ -1833,19 +1834,15 @@ describe('@nexstock/api — Phase 2: Core Inventory (CAT, PUR, INV, RLS, RBAC & 
 
       // 5. Subscription Lifecycle Gating:
       // First, set Tenant Beta's subscription to PAST_DUE -> Beta can still GET products (200), but POST /v1/products fails with 403 SUB_SUBSCRIPTION_INACTIVE
-      const pastDueBetaRes = await app.inject({
-        method: 'PATCH',
-        url: '/v1/subscriptions/lifecycle',
-        headers: {
-          authorization: `Bearer ${betaOwnerToken}`,
-          'x-tenant-id': TENANT_BETA_ID,
-        },
-        payload: {
-          status: 'PAST_DUE',
-          overrideReason: 'Grace period test',
-        },
-      });
-      expect(pastDueBetaRes.statusCode).toBe(200);
+      await withTenantTransaction(
+        harness.db,
+        { tenantId: TENANT_BETA_ID, userId: TENANT_BETA_OWNER, traceId: generateUuidV7() },
+        (trx) =>
+          updateSubscriptionLifecycleAndOverride(trx, {
+            status: 'PAST_DUE',
+            overrideReason: 'Grace period test',
+          }),
+      );
 
       const betaReadWhilePastDue = await app.inject({
         method: 'GET',
@@ -1879,19 +1876,15 @@ describe('@nexstock/api — Phase 2: Core Inventory (CAT, PUR, INV, RLS, RBAC & 
       );
 
       // Next, transition to SUSPENDED -> Both GET and POST are blocked with 403 SUB_SUBSCRIPTION_INACTIVE
-      const suspendBetaRes = await app.inject({
-        method: 'PATCH',
-        url: '/v1/subscriptions/lifecycle',
-        headers: {
-          authorization: `Bearer ${betaOwnerToken}`,
-          'x-tenant-id': TENANT_BETA_ID,
-        },
-        payload: {
-          status: 'SUSPENDED',
-          overrideReason: 'Suspended account test',
-        },
-      });
-      expect(suspendBetaRes.statusCode).toBe(200);
+      await withTenantTransaction(
+        harness.db,
+        { tenantId: TENANT_BETA_ID, userId: TENANT_BETA_OWNER, traceId: generateUuidV7() },
+        (trx) =>
+          updateSubscriptionLifecycleAndOverride(trx, {
+            status: 'SUSPENDED',
+            overrideReason: 'Suspended account test',
+          }),
+      );
 
       const betaReadWhileSuspended = await app.inject({
         method: 'GET',

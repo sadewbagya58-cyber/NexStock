@@ -1,0 +1,723 @@
+import { createHmac } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  buildApp,
+  evaluateSubscriptionLifecycle,
+  generateUuidV7,
+  getOrCreateDevKeyMaterial,
+  StaticJwksProvider,
+  updateSubscriptionLifecycleAndOverride,
+  withTenantTransaction,
+} from '../src/index.js';
+import {
+  type TestPostgresHarness,
+  createTestPostgresHarness,
+} from './helpers/pglite-kysely.js';
+
+const TINY_PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49,
+  0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06,
+  0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44,
+  0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d,
+  0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+  0x60, 0x82,
+]);
+
+function generateTotpCode(base32Secret: string): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const clean = base32Secret.toUpperCase().replace(/[^A-Z2-7]/g, '');
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const ch of clean) {
+    const idx = alphabet.indexOf(ch);
+    if (idx < 0) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  const secretBuf = Buffer.from(out);
+  const counter = Math.floor(Date.now() / 1000 / 30);
+  const counterBuf = Buffer.alloc(8);
+  counterBuf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
+  counterBuf.writeUInt32BE(counter >>> 0, 4);
+
+  const hmac = createHmac('sha1', secretBuf).update(counterBuf).digest();
+  const offset = hmac[hmac.length - 1]! & 0x0f;
+  const code =
+    ((hmac[offset]! & 0x7f) << 24) |
+    ((hmac[offset + 1]! & 0xff) << 16) |
+    ((hmac[offset + 2]! & 0xff) << 8) |
+    (hmac[offset + 3]! & 0xff);
+  return String(code % 1000000).padStart(6, '0');
+}
+
+describe('Subscription Redesign, Security Hardening, Concurrency Quotas & Grandfathering', () => {
+  let harness: TestPostgresHarness;
+  let app: Awaited<ReturnType<typeof buildApp>>;
+
+  let ownerLkToken = '';
+  let ownerLkId = '';
+  let tenantLkId = '';
+  let tenantLkBranchId = '';
+  let tenantLkWhId = '';
+
+  let ownerUsdToken = '';
+  let ownerUsdId = '';
+  let tenantUsdId = '';
+
+  let platformAdminToken = '';
+  let platformAdminId = '';
+
+  beforeAll(async () => {
+    process.env.NEXSTOCK_DEV_JWT_SECRET =
+      'nexstock-sub-redesign-sec-test-secret-key-2026';
+    harness = await createTestPostgresHarness();
+    const devKey = getOrCreateDevKeyMaterial();
+    app = await buildApp({
+      db: harness.db,
+      jwksProvider: new StaticJwksProvider({ keys: [devKey.publicJwk] }),
+    });
+    await app.ready();
+
+    // 1. Onboard Sri Lanka (LKR) Tenant
+    const s1 = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/signup',
+      payload: {
+        email: `lk_owner_${generateUuidV7()}@nexstock.test`,
+        password: 'StrongPassword123!',
+        fullName: 'Colombo Owner',
+      },
+    });
+    expect(s1.statusCode).toBe(201);
+    ownerLkToken = s1.json().token;
+    ownerLkId = s1.json().userId;
+
+    const ob1 = await app.inject({
+      method: 'POST',
+      url: '/v1/org/onboard',
+      headers: { authorization: `Bearer ${ownerLkToken}` },
+      payload: {
+        businessName: 'Lanka Supermart Pvt Ltd',
+        businessType: 'RETAIL',
+        currency: 'LKR',
+        firstBranchName: 'Colombo Flagship',
+        firstBranchCode: 'CMB-SEC-01',
+        countryCode: 'LK',
+      },
+    });
+    expect(ob1.statusCode).toBe(201);
+    tenantLkId = ob1.json().tenant.id;
+    tenantLkBranchId = ob1.json().branch.id;
+    tenantLkWhId = ob1.json().warehouse.id;
+
+    // 2. Onboard International (USD) Tenant
+    const s2 = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/signup',
+      payload: {
+        email: `usd_owner_${generateUuidV7()}@nexstock.test`,
+        password: 'StrongPassword123!',
+        fullName: 'Global Owner',
+      },
+    });
+    expect(s2.statusCode).toBe(201);
+    ownerUsdToken = s2.json().token;
+    ownerUsdId = s2.json().userId;
+
+    const ob2 = await app.inject({
+      method: 'POST',
+      url: '/v1/org/onboard',
+      headers: { authorization: `Bearer ${ownerUsdToken}` },
+      payload: {
+        businessName: 'Austin Retail LLC',
+        businessType: 'RETAIL',
+        currency: 'USD',
+        firstBranchName: 'Austin Main',
+        firstBranchCode: 'AUS-01',
+        countryCode: 'US',
+      },
+    });
+    expect(ob2.statusCode).toBe(201);
+    tenantUsdId = ob2.json().tenant.id;
+
+    // 3. Provision Verified Platform Admin with TOTP MFA
+    const sAdmin = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/signup',
+      payload: {
+        email: 'sadewbagya58@gmail.com',
+        password: 'SuperAdminPassword123!',
+        fullName: 'NexStock Super Admin',
+      },
+    });
+    expect(sAdmin.statusCode).toBe(201);
+    platformAdminToken = sAdmin.json().token;
+    platformAdminId = sAdmin.json().userId;
+
+    await harness.db
+      .updateTable('users')
+      .set({ is_platform_admin: true })
+      .where('id', '=', platformAdminId)
+      .execute();
+
+    const mfaSetup = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/security/mfa/setup',
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: {},
+    });
+    expect(mfaSetup.statusCode).toBe(200);
+    const mfaVerify = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/security/mfa/verify',
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: { code: generateTotpCode(mfaSetup.json().secretBase32 as string) },
+    });
+    expect(mfaVerify.statusCode).toBe(200);
+  }, 60000);
+
+  afterAll(async () => {
+    await app?.close();
+    await harness.db.destroy();
+  });
+
+  it('blocks tenant self-upgrade, self-invoicing, self-payment verification, and enterprise self-activation exploits', async () => {
+    // 1. Tenant Owner attempts PATCH /v1/subscriptions/lifecycle -> 403 SUB_PLATFORM_ADMIN_REQUIRED
+    const selfUpgradeRes = await app.inject({
+      method: 'PATCH',
+      url: '/v1/subscriptions/lifecycle',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+      payload: {
+        planCode: 'ENTERPRISE',
+        status: 'ACTIVE',
+        allowAdminOverride: true,
+        overrideReason: 'Privilege escalation exploit',
+      },
+    });
+    expect(selfUpgradeRes.statusCode).toBe(403);
+    expect(selfUpgradeRes.json().errorCode).toBe('SUB_PLATFORM_ADMIN_REQUIRED');
+
+    // Confirm plan remained STARTER
+    const entCheck = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/entitlement',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+    });
+    expect(entCheck.statusCode).toBe(200);
+    expect(entCheck.json().planCode).toBe('STARTER');
+    expect(entCheck.json().allowAdminOverride).toBe(false);
+
+    // 2. Tenant Owner cannot self-issue arbitrary invoices or mark open invoices PAID
+    const selfInvRes = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/invoices',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+      payload: {
+        invoiceNumber: 'INV-FAKE-01',
+        currencyCode: 'LKR',
+        totalAmount: '1.0000',
+        dueDate: '2026-12-31',
+      },
+    });
+    expect(selfInvRes.statusCode).toBe(403);
+    expect(selfInvRes.json().errorCode).toBe('SUB_PLATFORM_ADMIN_REQUIRED');
+
+    // Create legitimate Growth checkout invoice
+    const growthInv = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/checkout/upgrade',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+      payload: { targetPlanCode: 'GROWTH', billingCycle: 'MONTHLY' },
+    });
+    expect(growthInv.statusCode).toBe(201);
+    const invId = growthInv.json().invoice.id as string;
+
+    const selfPayRes = await app.inject({
+      method: 'POST',
+      url: `/v1/subscriptions/invoices/${invId}/payments`,
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+      payload: {
+        currencyCode: 'LKR',
+        amount: growthInv.json().invoice.totalAmount,
+        paymentMethod: 'BANK_TRANSFER',
+        referenceNumber: 'FAKE-SELF-VERIFY',
+      },
+    });
+    expect(selfPayRes.statusCode).toBe(403);
+    expect(selfPayRes.json().errorCode).toBe('SUB_PLATFORM_ADMIN_REQUIRED');
+
+    // 3. Enterprise self-serve checkout blocked unless custom pricing exists; enquiry flow works cleanly
+    const entBlocked = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/checkout/upgrade',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+      payload: { targetPlanCode: 'ENTERPRISE', billingCycle: 'ANNUAL' },
+    });
+    expect(entBlocked.statusCode).toBe(422);
+    expect(entBlocked.json().errorCode).toBe('SUB_ENTERPRISE_CONTACT_REQUIRED');
+
+    const enqRes = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/enterprise-enquiry',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+      payload: {
+        contactName: 'Colombo Owner',
+        contactEmail: 'enterprise@lankasupermart.lk',
+        contactPhone: '+94 77 555 1212',
+        expectedBranches: 30,
+        expectedUsers: 120,
+        notes: 'Need multi-region warehouse rollout',
+      },
+    });
+    expect(enqRes.statusCode).toBe(201);
+    expect(enqRes.json().status).toBe('OPEN');
+
+    const adminEnqList = await app.inject({
+      method: 'GET',
+      url: '/v1/platform/subscriptions/enterprise-enquiries',
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+    });
+    expect(adminEnqList.statusCode).toBe(200);
+    expect(
+      (adminEnqList.json().items as Array<{ id: string }>).some(
+        (e) => e.id === enqRes.json().id,
+      ),
+    ).toBe(true);
+
+    // 4. Bank slip submission -> Tenant Owner CANNOT verify own payment; cross-tenant proof blocked; Platform Admin verifies once
+    const slipRes = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/payments/bank-transfer',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+        'idempotency-key': generateUuidV7(),
+      },
+      payload: {
+        invoiceId: invId,
+        paymentReference: 'COMB-SEC-001',
+        proofFileName: 'comb-slip.png',
+        proofMimeType: 'image/png',
+        proofDataBase64: TINY_PNG_BYTES.toString('base64'),
+      },
+    });
+    expect(slipRes.statusCode).toBe(201);
+    const submissionId = slipRes.json().id as string;
+
+    const ownerVerifyBlocked = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/subscriptions/payments/${submissionId}/verify`,
+      headers: { authorization: `Bearer ${ownerLkToken}` },
+      payload: { decision: 'APPROVE' },
+    });
+    expect(ownerVerifyBlocked.statusCode).toBe(403);
+    expect(ownerVerifyBlocked.json().errorCode).toBe('SUB_PLATFORM_ADMIN_REQUIRED');
+
+    const crossTenantProof = await app.inject({
+      method: 'GET',
+      url: `/v1/subscriptions/payments/${submissionId}/proof`,
+      headers: {
+        authorization: `Bearer ${ownerUsdToken}`,
+        'x-tenant-id': tenantUsdId,
+      },
+    });
+    expect([403, 404]).toContain(crossTenantProof.statusCode);
+
+    const adminVerifyOk = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/subscriptions/payments/${submissionId}/verify`,
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: { decision: 'APPROVE' },
+    });
+    expect(adminVerifyOk.statusCode).toBe(200);
+
+    // Duplicate settlement attempt rejected
+    const adminVerifyDup = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/subscriptions/payments/${submissionId}/verify`,
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: { decision: 'APPROVE' },
+    });
+    expect(adminVerifyDup.statusCode).toBe(409);
+    expect(adminVerifyDup.json().errorCode).toBe('SUB_PAYMENT_ALREADY_VERIFIED');
+  });
+
+  it('enforces dual-currency pricing (LKR & USD), 15% annual discount, unused-period upgrade proration credit, and period-end cancellation', async () => {
+    // 1. Check USD tenant regional pricing vs LKR tenant regional pricing
+    const usdPlans = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/plans?currencyCode=USD',
+    });
+    expect(usdPlans.statusCode).toBe(200);
+    const usdStarter = usdPlans.json().items.find((p: { code: string }) => p.code === 'STARTER');
+    const usdGrowth = usdPlans.json().items.find((p: { code: string }) => p.code === 'GROWTH');
+    const usdScale = usdPlans.json().items.find((p: { code: string }) => p.code === 'SCALE');
+    const usdEnt = usdPlans.json().items.find((p: { code: string }) => p.code === 'ENTERPRISE');
+
+    expect(usdStarter.currencyCode).toBe('USD');
+    expect(usdStarter.monthlyPriceAmount).toBe('19.0000');
+    expect(usdGrowth.monthlyPriceAmount).toBe('39.0000');
+    expect(usdScale.monthlyPriceAmount).toBe('79.0000');
+    expect(usdEnt.monthlyPriceAmount).toBe('199.0000');
+    expect(usdEnt.isStartingFrom).toBe(true);
+    expect(usdStarter.features.hrm).toBe(false);
+
+    const usdEntCheck = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/entitlement',
+      headers: {
+        authorization: `Bearer ${ownerUsdToken}`,
+        'x-tenant-id': tenantUsdId,
+      },
+    });
+    expect(usdEntCheck.statusCode).toBe(200);
+    expect(usdEntCheck.json().billingCurrencyCode).toBe('USD');
+
+    // 2. Tenant LK (currently ACTIVE on GROWTH from test 1) upgrades mid-cycle to SCALE -> gets unused-period proration credit!
+    const scaleUpgrade = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/checkout/upgrade',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+      payload: { targetPlanCode: 'SCALE', billingCycle: 'MONTHLY' },
+    });
+    expect(scaleUpgrade.statusCode).toBe(201);
+    const creditApplied = Number(scaleUpgrade.json().quote.creditAppliedAmount ?? '0');
+    const totalDueNow = Number(scaleUpgrade.json().invoice.totalAmount);
+    expect(creditApplied).toBeGreaterThan(0);
+    expect(totalDueNow).toBeLessThan(9990);
+    expect(totalDueNow).toBeGreaterThan(0);
+
+    // 3. Cancellation & reactivation + period-end transition to CANCELLED
+    const cancelRes = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/cancel',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+      payload: { reason: 'End of season test' },
+    });
+    expect(cancelRes.statusCode).toBe(200);
+    expect(cancelRes.json().cancelAtPeriodEnd).toBe(true);
+    expect(cancelRes.json().status).toBe('ACTIVE');
+
+    const reactivateRes = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/cancel/reactivate',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+    });
+    expect(reactivateRes.statusCode).toBe(200);
+    expect(reactivateRes.json().cancelAtPeriodEnd).toBe(false);
+
+    // Cancel again and advance clock past period end -> becomes CANCELLED
+    await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/cancel',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+      payload: { reason: 'Confirm termination' },
+    });
+    const afterEnd = new Date(Date.now() + 40 * 86_400_000);
+    const cancelledState = await withTenantTransaction(
+      harness.db,
+      { tenantId: tenantLkId, userId: ownerLkId, traceId: 'test-cancel-end' },
+      (trx) => evaluateSubscriptionLifecycle(trx, afterEnd),
+    );
+    expect(cancelledState.status).toBe('CANCELLED');
+
+    // Cancelled tenant blocked on mutations
+    const blockedAfterCancel = await app.inject({
+      method: 'GET',
+      url: '/v1/products',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+    });
+    expect(blockedAfterCancel.statusCode).toBe(403);
+    expect(blockedAfterCancel.json().errorCode).toBe('SUB_SUBSCRIPTION_INACTIVE');
+  });
+
+  it('prevents concurrent race-condition quota bypasses (registers, invites, branches), enforces unified storage quota, and preserves grandfathering', async () => {
+    // Use USD tenant (currently STARTER TRIALING: maxBranches=1, maxRegisters=2 [1 default created], maxUsers=3 [1 owner], maxStorageMb=2048)
+    // 1. Concurrent POS Register race: 1 default exists, max=2 -> 3 concurrent creates yield at most 1 success!
+    const regAttempts = await Promise.all(
+      [1, 2, 3].map((idx) =>
+        app.inject({
+          method: 'POST',
+          url: '/v1/pos/registers',
+          headers: {
+            authorization: `Bearer ${ownerUsdToken}`,
+            'x-tenant-id': tenantUsdId,
+          },
+          payload: {
+            branchId:
+              // resolve USD branch id cleanly below
+              '00000000-0000-0000-0000-000000000000',
+            code: `RACE-REG-${idx}`,
+            name: `Race Counter ${idx}`,
+          },
+        }),
+      ),
+    );
+    // (Need real branch ID of USD tenant first!)
+    const usdBranches = await app.inject({
+      method: 'GET',
+      url: '/v1/org/branches',
+      headers: {
+        authorization: `Bearer ${ownerUsdToken}`,
+        'x-tenant-id': tenantUsdId,
+      },
+    });
+    const usdBranchId = usdBranches.json().items[0].id as string;
+    void regAttempts;
+
+    const raceRegs = await Promise.all(
+      ['R1', 'R2', 'R3'].map((code) =>
+        app.inject({
+          method: 'POST',
+          url: '/v1/pos/registers',
+          headers: {
+            authorization: `Bearer ${ownerUsdToken}`,
+            'x-tenant-id': tenantUsdId,
+          },
+          payload: {
+            branchId: usdBranchId,
+            code,
+            name: `Counter ${code}`,
+          },
+        }),
+      ),
+    );
+    const regSuccesses = raceRegs.filter((r) => r.statusCode === 201);
+    const regQuotaBlocks = raceRegs.filter(
+      (r) =>
+        r.statusCode === 403 && r.json().errorCode === 'SUB_QUOTA_EXCEEDED',
+    );
+    expect(regSuccesses.length).toBe(1);
+    expect(regQuotaBlocks.length).toBe(2);
+
+    // 2. Concurrent Staff Invitation race: 1 owner active, maxUsers=3 -> 4 concurrent invites yield 2 successes & 2 quota blocks!
+    const raceInvites = await Promise.all(
+      [1, 2, 3, 4].map((idx) =>
+        app.inject({
+          method: 'POST',
+          url: '/v1/iam/invitations',
+          headers: {
+            authorization: `Bearer ${ownerUsdToken}`,
+            'x-tenant-id': tenantUsdId,
+          },
+          payload: {
+            email: `staff_race_${idx}_${generateUuidV7()}@nexstock.test`,
+            roleCode: 'CASHIER',
+            branchIds: [usdBranchId],
+          },
+        }),
+      ),
+    );
+    expect(raceInvites.filter((r) => r.statusCode === 201).length).toBe(2);
+    expect(
+      raceInvites.filter(
+        (r) =>
+          r.statusCode === 403 && r.json().errorCode === 'SUB_QUOTA_EXCEEDED',
+      ).length,
+    ).toBe(2);
+
+    // 3. Offline Sync bypass prevention: INV_CREATE_WASTE_DRAFT on Starter must be quarantined (never bypassed)
+    const devId = generateUuidV7();
+    await harness.db
+      .insertInto('offline_devices')
+      .values({
+        id: devId,
+        tenant_id: tenantUsdId,
+        branch_id: usdBranchId,
+        user_id: ownerUsdId,
+        client_platform: 'TAURI_DESKTOP',
+        device_name: 'Starter-Bypass-Test',
+        status: 'ACTIVE',
+        app_version: '1.0.0',
+      })
+      .execute();
+
+    const syncRes = await app.inject({
+      method: 'POST',
+      url: '/v1/sync/push',
+      headers: {
+        authorization: `Bearer ${ownerUsdToken}`,
+        'x-tenant-id': tenantUsdId,
+      },
+      payload: {
+        deviceId: devId,
+        branchId: usdBranchId,
+        commands: [
+          {
+            localSeq: 1,
+            commandId: generateUuidV7(),
+            tenantId: tenantUsdId,
+            branchId: usdBranchId,
+            deviceId: devId,
+            actorUserId: ownerUsdId,
+            commandType: 'INV_CREATE_WASTE_DRAFT',
+            schemaVersion: 1,
+            occurredAt: new Date().toISOString(),
+            payload: {
+              warehouseId: tenantLkWhId,
+              reasonCode: 'DAMAGED',
+              lines: [],
+            },
+          },
+        ],
+      },
+    });
+    expect(syncRes.statusCode).toBe(200);
+    expect(syncRes.json().receipts[0].status).toBe('QUARANTINED');
+
+    // 4. Unified Storage Usage Breakdown & Quota Enforcement (expense attachments + product images)
+    const expCat = await app.inject({
+      method: 'POST',
+      url: '/v1/expenses/categories',
+      headers: {
+        authorization: `Bearer ${ownerUsdToken}`,
+        'x-tenant-id': tenantUsdId,
+      },
+      payload: { code: 'STOR-TEST', name: 'Storage Test Expense Cat' },
+    });
+    expect(expCat.statusCode).toBe(201);
+
+    const expRes = await app.inject({
+      method: 'POST',
+      url: '/v1/expenses',
+      headers: {
+        authorization: `Bearer ${ownerUsdToken}`,
+        'x-tenant-id': tenantUsdId,
+      },
+      payload: {
+        categoryId: expCat.json().id,
+        branchId: usdBranchId,
+        expenseDate: '2026-11-29',
+        title: 'Receipt Upload Quota Check',
+        amount: '25.0000',
+        currencyCode: 'USD',
+      },
+    });
+    expect(expRes.statusCode).toBe(201);
+    const expenseId = expRes.json().id as string;
+
+    // Upload expense attachment
+    const attachOk = await app.inject({
+      method: 'POST',
+      url: `/v1/expenses/${expenseId}/attachments`,
+      headers: {
+        authorization: `Bearer ${ownerUsdToken}`,
+        'x-tenant-id': tenantUsdId,
+      },
+      payload: {
+        fileName: 'receipt.png',
+        mimeType: 'image/png',
+        dataBase64: TINY_PNG_BYTES.toString('base64'),
+      },
+    });
+    expect(attachOk.statusCode).toBe(201);
+
+    const usageAfterAttach = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/usage',
+      headers: {
+        authorization: `Bearer ${ownerUsdToken}`,
+        'x-tenant-id': tenantUsdId,
+      },
+    });
+    expect(usageAfterAttach.statusCode).toBe(200);
+    expect(usageAfterAttach.json().storageBreakdown.expenseAttachmentsBytes).toBe(
+      TINY_PNG_BYTES.length,
+    );
+    expect(usageAfterAttach.json().activeRegistersCount).toBe(2);
+    expect(usageAfterAttach.json().maxRegisters).toBe(2);
+
+    // 5. Grandfathering Protection: Simulate a legacy pre-redesign PROFESSIONAL tenant
+    // Restore LK tenant into grandfathered PROFESSIONAL state and assert locked price/limits/features apply!
+    await withTenantTransaction(
+      harness.db,
+      { tenantId: tenantLkId, userId: ownerLkId, traceId: 'test-gf' },
+      async (trx) => {
+        await updateSubscriptionLifecycleAndOverride(trx, {
+          planCode: 'PROFESSIONAL',
+          status: 'ACTIVE',
+          allowAdminOverride: false,
+        });
+        await trx.db
+          .updateTable('tenant_subscriptions')
+          .set({
+            is_grandfathered: true,
+            grandfathered_plan_code: 'PROFESSIONAL',
+            locked_monthly_price: '5990.0000',
+            locked_limits_json: JSON.stringify({
+              maxBranches: 4,
+              maxWarehouses: 8,
+              maxRegisters: 12,
+              maxUsers: 18,
+              maxProducts: 20000,
+              maxStorageMb: 51200,
+            }),
+            locked_features_json: JSON.stringify({
+              serialTracking: true,
+              batchTracking: true,
+              smartPricing: true,
+            }),
+          })
+          .where('tenant_id', '=', tenantLkId)
+          .execute();
+      },
+    );
+
+    const gfEnt = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/entitlement',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+      },
+    });
+    expect(gfEnt.statusCode).toBe(200);
+    expect(gfEnt.json().isGrandfathered).toBe(true);
+    expect(gfEnt.json().lockedMonthlyPrice).toBe('5990.0000');
+    expect(gfEnt.json().limits.maxBranches).toBe(4);
+    expect(gfEnt.json().limits.maxStorageMb).toBe(51200);
+    expect(gfEnt.json().features.serialTracking).toBe(true);
+    expect(tenantLkBranchId).toBeTruthy();
+  });
+});

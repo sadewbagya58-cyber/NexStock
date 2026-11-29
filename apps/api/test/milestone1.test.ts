@@ -17,7 +17,9 @@ import {
   calculateTaxForTaxGroup,
   createPosRegister,
   createTaxGroupWithRates,
+  defaultManualBillingAdapter,
   generateUuidV7,
+  issueSubscriptionInvoice,
   listSupportedCurrencies,
   provisionTenantMember,
   updateSubscriptionLifecycleAndOverride,
@@ -869,11 +871,11 @@ describe('Milestone 1 — IAM, ORG, SUB, and I18N Integration Suite', () => {
     });
     expect(unauthorizedOverrideRes.statusCode).toBe(403);
     expect(unauthorizedOverrideRes.json()).toMatchObject({
-      errorCode: 'IAM_PERMISSION_DENIED',
+      errorCode: 'SUB_PLATFORM_ADMIN_REQUIRED',
     });
 
-    // Enabling allowAdminOverride without a recorded overrideReason must fail with 400 ERR_VALIDATION_FAILED
-    const missingReasonOverrideRes = await app.inject({
+    // Security check: Tenant Owner MUST NOT be able to self-grant allowAdminOverride or change plan via PATCH /v1/subscriptions/lifecycle
+    const ownerSelfOverrideBlocked = await app.inject({
       method: 'PATCH',
       url: '/v1/subscriptions/lifecycle',
       headers: {
@@ -881,30 +883,42 @@ describe('Milestone 1 — IAM, ORG, SUB, and I18N Integration Suite', () => {
         'x-tenant-id': tenantId,
       },
       payload: {
+        planCode: 'ENTERPRISE',
+        status: 'ACTIVE',
         allowAdminOverride: true,
-        overrideReason: '',
+        overrideReason: 'Self-upgrade exploit attempt by tenant owner',
       },
     });
-    expect(missingReasonOverrideRes.statusCode).toBe(400);
-    expect(missingReasonOverrideRes.json()).toMatchObject({
-      errorCode: 'ERR_VALIDATION_FAILED',
+    expect(ownerSelfOverrideBlocked.statusCode).toBe(403);
+    expect(ownerSelfOverrideBlocked.json()).toMatchObject({
+      errorCode: 'SUB_PLATFORM_ADMIN_REQUIRED',
     });
 
-    // Authorized Admin Override with recorded reason permits access even while SUSPENDED or over quota
-    const validOverrideRes = await app.inject({
-      method: 'PATCH',
-      url: '/v1/subscriptions/lifecycle',
-      headers: {
-        authorization: `Bearer ${ownerToken}`,
-        'x-tenant-id': tenantId,
-      },
-      payload: {
-        allowAdminOverride: true,
-        overrideReason:
-          'Verified wire transfer receipt pending bank clearance (#OVR-101)',
-      },
-    });
-    expect(validOverrideRes.statusCode).toBe(200);
+    // Enabling allowAdminOverride without a recorded overrideReason must fail with 400 ERR_VALIDATION_FAILED at service level
+    await expect(
+      withTenantTransaction(
+        harness.db,
+        { tenantId, userId: ownerId, traceId: generateUuidV7() },
+        (trx) =>
+          updateSubscriptionLifecycleAndOverride(trx, {
+            allowAdminOverride: true,
+            overrideReason: '',
+          }),
+      ),
+    ).rejects.toThrow(/overrideReason/i);
+
+    // Authorized Platform Super Admin Override (after restoring from SUSPENDED) permits access over quota
+    await withTenantTransaction(
+      harness.db,
+      { tenantId, userId: ownerId, traceId: generateUuidV7() },
+      (trx) =>
+        updateSubscriptionLifecycleAndOverride(trx, {
+          status: 'ACTIVE',
+          allowAdminOverride: true,
+          overrideReason:
+            'Verified wire transfer receipt pending bank clearance (#OVR-101)',
+        }),
+    );
 
     const overrideBranchCreateRes = await app.inject({
       method: 'POST',
@@ -922,7 +936,7 @@ describe('Milestone 1 — IAM, ORG, SUB, and I18N Integration Suite', () => {
     });
     expect(overrideBranchCreateRes.statusCode).toBe(201);
 
-    // 5. Clear override, upgrade to GROWTH in PAST_DUE state, issue invoice, and record payment to reactivate
+    // 5. Clear override, upgrade to GROWTH in PAST_DUE state, confirm tenant cannot self-issue/self-settle invoice, then settle via internal billing adapter
     await withTenantTransaction(
       harness.db,
       { tenantId, userId: ownerId, traceId: generateUuidV7() },
@@ -936,7 +950,7 @@ describe('Milestone 1 — IAM, ORG, SUB, and I18N Integration Suite', () => {
       },
     );
 
-    const issueInvoiceRes = await app.inject({
+    const selfIssueBlocked = await app.inject({
       method: 'POST',
       url: '/v1/subscriptions/invoices',
       headers: {
@@ -944,17 +958,29 @@ describe('Milestone 1 — IAM, ORG, SUB, and I18N Integration Suite', () => {
         'x-tenant-id': tenantId,
       },
       payload: {
-        invoiceNumber: 'INV-SUB-2026-0001',
+        invoiceNumber: 'INV-SUB-2026-SELF',
         currencyCode: 'USD',
         totalAmount: '99.0000',
         dueDate: '2026-11-15',
       },
     });
-    expect(issueInvoiceRes.statusCode).toBe(201);
-    const issuedInvoice = issueInvoiceRes.json<{ id: string; status: string }>();
+    expect(selfIssueBlocked.statusCode).toBe(403);
+    expect(selfIssueBlocked.json().errorCode).toBe('SUB_PLATFORM_ADMIN_REQUIRED');
+
+    const issuedInvoice = await withTenantTransaction(
+      harness.db,
+      { tenantId, userId: ownerId, traceId: generateUuidV7() },
+      (trx) =>
+        issueSubscriptionInvoice(trx, {
+          invoiceNumber: 'INV-SUB-2026-0001',
+          currencyCode: 'USD',
+          totalAmount: '99.0000',
+          dueDate: '2026-11-15',
+        }),
+    );
     expect(issuedInvoice.status).toBe('OPEN');
 
-    const recordPaymentRes = await app.inject({
+    const selfPayBlocked = await app.inject({
       method: 'POST',
       url: `/v1/subscriptions/invoices/${issuedInvoice.id}/payments`,
       headers: {
@@ -968,8 +994,22 @@ describe('Milestone 1 — IAM, ORG, SUB, and I18N Integration Suite', () => {
         referenceNumber: 'SLIPS-20261026-88991',
       },
     });
-    expect(recordPaymentRes.statusCode).toBe(201);
-    expect(recordPaymentRes.json()).toMatchObject({
+    expect(selfPayBlocked.statusCode).toBe(403);
+    expect(selfPayBlocked.json().errorCode).toBe('SUB_PLATFORM_ADMIN_REQUIRED');
+
+    const settledPayment = await withTenantTransaction(
+      harness.db,
+      { tenantId, userId: ownerId, traceId: generateUuidV7() },
+      (trx) =>
+        defaultManualBillingAdapter.recordVerifiedPayment(trx, {
+          invoiceId: issuedInvoice.id,
+          currencyCode: 'USD',
+          amount: '99.0000',
+          paymentMethod: 'BANK_TRANSFER',
+          referenceNumber: 'SLIPS-20261026-88991',
+        }),
+    );
+    expect(settledPayment).toMatchObject({
       subscriptionStatus: 'ACTIVE',
       invoice: {
         id: issuedInvoice.id,

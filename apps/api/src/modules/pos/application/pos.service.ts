@@ -237,31 +237,10 @@ export async function createPosRegister(
     branchId: input.branchId,
   });
 
-  await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
-
-  const subRow = await trx.db
-    .selectFrom('tenant_subscriptions')
-    .innerJoin('subscription_plans', 'subscription_plans.id', 'tenant_subscriptions.plan_id')
-    .select(['subscription_plans.max_registers as max_registers'])
-    .where('tenant_subscriptions.tenant_id', '=', trx.tenantId)
-    .executeTakeFirst();
-
-  if (subRow && subRow.max_registers !== null) {
-    const countRow = await trx.db
-      .selectFrom('pos_registers')
-      .select(sql<number>`count(*)::int`.as('count'))
-      .where('tenant_id', '=', trx.tenantId)
-      .executeTakeFirst();
-    const currentCount = Number(countRow?.count ?? 0);
-    if (currentCount >= Number(subRow.max_registers)) {
-      throw new AppError({
-        statusCode: 403,
-        errorCode: 'SUB_PLAN_LIMIT_REACHED',
-        title: 'Register Limit Reached',
-        detail: `Your organization has reached the maximum register limit (${subRow.max_registers}) for your subscription plan.`,
-      });
-    }
-  }
+  await assertSubscriptionEntitlement(trx, {
+    requireWriteAccess: true,
+    quotaCheck: { resource: 'REGISTER' },
+  });
 
   const normalizedCode = input.code.trim().toUpperCase();
   const duplicate = await trx.db
@@ -1288,7 +1267,11 @@ export async function updatePosRegister(
     warehouseId: existing.warehouse_id,
   });
 
-  await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
+  const reactivatingRegister = !existing.is_active && input.isActive === true;
+  await assertSubscriptionEntitlement(trx, {
+    requireWriteAccess: true,
+    ...(reactivatingRegister ? { quotaCheck: { resource: 'REGISTER' } } : {}),
+  });
 
   const nextName = input.name !== undefined ? input.name.trim() : existing.name;
   if (!nextName) {

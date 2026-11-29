@@ -217,19 +217,20 @@ describe('Phase 10.1-10.4 — SaaS Subscription Plans, Entitlements, Lifecycle &
     const items = res.json().items as Array<Record<string, unknown>>;
     expect(items.map((p) => p.code)).toEqual([
       'STARTER',
-      'PROFESSIONAL',
+      'GROWTH',
+      'SCALE',
       'ENTERPRISE',
     ]);
 
     const starter = items.find((p) => p.code === 'STARTER')!;
-    expect(starter.monthlyPriceAmount).toBe('2990.0000');
+    expect(starter.monthlyPriceAmount).toBe('2490.0000');
     expect(starter.annualDiscountPct).toBe('15.00');
-    expect(starter.annualMonthlyEquivalent).toBe('2541.5000');
-    expect(starter.additionalBranchMonthlyFee).toBe('750.0000');
+    expect(starter.annualMonthlyEquivalent).toBe('2116.5000');
+    expect(starter.additionalBranchMonthlyFee).toBe('1200.0000');
     expect((starter.limits as Record<string, number>).maxBranches).toBe(1);
     expect((starter.limits as Record<string, number>).maxUsers).toBe(3);
-    expect((starter.limits as Record<string, number>).maxProducts).toBe(2500);
-    expect((starter.limits as Record<string, number>).maxStorageMb).toBe(10240);
+    expect((starter.limits as Record<string, number>).maxProducts).toBe(1500);
+    expect((starter.limits as Record<string, number>).maxStorageMb).toBe(2048);
     expect(starter.trialDays).toBe(30);
     expect((starter.features as Record<string, boolean>).loyaltyProgram).toBeUndefined();
     expect((starter.features as Record<string, boolean>).hrm).toBe(false);
@@ -238,37 +239,48 @@ describe('Phase 10.1-10.4 — SaaS Subscription Plans, Entitlements, Lifecycle &
     expect((starter.features as Record<string, boolean>).apiAccess).toBe(false);
     expect((starter.features as Record<string, boolean>).posPaymentCash).toBe(true);
     expect((starter.features as Record<string, boolean>).posPaymentCard).toBe(false);
-    expect((starter.features as Record<string, boolean>).barcodeFull).toBe(true);
+    expect((starter.features as Record<string, boolean>).barcodeFull).toBe(false);
 
-    const pro = items.find((p) => p.code === 'PROFESSIONAL')!;
-    expect(pro.monthlyPriceAmount).toBe('5990.0000');
-    expect(pro.annualDiscountPct).toBe('15.00');
-    expect(pro.additionalBranchMonthlyFee).toBe('500.0000');
-    expect((pro.limits as Record<string, number>).maxBranches).toBe(5);
-    expect((pro.limits as Record<string, number>).maxUsers).toBe(15);
-    expect((pro.limits as Record<string, number>).maxProducts).toBe(25000);
-    expect((pro.limits as Record<string, number>).maxStorageMb).toBe(51200);
-    expect((pro.features as Record<string, boolean>).desktopOfflinePos).toBe(true);
-    expect((pro.features as Record<string, boolean>).mobileOfflinePos).toBe(true);
-    expect((pro.features as Record<string, boolean>).multiBranchManagement).toBe(true);
-    expect((pro.features as Record<string, boolean>).stockTransfers).toBe(true);
-    expect((pro.features as Record<string, boolean>).apiAccess).toBe(true);
-    expect((pro.features as Record<string, boolean>).posPaymentCard).toBe(true);
-    expect((pro.features as Record<string, boolean>).batchTracking).toBe(true);
-    expect((pro.features as Record<string, boolean>).loyaltyProgram).toBeUndefined();
+    const growth = items.find((p) => p.code === 'GROWTH')!;
+    expect(growth.monthlyPriceAmount).toBe('4990.0000');
+    expect((growth.limits as Record<string, number>).maxBranches).toBe(2);
+    expect((growth.limits as Record<string, number>).maxStorageMb).toBe(10240);
+    expect((growth.features as Record<string, boolean>).batchTracking).toBe(true);
+    expect((growth.features as Record<string, boolean>).smartPricing).toBe(true);
+    expect((growth.features as Record<string, boolean>).mobileOfflinePos).toBe(true);
+    expect((growth.features as Record<string, boolean>).desktopOfflinePos).toBe(false);
 
-    // Hidden GROWTH alias still resolves when includeHidden=true
+    const scale = items.find((p) => p.code === 'SCALE')!;
+    expect(scale.monthlyPriceAmount).toBe('9990.0000');
+    expect(scale.annualDiscountPct).toBe('15.00');
+    expect(scale.additionalBranchMonthlyFee).toBe('2000.0000');
+    expect((scale.limits as Record<string, number>).maxBranches).toBe(5);
+    expect((scale.limits as Record<string, number>).maxUsers).toBe(25);
+    expect((scale.limits as Record<string, number>).maxProducts).toBe(50000);
+    expect((scale.limits as Record<string, number>).maxStorageMb).toBe(51200);
+    expect((scale.features as Record<string, boolean>).desktopOfflinePos).toBe(true);
+    expect((scale.features as Record<string, boolean>).mobileOfflinePos).toBe(true);
+    expect((scale.features as Record<string, boolean>).multiBranchManagement).toBe(true);
+    expect((scale.features as Record<string, boolean>).stockTransfers).toBe(true);
+    expect((scale.features as Record<string, boolean>).serialTracking).toBe(true);
+    expect((scale.features as Record<string, boolean>).multiCurrency).toBe(true);
+    expect((scale.features as Record<string, boolean>).customRoles).toBe(true);
+    expect((scale.features as Record<string, boolean>).posPaymentCard).toBe(true);
+    expect((scale.features as Record<string, boolean>).batchTracking).toBe(true);
+    expect((scale.features as Record<string, boolean>).loyaltyProgram).toBeUndefined();
+
+    // Hidden legacy PROFESSIONAL plan still resolves when includeHidden=true
     const hiddenRes = await app.inject({
       method: 'GET',
       url: '/v1/subscriptions/plans?includeHidden=true',
     });
     expect(
       (hiddenRes.json().items as Array<{ code: string }>).some(
-        (p) => p.code === 'GROWTH',
+        (p) => p.code === 'PROFESSIONAL',
       ),
     ).toBe(true);
 
-    // Pricing quote verification
+    // Pricing quote verification (LKR + USD)
     const annualQuote = await app.inject({
       method: 'POST',
       url: '/v1/subscriptions/calculate-pricing',
@@ -281,10 +293,10 @@ describe('Phase 10.1-10.4 — SaaS Subscription Plans, Entitlements, Lifecycle &
     expect(annualQuote.statusCode).toBe(200);
     expect(annualQuote.json()).toMatchObject({
       currencyCode: 'LKR',
-      planCycleGrossAmount: '35880.0000',
-      annualDiscountAmount: '5382.0000',
-      planCycleNetAmount: '30498.0000',
-      totalDueNow: '30498.0000',
+      planCycleGrossAmount: '29880.0000',
+      annualDiscountAmount: '4482.0000',
+      planCycleNetAmount: '25398.0000',
+      totalDueNow: '25398.0000',
     });
 
     const proProratedQuote = await app.inject({
@@ -299,8 +311,8 @@ describe('Phase 10.1-10.4 — SaaS Subscription Plans, Entitlements, Lifecycle &
       },
     });
     expect(proProratedQuote.statusCode).toBe(200);
-    expect(proProratedQuote.json().proratedAdditionalBranchAmount).toBe('375.0000');
-    expect(proProratedQuote.json().totalDueNow).toBe('3365.0000');
+    expect(proProratedQuote.json().proratedAdditionalBranchAmount).toBe('600.0000');
+    expect(proProratedQuote.json().totalDueNow).toBe('3090.0000');
   });
 
   it('10.1 & 10.3 Free Trial defaults to 30 days on onboard and prevents starting duplicate free trials', async () => {
@@ -356,12 +368,29 @@ describe('Phase 10.1-10.4 — SaaS Subscription Plans, Entitlements, Lifecycle &
       bankAccountNumber: '172200270058302',
     });
 
-    // Move Tenant A onto STARTER ACTIVE so Starter quotas & Starter feature restrictions are active
-    const patchStarter = await app.inject({
+    // Security check: Tenant Owner MUST NOT self-mutate subscription lifecycle
+    const patchStarterBlocked = await app.inject({
       method: 'PATCH',
       url: '/v1/subscriptions/lifecycle',
       headers: {
         authorization: `Bearer ${ownerAToken}`,
+        'x-tenant-id': tenantAId,
+      },
+      payload: {
+        planCode: 'ENTERPRISE',
+        status: 'ACTIVE',
+        allowAdminOverride: true,
+      },
+    });
+    expect(patchStarterBlocked.statusCode).toBe(403);
+    expect(patchStarterBlocked.json().errorCode).toBe('SUB_PLATFORM_ADMIN_REQUIRED');
+
+    // Platform Admin sets Tenant A onto STARTER ACTIVE so Starter quotas & feature restrictions are active
+    const patchStarter = await app.inject({
+      method: 'PATCH',
+      url: '/v1/subscriptions/lifecycle',
+      headers: {
+        authorization: `Bearer ${platformAdminToken}`,
         'x-tenant-id': tenantAId,
       },
       payload: {
@@ -713,7 +742,7 @@ describe('Phase 10.1-10.4 — SaaS Subscription Plans, Entitlements, Lifecycle &
       .where('tenant_id', '=', tenantAId)
       .execute();
 
-    // Initiate Upgrade Checkout to PROFESSIONAL ANNUAL
+    // Initiate Upgrade Checkout to SCALE ANNUAL
     const upgCheckout = await app.inject({
       method: 'POST',
       url: '/v1/subscriptions/checkout/upgrade',
@@ -722,7 +751,7 @@ describe('Phase 10.1-10.4 — SaaS Subscription Plans, Entitlements, Lifecycle &
         'x-tenant-id': tenantAId,
       },
       payload: {
-        targetPlanCode: 'PROFESSIONAL',
+        targetPlanCode: 'SCALE',
         billingCycle: 'ANNUAL',
       },
     });
@@ -869,7 +898,20 @@ describe('Phase 10.1-10.4 — SaaS Subscription Plans, Entitlements, Lifecycle &
     });
     expect(enrollOk.statusCode).toBe(200);
 
-    // Schedule Downgrade -> does NOT downgrade immediately; Cancel restores cleanly
+    // Attempting downgrade to STARTER while having 2 active branches returns 409 cleanup error
+    const blockedDown = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/downgrade/schedule',
+      headers: {
+        authorization: `Bearer ${ownerAToken}`,
+        'x-tenant-id': tenantAId,
+      },
+      payload: { targetPlanCode: 'STARTER', reason: 'Should fail due to 2 active branches' },
+    });
+    expect(blockedDown.statusCode).toBe(409);
+    expect(blockedDown.json().errorCode).toBe('SUB_DOWNGRADE_USAGE_EXCEEDS_LIMITS');
+
+    // Schedule Downgrade to GROWTH (allows 2 branches) -> does NOT downgrade immediately; Cancel restores cleanly
     const schedDown = await app.inject({
       method: 'POST',
       url: '/v1/subscriptions/downgrade/schedule',
@@ -877,11 +919,11 @@ describe('Phase 10.1-10.4 — SaaS Subscription Plans, Entitlements, Lifecycle &
         authorization: `Bearer ${ownerAToken}`,
         'x-tenant-id': tenantAId,
       },
-      payload: { targetPlanCode: 'STARTER', reason: 'Seasonal reduction' },
+      payload: { targetPlanCode: 'GROWTH', reason: 'Seasonal reduction' },
     });
     expect(schedDown.statusCode).toBe(200);
-    expect(schedDown.json().planCode).toBe('PROFESSIONAL');
-    expect(schedDown.json().scheduledDowngradePlanCode).toBe('STARTER');
+    expect(schedDown.json().planCode).toBe('SCALE');
+    expect(schedDown.json().scheduledDowngradePlanCode).toBe('GROWTH');
 
     const cancelDown = await app.inject({
       method: 'POST',

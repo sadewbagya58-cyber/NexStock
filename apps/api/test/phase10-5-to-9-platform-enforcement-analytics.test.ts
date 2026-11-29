@@ -667,7 +667,7 @@ describe('Phase 10.5-10.9 — Subscription Enforcement, Platform Super Admin, Bu
       method: 'POST',
       url: '/v1/subscriptions/checkout/upgrade',
       headers: { authorization: `Bearer ${ownerBToken}`, 'x-tenant-id': tenantBId },
-      payload: { targetPlanCode: 'PROFESSIONAL', billingCycle: 'MONTHLY' },
+      payload: { targetPlanCode: 'SCALE', billingCycle: 'MONTHLY' },
     });
     expect([200, 201]).toContain(upBRes.statusCode);
     const invBId = upBRes.json().invoice.id as string;
@@ -776,7 +776,7 @@ describe('Phase 10.5-10.9 — Subscription Enforcement, Platform Super Admin, Bu
     expect(supB.statusCode).toBe(200);
     expect(supB.json().planCode).toBe('ENTERPRISE');
 
-    // 4. SaaS Analytics Overview (verifies collected revenue EXCLUDES Tenant B's unverified pending LKR 5990 slip!)
+    // 4. SaaS Analytics Overview (verifies collected revenue EXCLUDES Tenant B's unverified pending LKR 9990 slip!)
     const analyticsRes = await app.inject({
       method: 'GET',
       url: '/v1/platform/analytics/overview',
@@ -785,10 +785,10 @@ describe('Phase 10.5-10.9 — Subscription Enforcement, Platform Super Admin, Bu
     expect(analyticsRes.statusCode).toBe(200);
     const analytics = analyticsRes.json();
     expect(analytics.businessKpis.totalBusinesses).toBeGreaterThanOrEqual(2);
-    // Only Tenant A's verified payment (2990.0000) was settled before price bump!
-    expect(Number(analytics.revenueKpis.totalVerifiedRevenueAmount)).toBeCloseTo(2990, 2);
-    expect(Number(analytics.revenueKpis.pendingVerificationAmount)).toBeCloseTo(5990, 2);
-    expect(Number(analytics.revenueKpis.mrrAmount)).toBeGreaterThan(2990);
+    // Only Tenant A's verified payment (2490.0000) was settled before price bump!
+    expect(Number(analytics.revenueKpis.totalVerifiedRevenueAmount)).toBeCloseTo(2490, 2);
+    expect(Number(analytics.revenueKpis.pendingVerificationAmount)).toBeCloseTo(9990, 2);
+    expect(Number(analytics.revenueKpis.mrrAmount)).toBeGreaterThan(2490);
 
     // Analytics CSV Export
     const csvAnalytics = await app.inject({
@@ -798,9 +798,9 @@ describe('Phase 10.5-10.9 — Subscription Enforcement, Platform Super Admin, Bu
     });
     expect(csvAnalytics.statusCode).toBe(200);
     expect(csvAnalytics.body).toContain('"Metric Category","Metric Name","Value"');
-    expect(csvAnalytics.body).toContain('"Total Verified Revenue (All Time)","2990.0000"');
-    expect(csvAnalytics.body).toContain('"Pending Verification Amount","5990.0000"');
-    expect(csvAnalytics.body).toContain('"MRR","28490.0000"');
+    expect(csvAnalytics.body).toContain('"Total Verified Revenue (All Time)","2490.0000"');
+    expect(csvAnalytics.body).toContain('"Pending Verification Amount","9990.0000"');
+    expect(csvAnalytics.body).toContain('"MRR","24740.0000"');
 
     // 5. Platform Audit Logs & Real Database/RLS/Ledger Backup Verification
     const auditLogsRes = await app.inject({

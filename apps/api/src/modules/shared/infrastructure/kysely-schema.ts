@@ -280,6 +280,41 @@ export interface TenantSubscriptionsTable {
   custom_features_json: unknown | null;
   allow_admin_override: Generated<boolean>;
   override_reason: string | null;
+  billing_currency_code: Generated<string>;
+  cancel_at_period_end: Generated<boolean>;
+  cancellation_reason: string | null;
+  cancellation_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  is_grandfathered: Generated<boolean>;
+  grandfathered_plan_code: string | null;
+  locked_monthly_price: string | null;
+  locked_limits_json: unknown | null;
+  locked_features_json: unknown | null;
+  updated_at: Generated<Date>;
+}
+
+export interface SubscriptionPlanPricesTable {
+  id: string;
+  plan_id: string;
+  currency_code: string;
+  monthly_price_amount: string;
+  annual_discount_pct: Generated<string>;
+  additional_branch_monthly_fee: string | null;
+  is_starting_from: Generated<boolean>;
+  updated_at: Generated<Date>;
+}
+
+export interface EnterpriseEnquiriesTable {
+  id: string;
+  tenant_id: string;
+  requested_by_user_id: string;
+  contact_name: string;
+  contact_email: string;
+  contact_phone: string | null;
+  expected_branches: number | null;
+  expected_users: number | null;
+  notes: string | null;
+  status: Generated<'OPEN' | 'IN_REVIEW' | 'QUOTED' | 'CONVERTED' | 'CLOSED'>;
+  created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
 
@@ -301,6 +336,7 @@ export interface SubscriptionInvoicesTable {
   addon_amount: Generated<string>;
   proration_amount: Generated<string>;
   notes: string | null;
+  credit_applied_amount: Generated<string>;
   total_amount: string;
   amount_paid: Generated<string>;
   status: 'DRAFT' | 'OPEN' | 'PAID' | 'PAST_DUE' | 'VOID';
@@ -339,7 +375,12 @@ export interface SubscriptionPlanHistoryTable {
     | 'RENEWED'
     | 'BRANCH_ADDON_PURCHASED'
     | 'STATUS_CHANGED'
-    | 'LIFECYCLE_OVERRIDE';
+    | 'LIFECYCLE_OVERRIDE'
+    | 'CANCELLATION_SCHEDULED'
+    | 'CANCELLATION_REVOKED'
+    | 'CANCELLED'
+    | 'GRANDFATHERED'
+    | 'ENTERPRISE_ENQUIRY';
   from_plan_id: string | null;
   to_plan_id: string | null;
   from_status: string | null;
@@ -2388,8 +2429,10 @@ export interface NexStockDatabase {
   tax_groups: TaxGroupsTable;
   tax_rates: TaxRatesTable;
   subscription_plans: SubscriptionPlansTable;
+  subscription_plan_prices: SubscriptionPlanPricesTable;
   tenant_subscriptions: TenantSubscriptionsTable;
   subscription_invoices: SubscriptionInvoicesTable;
+  enterprise_enquiries: EnterpriseEnquiriesTable;
   subscription_payments: SubscriptionPaymentsTable;
   subscription_plan_history: SubscriptionPlanHistoryTable;
   subscription_branch_addons: SubscriptionBranchAddonsTable;

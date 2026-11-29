@@ -8,7 +8,9 @@ import {
   StaticJwksProvider,
   type SupabaseJwk,
   buildApp,
+  generateUuidV7,
   provisionTenantMember,
+  updateSubscriptionLifecycleAndOverride,
   withTenantTransaction,
 } from '../src/index.js';
 import {
@@ -550,20 +552,16 @@ describe('NexStock V1 — HR & Self-Service Module Protection & V2 Premium Readi
       expect(preRes.statusCode).toBe(403);
 
       // 2. Grant administrative override (V2 Premium Add-on / Early Access)
-      const overrideRes = await app.inject({
-        method: 'PATCH',
-        url: '/v1/subscriptions/lifecycle',
-        headers: {
-          authorization: `Bearer ${ownerToken}`,
-          'x-tenant-id': TENANT_V1_ID,
-        },
-        payload: {
-          allowAdminOverride: true,
-          overrideReason: 'V2 HR & Self-Service Premium Early Access Trial',
-        },
-      });
-      expect(overrideRes.statusCode).toBe(200);
-      expect(overrideRes.json().allowAdminOverride).toBe(true);
+      const overrideEnt = await withTenantTransaction(
+        harness.db,
+        { tenantId: TENANT_V1_ID, userId: OWNER_USER_ID, traceId: generateUuidV7() },
+        (trx) =>
+          updateSubscriptionLifecycleAndOverride(trx, {
+            allowAdminOverride: true,
+            overrideReason: 'V2 HR & Self-Service Premium Early Access Trial',
+          }),
+      );
+      expect(overrideEnt.allowAdminOverride).toBe(true);
 
       // 3. Immediately after override: GET /v1/employees succeeds (200)
       const postGetRes = await app.inject({
@@ -600,20 +598,16 @@ describe('NexStock V1 — HR & Self-Service Module Protection & V2 Premium Readi
       expect(postCreateRes.json().employeeCode).toBe('EMP-V2-001');
 
       // 5. Revoking override immediately re-locks the module
-      const revokeRes = await app.inject({
-        method: 'PATCH',
-        url: '/v1/subscriptions/lifecycle',
-        headers: {
-          authorization: `Bearer ${ownerToken}`,
-          'x-tenant-id': TENANT_V1_ID,
-        },
-        payload: {
-          allowAdminOverride: false,
-          overrideReason: null,
-        },
-      });
-      expect(revokeRes.statusCode).toBe(200);
-      expect(revokeRes.json().allowAdminOverride).toBe(false);
+      const revokeEnt = await withTenantTransaction(
+        harness.db,
+        { tenantId: TENANT_V1_ID, userId: OWNER_USER_ID, traceId: generateUuidV7() },
+        (trx) =>
+          updateSubscriptionLifecycleAndOverride(trx, {
+            allowAdminOverride: false,
+            overrideReason: null,
+          }),
+      );
+      expect(revokeEnt.allowAdminOverride).toBe(false);
 
       const relockRes = await app.inject({
         method: 'GET',

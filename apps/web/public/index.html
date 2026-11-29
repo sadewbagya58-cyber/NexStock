@@ -4620,6 +4620,30 @@
             apiErr.status = res.status;
             apiErr.errorCode = data?.errorCode || data?.code || null;
             apiErr.data = data || null;
+            const planCodes = [
+              'SUB_FEATURE_NOT_ENTITLED',
+              'SUBSCRIPTION_PLAN_REQUIRED',
+              'SUB_QUOTA_EXCEEDED',
+              'SUB_PLAN_LIMIT_REACHED',
+              'SUB_READ_ONLY_MODE',
+              'SUB_TRIAL_EXPIRED',
+            ];
+            if (
+              res.status === 403 &&
+              planCodes.includes(apiErr.errorCode) &&
+              !options.silent &&
+              typeof openSubscriptionUpgradeModal === 'function'
+            ) {
+              apiErr._toastShown = true;
+              openSubscriptionUpgradeModal({
+                errorCode: apiErr.errorCode,
+                featureKey: data?.extensions?.featureKey || null,
+                resource: data?.extensions?.resource || null,
+                requiredPlanCode: data?.extensions?.requiredPlanCode || null,
+                currentPlanCode: data?.extensions?.currentPlanCode || data?.extensions?.planCode || null,
+                detail,
+              });
+            }
             throw apiErr;
           }
 
@@ -6136,6 +6160,44 @@
     }
 
     // Fetch Subscription Features & Entitlements (V1 Entitlement Gating & V2 Premium Readiness)
+    const FEATURE_REQUIREMENT_INFO = {
+      smartPricing: { requiredPlanCode: 'GROWTH', label: 'Smart Pricing & Margin Automation' },
+      batchTracking: { requiredPlanCode: 'GROWTH', label: 'Batch, Expiry & FEFO Tracking' },
+      expiryTracking: { requiredPlanCode: 'GROWTH', label: 'Batch Expiry Control' },
+      stockTransfers: { requiredPlanCode: 'GROWTH', label: 'Inter-Branch Stock Transfers' },
+      advancedUom: { requiredPlanCode: 'GROWTH', label: 'Package Multi-UoM & Variable Weight' },
+      advancedReturns: { requiredPlanCode: 'GROWTH', label: 'Split Return Dispositions' },
+      advancedCustomerCredit: { requiredPlanCode: 'GROWTH', label: 'Customer Credit Aging & Collections' },
+      mobileOfflinePos: { requiredPlanCode: 'GROWTH', label: 'PWA / Mobile Offline Mode' },
+      advancedReports: { requiredPlanCode: 'GROWTH', label: 'Comparative Business Analytics' },
+      excelExport: { requiredPlanCode: 'GROWTH', label: 'Excel & Advanced Report Exports' },
+      serialTracking: { requiredPlanCode: 'SCALE', label: 'Serial Number Registry & NB-S Barcodes' },
+      multiBranchComparison: { requiredPlanCode: 'SCALE', label: 'Multi-Branch P&L Comparison' },
+      multiCurrency: { requiredPlanCode: 'SCALE', label: 'Multi-Currency & FX Conversion' },
+      creditAdvancedFeesWriteoff: { requiredPlanCode: 'SCALE', label: 'Credit Interest, Late Fees & Write-Offs' },
+      desktopOfflinePos: { requiredPlanCode: 'SCALE', label: 'Desktop Offline POS (Tauri)' },
+      customRoles: { requiredPlanCode: 'SCALE', label: 'Custom RBAC Roles & Permissions' },
+      advancedAccessPolicies: { requiredPlanCode: 'ENTERPRISE', label: 'Enterprise Access Policies' },
+    };
+
+    function getRequiredPlanForFeature(featureKey) {
+      if (!featureKey) return null;
+      const plans = state.subCache?.plans;
+      if (Array.isArray(plans) && plans.length > 0) {
+        const sorted = [...plans].filter(p => p.isPublic !== false).sort((a, b) => (a.displayOrder || 99) - (b.displayOrder || 99));
+        const match = sorted.find(p => Boolean(p.features && p.features[featureKey]));
+        if (match) return match.code;
+      }
+      return FEATURE_REQUIREMENT_INFO[featureKey]?.requiredPlanCode || 'GROWTH';
+    }
+
+    function navigateTo(viewName) {
+      if (viewName === 'subscription') {
+        return openSubscriptionBillingTab();
+      }
+      return renderView(viewName);
+    }
+
     function hasPlanFeature(featureKey) {
       if (!featureKey) return true;
       if (state.subscription && state.subscription.allowAdminOverride) return true;
@@ -6651,6 +6713,8 @@
           {
             view: 'pricing',
             label: 'Smart Pricing',
+            featureKey: 'smartPricing',
+            requiredTier: 'GROWTH',
             icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>`,
             permission: ['cat:pricing:read', 'cat:pricing:suggest', 'cat:pricing:approve_global', 'cat:pricing:approve_branch', 'cat:pricing:policy_manage']
           },
@@ -6692,6 +6756,8 @@
           {
             view: 'batches',
             label: 'Batches & Expiry',
+            featureKey: 'batchTracking',
+            requiredTier: 'GROWTH',
             icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>`,
             permission: ['inv:batch:read', 'inv:batch:manage']
           },
@@ -6699,7 +6765,7 @@
             view: 'serials',
             label: 'Serial Registry',
             featureKey: 'serialTracking',
-            requiredTier: 'PRO',
+            requiredTier: 'SCALE',
             icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="9" x2="20" y2="9"></line><line x1="4" y1="15" x2="20" y2="15"></line><line x1="10" y1="3" x2="8" y2="21"></line><line x1="16" y1="3" x2="14" y2="21"></line></svg>`,
             permission: ['inv:serial:read', 'inv:serial:manage']
           },
@@ -6771,7 +6837,7 @@
             view: 'roles-permissions',
             label: 'Roles & Permissions',
             featureKey: 'customRoles',
-            requiredTier: 'PRO',
+            requiredTier: 'SCALE',
             icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>`,
             permission: 'iam:role:manage'
           },
@@ -6836,8 +6902,9 @@
         for (const item of permittedItems) {
           const isActive = state.activeView === item.view;
           const lockedByPlan = item.featureKey && !hasPlanFeature(item.featureKey);
+          const minTierLabel = getRequiredPlanForFeature(item.featureKey) || item.requiredTier || 'GROWTH';
           const tierBadge = lockedByPlan
-            ? `<span class="badge-pill badge-purple" style="margin-left: auto; font-size: 9px; padding: 1px 6px; letter-spacing: 0.03em;">${escapeHtml(item.requiredTier || 'PRO')}</span>`
+            ? `<span class="badge-pill badge-purple" title="Requires ${escapeHtml(minTierLabel)} plan or higher" style="margin-left: auto; font-size: 9px; padding: 1px 6px; letter-spacing: 0.03em;">${escapeHtml(minTierLabel)}</span>`
             : '';
           html += `
             <a class="nav-link ${isActive ? 'active' : ''}" data-view="${escapeHtml(item.view)}">
@@ -7139,7 +7206,7 @@
             </p>
             <div class="landing-cta-row">
               <button class="btn btn-primary" onclick="renderView('signup')">
-                Start 14-Day Free Trial
+                Start 30-Day Free Trial
               </button>
               <button class="btn btn-secondary" onclick="renderView('login')">
                 Sign In to Your Store
@@ -7308,43 +7375,56 @@
           <div class="landing-pricing-grid">
             <div class="landing-pricing-card">
               <h3 style="font-size: 18px; font-weight: 700;">Starter</h3>
-              <p style="font-size: 13px; color: var(--text-secondary);">For single retail stores and pop-up boutiques</p>
-              <div class="landing-pricing-price">$29 <span>/ month</span></div>
+              <p style="font-size: 13px; color: var(--text-secondary);">For single retail &amp; wholesale shops</p>
+              <div class="landing-pricing-price">$19 <span>/ month (LKR 2,490)</span></div>
               <ul class="landing-pricing-features">
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 1 Store Branch Location</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 2 POS Registers</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Up to 500 Active SKUs</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Double-Entry Inventory Ledger</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Digital &amp; Thermal Receipts</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 1 Branch &amp; 2 POS Registers</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 3 Users &amp; 1,500 Active SKUs</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 2 GB Document &amp; Image Storage</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Double-Entry Ledger &amp; Waste Log</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 30-Day No-Card Free Trial</li>
               </ul>
-              <button class="btn btn-secondary" onclick="renderView('signup')" style="width: 100%; justify-content: center;">Get Started Free</button>
+              <button class="btn btn-secondary" onclick="renderView('signup')" style="width: 100%; justify-content: center;">Start 30-Day Free Trial</button>
             </div>
 
             <div class="landing-pricing-card featured">
               <div class="landing-pricing-badge">Most Popular</div>
               <h3 style="font-size: 18px; font-weight: 700; color: var(--accent-primary);">Growth</h3>
-              <p style="font-size: 13px; color: var(--text-secondary);">For growing businesses with multiple branch outlets</p>
-              <div class="landing-pricing-price">$79 <span>/ month</span></div>
+              <p style="font-size: 13px; color: var(--text-secondary);">For growing multi-register businesses</p>
+              <div class="landing-pricing-price">$39 <span>/ month (LKR 4,990)</span></div>
               <ul class="landing-pricing-features">
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Up to 5 Branch Locations</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 10 POS Registers</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Up to 10,000 SKUs</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Batches, Expiry &amp; Serial Registry</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> FIFO / Moving Avg Asset Costing</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 2 Branches, 4 Warehouses, 6 Registers</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 8 Users, 10,000 SKUs &amp; 10 GB Storage</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Batch/Expiry FEFO &amp; Smart Pricing</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> PWA Offline Mode &amp; Split Payments</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Inter-Branch Transfers &amp; Full Credit</li>
               </ul>
-              <button class="btn btn-primary" onclick="renderView('signup')" style="width: 100%; justify-content: center;">Start 14-Day Free Trial</button>
+              <button class="btn btn-primary" onclick="renderView('signup')" style="width: 100%; justify-content: center;">Start 30-Day Free Trial</button>
+            </div>
+
+            <div class="landing-pricing-card">
+              <h3 style="font-size: 18px; font-weight: 700;">Scale</h3>
+              <p style="font-size: 13px; color: var(--text-secondary);">For multi-branch chains &amp; wholesalers</p>
+              <div class="landing-pricing-price">$79 <span>/ month (LKR 9,990)</span></div>
+              <ul class="landing-pricing-features">
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 5 Branches, 15 Warehouses, 25 Registers</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 25 Users, 50,000 SKUs &amp; 50 GB Storage</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Desktop Offline POS &amp; Serial Registry</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Multi-Currency FX &amp; Branch P&amp;L</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Custom RBAC Roles &amp; Permissions</li>
+              </ul>
+              <button class="btn btn-secondary" onclick="renderView('signup')" style="width: 100%; justify-content: center;">Start 30-Day Free Trial</button>
             </div>
 
             <div class="landing-pricing-card">
               <h3 style="font-size: 18px; font-weight: 700;">Enterprise</h3>
-              <p style="font-size: 13px; color: var(--text-secondary);">For large wholesale, distribution and multi-store chains</p>
-              <div class="landing-pricing-price">$199 <span>/ month</span></div>
+              <p style="font-size: 13px; color: var(--text-secondary);">For high-volume multi-store networks</p>
+              <div class="landing-pricing-price">From $199 <span>/ month (LKR 19,990)</span></div>
               <ul class="landing-pricing-features">
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Unlimited Branches &amp; Warehouses</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Unlimited Registers &amp; Users</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Custom Quota Allocations</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 3D RBAC Custom Security Scopes</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 24/7 Dedicated Support &amp; SLA</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 25+ Branches &amp; Custom Quota Limits</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Custom Storage &amp; Audit Retention</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Extended Access &amp; Security Policies</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Automated Backups &amp; Dedicated SLA</li>
               </ul>
               <button class="btn btn-secondary" onclick="renderView('signup')" style="width: 100%; justify-content: center;">Contact Enterprise Sales</button>
             </div>
@@ -7513,7 +7593,7 @@
               <span>NexStock</span>
             </div>
             <h2 class="auth-title">Create your Account</h2>
-            <p class="auth-subtitle">Get started with NexStock. Start your 14-day free trial today.</p>
+            <p class="auth-subtitle">Get started with NexStock. Start your 30-day free trial today.</p>
             
             <div id="signupAlert" class="auth-alert auth-alert-error"></div>
 
@@ -22006,9 +22086,24 @@
     // =========================================================================
     // PHASE 10.1-10.4 SUBSCRIPTION PLANS, QUOTAS & HYBRID BILLING UI
     // =========================================================================
-    function formatSubLkr(amountStr) {
+    function formatSubMoney(amountStr, currencyCode = 'LKR') {
       const n = Number.parseFloat(String(amountStr || '0')) || 0;
-      return 'LKR ' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const cur = String(currencyCode || state.subCurrencyView || state.subCache?.entitlement?.billingCurrencyCode || 'LKR').trim().toUpperCase();
+      if (cur === 'USD') {
+        const hasCents = Math.abs(n - Math.round(n)) > 0.001;
+        return '$' + n.toLocaleString('en-US', {
+          minimumFractionDigits: hasCents ? 2 : 0,
+          maximumFractionDigits: 2
+        });
+      }
+      return cur + ' ' + n.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+    }
+
+    function formatSubLkr(amountStr, currencyCode) {
+      return formatSubMoney(amountStr, currencyCode);
     }
 
     function formatSubStorageMb(bytesOrMb, isBytes = false) {
@@ -22099,66 +22194,286 @@
         {
           code: 'STARTER',
           name: 'Starter',
-          description: 'Core online POS, single-branch inventory, Batch & Expiry tracking, and standard reports.',
+          description: 'Core online POS, inventory ledger, suppliers, purchasing, manual waste log & basic reports for single-shop retail.',
           isCustomPricing: false,
-          monthlyPriceAmount: '2990.0000',
+          isStartingFrom: false,
+          currencyCode: 'LKR',
+          monthlyPriceAmount: '2490.0000',
           annualDiscountPct: '15.00',
-          annualTotalAmount: '30498.0000',
-          annualMonthlyEquivalent: '2541.5000',
-          additionalBranchMonthlyFee: '750.0000',
-          limits: { maxBranches: 1, maxUsers: 3, maxProducts: 2500, maxStorageMb: 10240 },
+          annualTotalAmount: '25398.0000',
+          annualMonthlyEquivalent: '2116.5000',
+          additionalBranchMonthlyFee: '1200.0000',
+          regionalPrices: [
+            { currencyCode: 'LKR', monthlyPriceAmount: '2490.0000', annualDiscountPct: '15.00', annualTotalAmount: '25398.0000', annualMonthlyEquivalent: '2116.5000', additionalBranchMonthlyFee: '1200.0000', isStartingFrom: false },
+            { currencyCode: 'USD', monthlyPriceAmount: '19.0000', annualDiscountPct: '15.00', annualTotalAmount: '193.8000', annualMonthlyEquivalent: '16.1500', additionalBranchMonthlyFee: '8.0000', isStartingFrom: false }
+          ],
+          limits: { maxBranches: 1, maxWarehouses: 1, maxRegisters: 2, maxUsers: 3, maxProducts: 1500, maxStorageMb: 2048 },
           trialDays: 30,
-          supportLevel: 'Email Support',
-          features: { desktopOfflinePos: false, multiBranchManagement: false, apiAccess: false, batchTracking: true, expiryTracking: true, fefoFifoAllocation: true, serialTracking: false, posPaymentCard: false, barcodeFull: true }
+          supportLevel: 'Email Support (24h SLA)',
+          features: { onlinePos: true, posPaymentCard: false, batchTracking: false, expiryTracking: false, stockTransfers: false, smartPricing: false, mobileOfflinePos: false, desktopOfflinePos: false, multiBranchManagement: false, multiBranchComparison: false, multiCurrency: false, serialTracking: false, customRoles: false, basicCsvExport: true, excelExport: false, advancedReports: false, apiAccess: false }
         },
         {
-          code: 'PROFESSIONAL',
-          name: 'Pro',
-          description: 'Multi-branch operations, Desktop & Mobile Offline POS, stock transfers, API access, and serial tracking.',
+          code: 'GROWTH',
+          name: 'Growth',
+          description: 'Unlock Batch & Expiry, Smart Pricing, Card/Split POS, PWA offline mode, Inter-branch Transfers & Full Credit.',
           isCustomPricing: false,
-          monthlyPriceAmount: '5990.0000',
+          isStartingFrom: false,
+          currencyCode: 'LKR',
+          monthlyPriceAmount: '4990.0000',
           annualDiscountPct: '15.00',
-          annualTotalAmount: '61098.0000',
-          annualMonthlyEquivalent: '5091.5000',
-          additionalBranchMonthlyFee: '500.0000',
-          limits: { maxBranches: 5, maxUsers: 15, maxProducts: 25000, maxStorageMb: 51200 },
+          annualTotalAmount: '50898.0000',
+          annualMonthlyEquivalent: '4241.5000',
+          additionalBranchMonthlyFee: '1750.0000',
+          regionalPrices: [
+            { currencyCode: 'LKR', monthlyPriceAmount: '4990.0000', annualDiscountPct: '15.00', annualTotalAmount: '50898.0000', annualMonthlyEquivalent: '4241.5000', additionalBranchMonthlyFee: '1750.0000', isStartingFrom: false },
+            { currencyCode: 'USD', monthlyPriceAmount: '39.0000', annualDiscountPct: '15.00', annualTotalAmount: '397.8000', annualMonthlyEquivalent: '33.1500', additionalBranchMonthlyFee: '12.0000', isStartingFrom: false }
+          ],
+          limits: { maxBranches: 2, maxWarehouses: 4, maxRegisters: 6, maxUsers: 8, maxProducts: 10000, maxStorageMb: 10240 },
           trialDays: 30,
-          supportLevel: 'Priority Support',
-          features: { desktopOfflinePos: true, multiBranchManagement: true, apiAccess: true, batchTracking: true, expiryTracking: true, fefoFifoAllocation: true, serialTracking: true, posPaymentCard: true, barcodeFull: true }
+          supportLevel: 'Priority Business Support',
+          features: { onlinePos: true, posPaymentCard: true, batchTracking: true, expiryTracking: true, stockTransfers: true, smartPricing: true, mobileOfflinePos: true, desktopOfflinePos: false, multiBranchManagement: true, multiBranchComparison: false, multiCurrency: false, serialTracking: false, customRoles: false, basicCsvExport: true, excelExport: true, advancedReports: true, apiAccess: false }
+        },
+        {
+          code: 'SCALE',
+          name: 'Scale',
+          description: 'Multi-branch operations with Desktop Offline POS, Serial tracking, Multi-Currency FX, Branch P&L & Custom RBAC Roles.',
+          isCustomPricing: false,
+          isStartingFrom: false,
+          currencyCode: 'LKR',
+          monthlyPriceAmount: '9990.0000',
+          annualDiscountPct: '15.00',
+          annualTotalAmount: '101898.0000',
+          annualMonthlyEquivalent: '8491.5000',
+          additionalBranchMonthlyFee: '2000.0000',
+          regionalPrices: [
+            { currencyCode: 'LKR', monthlyPriceAmount: '9990.0000', annualDiscountPct: '15.00', annualTotalAmount: '101898.0000', annualMonthlyEquivalent: '8491.5000', additionalBranchMonthlyFee: '2000.0000', isStartingFrom: false },
+            { currencyCode: 'USD', monthlyPriceAmount: '79.0000', annualDiscountPct: '15.00', annualTotalAmount: '805.8000', annualMonthlyEquivalent: '67.1500', additionalBranchMonthlyFee: '15.0000', isStartingFrom: false }
+          ],
+          limits: { maxBranches: 5, maxWarehouses: 15, maxRegisters: 25, maxUsers: 25, maxProducts: 50000, maxStorageMb: 51200 },
+          trialDays: 30,
+          supportLevel: 'Priority Queue & Onboarding',
+          features: { onlinePos: true, posPaymentCard: true, batchTracking: true, expiryTracking: true, stockTransfers: true, smartPricing: true, mobileOfflinePos: true, desktopOfflinePos: true, multiBranchManagement: true, multiBranchComparison: true, multiCurrency: true, serialTracking: true, customRoles: true, basicCsvExport: true, excelExport: true, advancedReports: true, apiAccess: false }
         },
         {
           code: 'ENTERPRISE',
           name: 'Enterprise',
-          description: 'Custom quotas, custom reports, custom roles, automated backups, and dedicated SLA.',
+          description: 'Custom quotas, extended audit retention, access policies, automated backups & dedicated engineering SLA.',
           isCustomPricing: true,
-          monthlyPriceAmount: '0.0000',
-          annualDiscountPct: '0.00',
-          annualTotalAmount: '0.0000',
-          annualMonthlyEquivalent: '0.0000',
+          isStartingFrom: true,
+          currencyCode: 'LKR',
+          monthlyPriceAmount: '19990.0000',
+          annualDiscountPct: '15.00',
+          annualTotalAmount: '203898.0000',
+          annualMonthlyEquivalent: '16991.5000',
           additionalBranchMonthlyFee: null,
-          limits: { maxBranches: 100, maxUsers: 500, maxProducts: 1000000, maxStorageMb: 512000 },
+          regionalPrices: [
+            { currencyCode: 'LKR', monthlyPriceAmount: '19990.0000', annualDiscountPct: '15.00', annualTotalAmount: '203898.0000', annualMonthlyEquivalent: '16991.5000', additionalBranchMonthlyFee: null, isStartingFrom: true },
+            { currencyCode: 'USD', monthlyPriceAmount: '199.0000', annualDiscountPct: '15.00', annualTotalAmount: '2029.8000', annualMonthlyEquivalent: '169.1500', additionalBranchMonthlyFee: null, isStartingFrom: true }
+          ],
+          limits: { maxBranches: 25, maxWarehouses: 50, maxRegisters: 100, maxUsers: 100, maxProducts: 250000, maxStorageMb: 204800 },
           trialDays: 30,
-          supportLevel: 'Dedicated Support + SLA',
-          features: { desktopOfflinePos: true, multiBranchManagement: true, apiAccess: true, batchTracking: true, expiryTracking: true, fefoFifoAllocation: true, serialTracking: true, posPaymentCard: true, barcodeFull: true }
+          supportLevel: 'Dedicated SLA & Onboarding Specialist',
+          features: { onlinePos: true, posPaymentCard: true, batchTracking: true, expiryTracking: true, stockTransfers: true, smartPricing: true, mobileOfflinePos: true, desktopOfflinePos: true, multiBranchManagement: true, multiBranchComparison: true, multiCurrency: true, serialTracking: true, customRoles: true, basicCsvExport: true, excelExport: true, advancedReports: true, apiAccess: true }
         }
       ];
     }
 
+    function setSubCurrencyView(code) {
+      state.subCurrencyView = String(code || 'LKR').toUpperCase() === 'USD' ? 'USD' : 'LKR';
+      const panel = document.getElementById('orgTab_sub');
+      if (panel) panel.innerHTML = renderSubscriptionTabMarkup();
+    }
+
+    function openSubscriptionUpgradeModal(ctx = {}) {
+      const ent = state.cachedSubscriptionEntitlement || state.subCache?.entitlement || { planCode: 'STARTER', planName: 'Starter' };
+      const reqCode = ctx.requiredPlanCode || getRequiredPlanForFeature(ctx.featureKey) || 'GROWTH';
+      const info = FEATURE_REQUIREMENT_INFO[ctx.featureKey] || {};
+      const titleText = ctx.errorCode === 'SUB_QUOTA_EXCEEDED' || ctx.errorCode === 'SUB_PLAN_LIMIT_REACHED'
+        ? 'Plan Quota Limit Reached'
+        : ctx.errorCode === 'SUB_READ_ONLY_MODE' || ctx.errorCode === 'SUB_TRIAL_EXPIRED'
+          ? 'Subscription Renewal Required'
+          : 'Plan Upgrade Required';
+      const featName = info.label || (ctx.resource ? `${ctx.resource} capacity` : 'This capability');
+
+      openModal({
+        title: titleText,
+        bodyHtml: `
+          <div style="display: flex; flex-direction: column; gap: 12px;">
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+              <span class="badge-pill badge-yellow">Current: ${escapeHtml(ctx.currentPlanCode || ent.planCode || 'STARTER')}</span>
+              ${reqCode ? `<span class="badge-pill badge-purple">Required: ${escapeHtml(reqCode)}+</span>` : ''}
+            </div>
+            <div style="font-size: 13px; color: var(--text-primary); line-height: 1.5;">
+              ${escapeHtml(ctx.detail || `${featName} requires upgrading to the ${reqCode} plan or higher.`)}
+            </div>
+            <div style="font-size: 12px; color: var(--text-secondary); padding: 10px 12px; border-radius: 8px; background: var(--bg-hover);">
+              Upgrading preserves all existing store data, history, and inventory balances immediately after payment verification.
+            </div>
+          </div>
+        `,
+        footerHtml: `
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Dismiss</button>
+          ${reqCode === 'ENTERPRISE'
+            ? `<button type="button" class="btn btn-primary" onclick="closeModal(); openEnterpriseEnquiryModal();">Request Enterprise Quote</button>`
+            : `<button type="button" class="btn btn-primary" onclick="closeModal(); openSubscriptionBillingTab();">View Plans &amp; Upgrade</button>`}
+        `
+      });
+    }
+
+    function openEnterpriseEnquiryModal() {
+      const userEmail = state.user?.email || state.userEmail || '';
+      const userName = state.user?.fullName || state.fullName || '';
+      openModal({
+        title: 'Request Enterprise Plan Quote',
+        bodyHtml: `
+          <form id="enterpriseEnquiryForm" onsubmit="submitEnterpriseEnquiry(event)">
+            <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 12px;">
+              Enterprise tiers start from <strong>LKR 19,990/mo ($199/mo)</strong> and are tailored to your branch network, storage, and SLA needs. Submit this enquiry and our sales team will prepare a custom quote.
+            </div>
+            <div class="form-group">
+              <label class="form-label">Contact Name *</label>
+              <input type="text" id="entEnqName" class="form-input" value="${escapeHtml(userName)}" required minlength="2">
+            </div>
+            <div class="form-group">
+              <label class="form-label">Business Email *</label>
+              <input type="email" id="entEnqEmail" class="form-input" value="${escapeHtml(userEmail)}" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Phone / WhatsApp</label>
+              <input type="text" id="entEnqPhone" class="form-input" placeholder="+94 77 123 4567">
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <div class="form-group">
+                <label class="form-label">Expected Branches</label>
+                <input type="number" id="entEnqBranches" class="form-input" min="1" placeholder="e.g. 30">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Expected Users</label>
+                <input type="number" id="entEnqUsers" class="form-input" min="1" placeholder="e.g. 150">
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Requirements / Notes</label>
+              <textarea id="entEnqNotes" class="form-input" rows="3" placeholder="Tell us about your branch count, storage, or custom onboarding needs"></textarea>
+            </div>
+            <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
+              <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+              <button type="submit" id="btnSubmitEnterpriseEnquiry" class="btn btn-primary">Send Enterprise Request</button>
+            </div>
+          </form>
+        `,
+        footerHtml: ''
+      });
+    }
+
+    async function submitEnterpriseEnquiry(event) {
+      event.preventDefault();
+      if (state._subActionBusy) return;
+      state._subActionBusy = true;
+      try {
+        const expBranches = document.getElementById('entEnqBranches')?.value;
+        const expUsers = document.getElementById('entEnqUsers')?.value;
+        await apiFetch('/v1/subscriptions/enterprise-enquiry', {
+          method: 'POST',
+          body: JSON.stringify({
+            contactName: document.getElementById('entEnqName')?.value?.trim(),
+            contactEmail: document.getElementById('entEnqEmail')?.value?.trim(),
+            contactPhone: document.getElementById('entEnqPhone')?.value?.trim() || undefined,
+            expectedBranches: expBranches ? Number.parseInt(expBranches, 10) : undefined,
+            expectedUsers: expUsers ? Number.parseInt(expUsers, 10) : undefined,
+            notes: document.getElementById('entEnqNotes')?.value?.trim() || undefined,
+          }),
+        });
+        closeModal();
+        showToast('Enterprise quote request submitted! Our team will contact you shortly.', 'success');
+        await refreshSubscriptionTab();
+      } catch (err) {
+        showToast(err?.message || 'Failed to submit enterprise enquiry', 'error');
+      } finally {
+        state._subActionBusy = false;
+      }
+    }
+
+    function openCancelSubscriptionConfirmModal() {
+      const ent = state.subCache?.entitlement || state.cachedSubscriptionEntitlement || {};
+      openModal({
+        title: 'Cancel Subscription at Period End',
+        bodyHtml: `
+          <div style="font-size: 13px; color: var(--text-primary); line-height: 1.5; margin-bottom: 12px;">
+            Your <strong>${escapeHtml(ent.planName || ent.planCode || 'current')}</strong> plan will remain active until
+            <strong>${ent.currentPeriodEnd ? escapeHtml(new Date(ent.currentPeriodEnd).toLocaleDateString()) : 'the end of your billing cycle'}</strong>.
+            No data will be deleted.
+          </div>
+          <div class="form-group">
+            <label class="form-label">Reason (Optional)</label>
+            <input type="text" id="subCancelReasonInput" class="form-input" placeholder="e.g. Seasonal closure or changing plan later">
+          </div>
+        `,
+        footerHtml: `
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Keep Subscription</button>
+          <button type="button" class="btn btn-danger" onclick="cancelSubscriptionAtPeriodEndAction()">Confirm Cancel at Period End</button>
+        `
+      });
+    }
+
+    async function cancelSubscriptionAtPeriodEndAction() {
+      if (state._subActionBusy) return;
+      state._subActionBusy = true;
+      try {
+        const reason = document.getElementById('subCancelReasonInput')?.value?.trim();
+        await apiFetch('/v1/subscriptions/cancel', {
+          method: 'POST',
+          body: JSON.stringify(reason ? { reason } : {}),
+        });
+        closeModal();
+        showToast('Subscription scheduled for cancellation at period end.', 'info');
+        await refreshSubscriptionTab();
+      } catch (err) {
+        showToast(err?.message || 'Unable to cancel subscription', 'error');
+      } finally {
+        state._subActionBusy = false;
+      }
+    }
+
+    async function reactivateSubscriptionCancellationAction() {
+      if (state._subActionBusy) return;
+      state._subActionBusy = true;
+      try {
+        await apiFetch('/v1/subscriptions/cancel/reactivate', {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        showToast('Pending cancellation removed. Auto-renewal restored!', 'success');
+        await refreshSubscriptionTab();
+      } catch (err) {
+        showToast(err?.message || 'Unable to restore subscription', 'error');
+      } finally {
+        state._subActionBusy = false;
+      }
+    }
+
     function renderSubscriptionTabMarkup() {
       const cache = state.subCache || {};
-      const ent = cache.entitlement || { planCode: 'STARTER', planName: 'Starter', status: 'TRIALING', billingCycle: 'MONTHLY', additionalBranchSlots: 0, limits: { maxBranches: 1, includedBranches: 1, maxUsers: 3, maxProducts: 2500, maxStorageMb: 10240 }, features: {} };
+      const ent = cache.entitlement || { planCode: 'STARTER', planName: 'Starter', status: 'TRIALING', billingCycle: 'MONTHLY', billingCurrencyCode: 'LKR', additionalBranchSlots: 0, limits: { maxBranches: 1, includedBranches: 1, maxWarehouses: 1, maxRegisters: 2, maxUsers: 3, maxProducts: 1500, maxStorageMb: 2048 }, features: {} };
       const entLim = ent.limits || {};
       const usage = cache.usage || {
         activeBranchesCount: (state.cachedBranches || []).length || 1,
-        effectiveMaxBranches: entLim.maxBranches || ent.maxBranches || 1,
-        includedBranches: entLim.includedBranches || entLim.maxBranches || ent.maxBranches || 1,
+        effectiveMaxBranches: entLim.maxBranches || 1,
+        includedBranches: entLim.includedBranches || entLim.maxBranches || 1,
         additionalBranchSlots: ent.additionalBranchSlots || 0,
+        activeWarehousesCount: 0,
+        maxWarehouses: entLim.maxWarehouses || 1,
+        activeRegistersCount: 1,
+        maxRegisters: entLim.maxRegisters || 2,
         distinctActiveUsersCount: 1,
-        maxUsers: entLim.maxUsers || ent.maxUsers || 3,
+        maxUsers: entLim.maxUsers || 3,
         distinctProductsCount: 0,
-        maxProducts: entLim.maxProducts || ent.maxSkus || 2500,
+        maxProducts: entLim.maxProducts || 1500,
         usedStorageBytes: 0,
-        maxStorageMb: entLim.maxStorageMb || 10240,
+        maxStorageMb: entLim.maxStorageMb || 2048,
+        remainingStorageBytes: (entLim.maxStorageMb || 2048) * 1024 * 1024,
+        storageUsagePct: 0,
+        storageBreakdown: { productImagesBytes: 0, employeeDocumentsBytes: 0, expenseAttachmentsBytes: 0 },
         trialDaysRemaining: 30
       };
       const plans = (Array.isArray(cache.plans) && cache.plans.length > 0) ? cache.plans : getSubFallbackCatalog();
@@ -22167,6 +22482,7 @@
       const payments = Array.isArray(cache.payments) ? cache.payments : [];
       const history = Array.isArray(cache.history) ? cache.history : [];
       const cycle = state.subBillingCycleView === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY';
+      const displayCur = (state.subCurrencyView || ent.billingCurrencyCode || 'LKR').toUpperCase();
 
       const statusBadgeMap = {
         ACTIVE: 'badge-green',
@@ -22182,15 +22498,23 @@
         CANCELLED: 'badge-red'
       };
       const statusBadge = statusBadgeMap[ent.status] || 'badge-blue';
-      const storagePct = usage.maxStorageMb > 0 ? Math.min(100, Math.round(((usage.usedStorageBytes / (1024 * 1024)) / usage.maxStorageMb) * 100)) : 0;
+      const storageMaxBytes = Math.max(1, (usage.maxStorageMb || 2048) * 1024 * 1024);
+      const storageUsedBytes = Number(usage.usedStorageBytes || 0);
+      const storageRemainingBytes = usage.remainingStorageBytes !== undefined
+        ? Number(usage.remainingStorageBytes)
+        : Math.max(0, storageMaxBytes - storageUsedBytes);
+      const storagePct = usage.maxStorageMb > 0 ? Math.min(100, Math.round((storageUsedBytes / storageMaxBytes) * 100)) : 0;
       const pctOf = (used, limit) => (limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0);
+      const breakdown = usage.storageBreakdown || { productImagesBytes: 0, employeeDocumentsBytes: 0, expenseAttachmentsBytes: 0 };
 
-      const rankMap = { STARTER: 1, GROWTH: 2, PROFESSIONAL: 2, ENTERPRISE: 3 };
+      const rankMap = { STARTER: 1, GROWTH: 2, PROFESSIONAL: 2, SCALE: 3, ENTERPRISE: 4 };
       const curRank = rankMap[ent.planCode] || 1;
       const addonQty = Number(state.subAddonQtyDraft || 1);
       const curPlanObj = plans.find(p => p.code === ent.planCode) || plans[0];
-      const addonUnitFee = curPlanObj?.additionalBranchMonthlyFee;
+      const curPlanRegional = (curPlanObj?.regionalPrices || []).find(rp => rp.currencyCode === displayCur);
+      const addonUnitFee = curPlanRegional?.additionalBranchMonthlyFee ?? curPlanObj?.additionalBranchMonthlyFee;
       const trialDaysRem = usage.trialDaysRemaining ?? (ent.trialEndsAt ? Math.max(0, Math.ceil((new Date(ent.trialEndsAt).getTime() - Date.now()) / 86400000)) : null);
+      const readOnly = typeof isTenantReadOnly === 'function' && isTenantReadOnly();
 
       return `
         <div class="sub-hero-card">
@@ -22200,12 +22524,24 @@
               <div style="font-size: 20px; font-weight: 800; margin-top: 2px;">
                 ${escapeHtml(ent.planName || ent.planCode)}
                 <span class="badge-pill ${statusBadge}" style="margin-left: 8px; vertical-align: middle;">${escapeHtml(ent.planCode)} (${escapeHtml(ent.status)})</span>
+                ${ent.isGrandfathered ? `<span class="badge-pill badge-green" style="margin-left: 6px; vertical-align: middle;">Grandfathered Price Lock</span>` : ''}
               </div>
               <div style="font-size: 13px; color: var(--text-secondary); margin-top: 6px;">
-                Billing Cycle: <strong>${escapeHtml(ent.billingCycle || 'MONTHLY')}</strong>
+                Billing Cycle: <strong>${escapeHtml(ent.billingCycle || 'MONTHLY')}</strong> &bull; Currency: <strong>${escapeHtml(ent.billingCurrencyCode || 'LKR')}</strong>
                 ${ent.status === 'TRIALING' && trialDaysRem != null ? ` &bull; <strong>${trialDaysRem} days</strong> remaining in 30-day free trial` : ''}
                 ${ent.currentPeriodEnd ? ` &bull; Period Ends: <strong>${escapeHtml(new Date(ent.currentPeriodEnd).toLocaleDateString())}</strong>` : ''}
               </div>
+              ${ent.isGrandfathered ? `
+                <div style="margin-top: 8px; padding: 8px 12px; background: rgba(16, 185, 129, 0.10); border: 1px solid rgba(16, 185, 129, 0.30); border-radius: 8px; font-size: 12px;">
+                  Your existing limits and pricing (${ent.lockedMonthlyPrice ? formatSubMoney(ent.lockedMonthlyPrice, ent.billingCurrencyCode) + '/mo' : escapeHtml(ent.grandfatheredPlanCode || ent.planCode)}) are protected by grandfathering until you choose to switch plans.
+                </div>
+              ` : ''}
+              ${ent.cancelAtPeriodEnd ? `
+                <div style="margin-top: 8px; padding: 10px 12px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.32); border-radius: 8px; font-size: 12px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+                  <span>Cancellation scheduled for <strong>${ent.currentPeriodEnd ? escapeHtml(new Date(ent.currentPeriodEnd).toLocaleDateString()) : 'period end'}</strong>. Your data stays safe.</span>
+                  <button type="button" class="btn btn-primary btn-sm" onclick="reactivateSubscriptionCancellationAction()">Resume Auto-Renew</button>
+                </div>
+              ` : ''}
               ${ent.scheduledDowngradePlanCode ? `
                 <div style="margin-top: 10px; padding: 10px 12px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 8px; font-size: 12px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
                   <span>Scheduled downgrade to <strong>${escapeHtml(ent.scheduledDowngradePlanCode)}</strong> takes effect at cycle renewal (${ent.scheduledDowngradeEffectiveAt ? escapeHtml(new Date(ent.scheduledDowngradeEffectiveAt).toLocaleDateString()) : 'next renewal'}).</span>
@@ -22216,6 +22552,7 @@
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
               ${!ent.trialStartedAt ? `<button type="button" class="btn btn-primary btn-sm" onclick="startBusinessFreeTrial('STARTER')">Start 30-Day Free Trial</button>` : ''}
               ${['READ_ONLY', 'EXPIRED', 'GRACE_PERIOD', 'PAST_DUE', 'RENEWAL_DUE'].includes(ent.status) ? `<button type="button" class="btn btn-primary btn-sm" onclick="renewCurrentPlanNow()">Renew Plan Now</button>` : ''}
+              ${!ent.cancelAtPeriodEnd && !['CANCELLED', 'SUSPENDED'].includes(ent.status) ? `<button type="button" class="btn btn-secondary btn-sm" onclick="openCancelSubscriptionConfirmModal()">Cancel Plan</button>` : ''}
               <button type="button" class="btn btn-secondary btn-sm" onclick="refreshSubscriptionTab()">↻ Refresh Billing</button>
             </div>
           </div>
@@ -22230,24 +22567,47 @@
 
         <div class="sub-usage-grid">
           <div class="sub-usage-card">
-            <div class="sub-usage-head"><span>Branches Used</span><span>${usage.activeBranchesCount} / ${usage.effectiveMaxBranches}</span></div>
+            <div class="sub-usage-head"><span>Branches</span><span>${usage.activeBranchesCount} / ${usage.effectiveMaxBranches}</span></div>
             <div class="sub-usage-value">${usage.activeBranchesCount} <span style="font-size: 12px; font-weight: 500; color: var(--text-secondary);">(${usage.includedBranches} incl. + ${usage.additionalBranchSlots || 0} add-on)</span></div>
             <div class="sub-progress-track"><div class="sub-progress-fill" style="width: ${pctOf(usage.activeBranchesCount, usage.effectiveMaxBranches)}%;"></div></div>
           </div>
           <div class="sub-usage-card">
-            <div class="sub-usage-head"><span>Distinct Team Users</span><span>${usage.distinctActiveUsersCount} / ${usage.maxUsers}</span></div>
+            <div class="sub-usage-head"><span>Warehouses</span><span>${usage.activeWarehousesCount ?? 0} / ${usage.maxWarehouses ?? entLim.maxWarehouses ?? 1}</span></div>
+            <div class="sub-usage-value">${usage.activeWarehousesCount ?? 0} <span style="font-size: 12px; font-weight: 500; color: var(--text-secondary);">additional active</span></div>
+            <div class="sub-progress-track"><div class="sub-progress-fill" style="width: ${pctOf(usage.activeWarehousesCount ?? 0, usage.maxWarehouses ?? entLim.maxWarehouses ?? 1)}%;"></div></div>
+          </div>
+          <div class="sub-usage-card">
+            <div class="sub-usage-head"><span>POS Registers</span><span>${usage.activeRegistersCount ?? 0} / ${usage.maxRegisters ?? entLim.maxRegisters ?? 2}</span></div>
+            <div class="sub-usage-value">${usage.activeRegistersCount ?? 0} <span style="font-size: 12px; font-weight: 500; color: var(--text-secondary);">of ${usage.maxRegisters ?? entLim.maxRegisters ?? 2}</span></div>
+            <div class="sub-progress-track"><div class="sub-progress-fill" style="width: ${pctOf(usage.activeRegistersCount ?? 0, usage.maxRegisters ?? entLim.maxRegisters ?? 2)}%;"></div></div>
+          </div>
+          <div class="sub-usage-card">
+            <div class="sub-usage-head"><span>Team Users</span><span>${usage.distinctActiveUsersCount} / ${usage.maxUsers}</span></div>
             <div class="sub-usage-value">${usage.distinctActiveUsersCount} <span style="font-size: 12px; font-weight: 500; color: var(--text-secondary);">of ${usage.maxUsers}</span></div>
             <div class="sub-progress-track"><div class="sub-progress-fill" style="width: ${pctOf(usage.distinctActiveUsersCount, usage.maxUsers)}%;"></div></div>
           </div>
           <div class="sub-usage-card">
-            <div class="sub-usage-head"><span>Catalog Products</span><span>${usage.distinctProductsCount} / ${usage.maxProducts}</span></div>
+            <div class="sub-usage-head"><span>Catalog Products</span><span>${usage.distinctProductsCount} / ${Number(usage.maxProducts || 0).toLocaleString()}</span></div>
             <div class="sub-usage-value">${usage.distinctProductsCount} <span style="font-size: 12px; font-weight: 500; color: var(--text-secondary);">SKUs</span></div>
             <div class="sub-progress-track"><div class="sub-progress-fill" style="width: ${pctOf(usage.distinctProductsCount, usage.maxProducts)}%;"></div></div>
           </div>
           <div class="sub-usage-card">
-            <div class="sub-usage-head"><span>Storage Usage</span><span>${formatSubStorageMb(usage.usedStorageBytes, true)} / ${formatSubStorageMb(usage.maxStorageMb, false)}</span></div>
-            <div class="sub-usage-value">${formatSubStorageMb(usage.usedStorageBytes, true)}</div>
-            <div class="sub-progress-track"><div class="sub-progress-fill" style="width: ${storagePct}%;"></div></div>
+            <div class="sub-usage-head">
+              <span>Storage Used (${storagePct}%)</span>
+              <span>${formatSubStorageMb(storageUsedBytes, true)} / ${formatSubStorageMb(usage.maxStorageMb, false)}</span>
+            </div>
+            <div class="sub-usage-value">
+              ${formatSubStorageMb(storageUsedBytes, true)}
+              <span style="font-size: 12px; font-weight: 500; color: ${storagePct >= 85 ? 'var(--status-danger)' : 'var(--text-secondary)'};">
+                (${formatSubStorageMb(storageRemainingBytes, true)} free)
+              </span>
+            </div>
+            <div class="sub-progress-track"><div class="sub-progress-fill" style="width: ${storagePct}%; ${storagePct >= 85 ? 'background: var(--status-danger);' : ''}"></div></div>
+            <div style="font-size: 11px; color: var(--text-secondary); margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap;">
+              <span>Images: ${formatSubStorageMb(breakdown.productImagesBytes, true)}</span> &bull;
+              <span>Docs: ${formatSubStorageMb(breakdown.employeeDocumentsBytes, true)}</span> &bull;
+              <span>Receipts: ${formatSubStorageMb(breakdown.expenseAttachmentsBytes, true)}</span>
+            </div>
           </div>
         </div>
 
@@ -22255,11 +22615,17 @@
           <div class="sub-billing-header">
             <div>
               <div style="font-size: 15px; font-weight: 700;">Compare Plans &amp; Upgrade</div>
-              <div style="font-size: 12px; color: var(--text-secondary);">30-day free trial, server-calculated LKR billing, and instant post-verification activation</div>
+              <div style="font-size: 12px; color: var(--text-secondary);">30-day free trial, server-calculated ${escapeHtml(displayCur)} billing, prorated upgrades, and instant post-verification activation</div>
             </div>
-            <div class="sub-billing-toggle" role="group" aria-label="Billing Cycle Toggle">
-              <button type="button" class="sub-cycle-btn ${cycle === 'MONTHLY' ? 'active' : ''}" onclick="setSubBillingCycleView('MONTHLY')">Monthly</button>
-              <button type="button" class="sub-cycle-btn ${cycle === 'ANNUAL' ? 'active' : ''}" onclick="setSubBillingCycleView('ANNUAL')">Annual (-15%)</button>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+              <div class="sub-billing-toggle" role="group" aria-label="Currency Toggle">
+                <button type="button" class="sub-cycle-btn ${displayCur === 'LKR' ? 'active' : ''}" onclick="setSubCurrencyView('LKR')">🇱🇰 LKR</button>
+                <button type="button" class="sub-cycle-btn ${displayCur === 'USD' ? 'active' : ''}" onclick="setSubCurrencyView('USD')">🌐 USD</button>
+              </div>
+              <div class="sub-billing-toggle" role="group" aria-label="Billing Cycle Toggle">
+                <button type="button" class="sub-cycle-btn ${cycle === 'MONTHLY' ? 'active' : ''}" onclick="setSubBillingCycleView('MONTHLY')">Monthly</button>
+                <button type="button" class="sub-cycle-btn ${cycle === 'ANNUAL' ? 'active' : ''}" onclick="setSubBillingCycleView('ANNUAL')">Annual (-15%)</button>
+              </div>
             </div>
           </div>
 
@@ -22268,44 +22634,42 @@
               const isCurrent = ent.planCode === plan.code;
               const pRank = rankMap[plan.code] || 1;
               const pLim = plan.limits || {};
-              const priceDisplay = plan.isCustomPricing
-                ? 'Custom'
-                : (cycle === 'ANNUAL'
-                  ? `${formatSubLkr(plan.annualMonthlyEquivalent)}/mo`
-                  : `${formatSubLkr(plan.monthlyPriceAmount)}/mo`);
+              const rp = (plan.regionalPrices || []).find(r => r.currencyCode === displayCur) || plan;
+              const pCurrency = rp.currencyCode || plan.currencyCode || displayCur;
+              const startingPrefix = (plan.isCustomPricing || rp.isStartingFrom || plan.isStartingFrom) ? 'From ' : '';
+              const priceDisplay = `${startingPrefix}${cycle === 'ANNUAL' ? formatSubMoney(rp.annualMonthlyEquivalent, pCurrency) : formatSubMoney(rp.monthlyPriceAmount, pCurrency)}/mo`;
               const subCaption = plan.isCustomPricing
-                ? 'Tailored enterprise commercial agreement'
+                ? 'Custom enterprise contract &amp; tailored SLA'
                 : (cycle === 'ANNUAL'
-                  ? `Billed annually: ${formatSubLkr(plan.annualTotalAmount)} (${escapeHtml(plan.annualDiscountPct)}% off)`
-                  : `Extra branch: ${plan.additionalBranchMonthlyFee ? formatSubLkr(plan.additionalBranchMonthlyFee) + '/mo' : 'Custom'}`);
+                  ? `Billed annually: ${formatSubMoney(rp.annualTotalAmount, pCurrency)} (${escapeHtml(rp.annualDiscountPct || plan.annualDiscountPct)}% off)`
+                  : `Extra branch: ${rp.additionalBranchMonthlyFee ? formatSubMoney(rp.additionalBranchMonthlyFee, pCurrency) + '/mo' : 'Custom'}`);
               const feat = plan.features || {};
               return `
                 <div class="sub-plan-card ${isCurrent ? 'active-plan' : ''}">
                   <div>
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px;">
                       <strong style="font-size: 16px;">${escapeHtml(plan.name)}</strong>
-                      ${isCurrent ? '<span class="badge-pill badge-green">Current Plan</span>' : (plan.code === 'PROFESSIONAL' ? '<span class="badge-pill badge-blue">Popular</span>' : '')}
+                      ${isCurrent ? '<span class="badge-pill badge-green">Current Plan</span>' : (plan.code === 'GROWTH' ? '<span class="badge-pill badge-blue">Popular</span>' : (plan.code === 'SCALE' ? '<span class="badge-pill badge-purple">Multi-Branch</span>' : ''))}
                     </div>
                     <div class="sub-plan-price">${priceDisplay}</div>
                     <div style="font-size: 11px; color: var(--text-secondary); margin: 4px 0 10px;">${subCaption}</div>
                     <ul class="sub-plan-features">
-                      <li>✓ Up to <strong>${plan.isCustomPricing ? 'Custom' : pLim.maxBranches}</strong> ${pLim.maxBranches === 1 ? 'branch' : 'branches'}</li>
-                      <li>✓ Up to <strong>${plan.isCustomPricing ? 'Custom' : pLim.maxUsers}</strong> distinct users</li>
-                      <li>✓ Up to <strong>${plan.isCustomPricing ? 'Custom' : Number(pLim.maxProducts || 0).toLocaleString()}</strong> products</li>
-                      <li>✓ <strong>${plan.isCustomPricing ? 'Custom' : formatSubStorageMb(pLim.maxStorageMb, false)}</strong> storage</li>
-                      <li>${feat.desktopOfflinePos ? '✓ Offline Desktop &amp; Mobile POS' : '• Online POS &amp; Core Inventory'}</li>
-                      <li>${feat.multiBranchManagement ? '✓ Multi-Branch &amp; Transfers + API' : '• Barcode &amp; Standard Exports'}</li>
-                      <li>${feat.serialTracking ? '✓ Batch, Expiry, Serial &amp; FEFO' : feat.batchTracking ? '✓ Batch &amp; Expiry + FEFO/FIFO/Manual' : '• Cash POS Checkout'}</li>
+                      <li>✓ ${plan.isCustomPricing ? '25+ (Custom)' : escapeHtml(String(pLim.maxBranches))} ${pLim.maxBranches === 1 ? 'branch' : 'branches'}, ${plan.isCustomPricing ? 'Custom' : escapeHtml(String(pLim.maxWarehouses || '-'))} warehouses, ${plan.isCustomPricing ? 'Custom' : escapeHtml(String(pLim.maxRegisters || '-'))} registers</li>
+                      <li>✓ ${plan.isCustomPricing ? 'Custom' : escapeHtml(String(pLim.maxUsers))} users &bull; ${plan.isCustomPricing ? 'Custom' : Number(pLim.maxProducts || 0).toLocaleString()} SKUs</li>
+                      <li>✓ <strong>${plan.isCustomPricing ? 'Custom storage' : formatSubStorageMb(pLim.maxStorageMb, false)}</strong> cloud storage</li>
+                      <li>${feat.batchTracking ? '✓ Batch/Expiry + Smart Pricing + PWA Offline' : '✓ Online POS, Purchasing, Waste Log &amp; Reports'}</li>
+                      <li>${feat.serialTracking ? '✓ Serial Tracking + Desktop Offline + Multi-Currency' : feat.stockTransfers ? '✓ Inter-Branch Transfers + Full Credit + Split Pay' : '• Single-shop Core Inventory &amp; Cash POS'}</li>
+                      <li>${feat.customRoles ? '✓ Custom RBAC Roles &amp; Branch P&amp;L' : ''}</li>
                       <li>✓ ${escapeHtml(plan.supportLevel || 'Support')}</li>
                     </ul>
                   </div>
                   <div style="margin-top: 8px;">
                     ${plan.isCustomPricing ? `
-                      <button type="button" class="btn btn-secondary btn-sm" style="width: 100%;" onclick="showToast('Contact NexStock Enterprise Sales for custom pricing setup.', 'info')">Contact Sales</button>
+                      <button type="button" class="btn btn-secondary btn-sm" style="width: 100%;" onclick="openEnterpriseEnquiryModal()">Request Enterprise Quote</button>
                     ` : isCurrent ? `
                       <button type="button" class="btn btn-primary btn-sm" style="width: 100%;" onclick="initiateUpgradeCheckout('${escapeHtml(plan.code)}', '${cycle}')">${ent.status === 'ACTIVE' ? 'Renew Current Plan' : 'Pay & Activate Plan'}</button>
                     ` : pRank >= curRank ? `
-                      <button type="button" class="btn btn-primary btn-sm" style="width: 100%;" onclick="initiateUpgradeCheckout('${escapeHtml(plan.code)}', '${cycle}')">Upgrade to ${escapeHtml(plan.name)}</button>
+                      <button type="button" class="btn btn-primary btn-sm" style="width: 100%;" ${readOnly && ent.status === 'SUSPENDED' ? 'disabled' : ''} onclick="initiateUpgradeCheckout('${escapeHtml(plan.code)}', '${cycle}')">Upgrade to ${escapeHtml(plan.name)}</button>
                     ` : `
                       <button type="button" class="btn btn-secondary btn-sm" style="width: 100%;" onclick="schedulePlanDowngrade('${escapeHtml(plan.code)}')">Schedule Downgrade</button>
                     `}
@@ -22321,13 +22685,13 @@
             <div style="flex: 1; min-width: 220px;">
               <div style="font-size: 14px; font-weight: 700;">Additional Branch Capacity (Hybrid Add-On)</div>
               <div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">
-                ${addonUnitFee ? `Extra branches on <strong>${escapeHtml(ent.planName || ent.planCode)}</strong> cost <strong>${formatSubLkr(addonUnitFee)}/mo</strong> each (prorated for remaining cycle days).` : 'Custom enterprise branch pricing.'}
-                Note: Adding branches increases branch quota only and does not unlock Pro features.
+                ${addonUnitFee ? `Extra branches on <strong>${escapeHtml(ent.planName || ent.planCode)}</strong> cost <strong>${formatSubMoney(addonUnitFee, displayCur)}/mo</strong> each (+2 warehouses &amp; +2 registers per branch slot, prorated for remaining cycle days).` : 'Custom enterprise branch pricing.'}
+                Note: Adding branches increases quota only and keeps your current plan's feature tier.
               </div>
             </div>
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
               <input type="number" id="subAddonBranchQty" class="form-input" min="1" max="50" value="${addonQty}" style="width: 82px;">
-              <button type="button" class="btn btn-primary btn-sm" id="btnPurchaseBranchAddon" ${!addonUnitFee ? 'disabled' : ''} onclick="purchaseBranchAddons()">Add Branches &amp; Pay</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btnPurchaseBranchAddon" ${!addonUnitFee || readOnly ? 'disabled' : ''} onclick="purchaseBranchAddons()">Add Branches &amp; Pay</button>
             </div>
           </div>
         </div>
@@ -22379,7 +22743,7 @@
                       <tr>
                         <td><strong>${escapeHtml(inv.invoiceNumber)}</strong><div style="font-size: 11px; color: var(--text-secondary);">Due ${escapeHtml(inv.dueDate)}</div></td>
                         <td>${escapeHtml(inv.invoiceType)} (${escapeHtml(inv.billingCycle)})</td>
-                        <td><strong>${formatSubLkr(inv.totalAmount)}</strong></td>
+                        <td><strong>${formatSubMoney(inv.totalAmount, inv.currencyCode)}</strong></td>
                         <td>
                           <span class="badge-pill ${inv.status === 'PAID' ? 'badge-green' : (inv.status === 'PAYMENT_VERIFICATION_REQUIRED' ? 'badge-yellow' : 'badge-blue')}">${escapeHtml(inv.status)}</span>
                           ${latestSub?.status === 'REJECTED' ? `<div style="font-size: 11px; color: var(--status-danger); margin-top: 4px;">Rejected: ${escapeHtml(latestSub.rejectionReason || 'Verification rejected')}</div>` : ''}
@@ -22406,7 +22770,7 @@
                       <strong>${escapeHtml(inv.invoiceNumber)}</strong>
                       <span class="badge-pill ${inv.status === 'PAID' ? 'badge-green' : 'badge-yellow'}">${escapeHtml(inv.status)}</span>
                     </div>
-                    <div style="font-size: 13px; margin: 6px 0;"><strong>${formatSubLkr(inv.totalAmount)}</strong> &bull; ${escapeHtml(inv.invoiceType)}</div>
+                    <div style="font-size: 13px; margin: 6px 0;"><strong>${formatSubMoney(inv.totalAmount, inv.currencyCode)}</strong> &bull; ${escapeHtml(inv.invoiceType)}</div>
                     ${latestSub?.status === 'REJECTED' ? `<div style="font-size: 12px; color: var(--status-danger); margin-bottom: 6px;">Rejected: ${escapeHtml(latestSub.rejectionReason || '')}</div>` : ''}
                     <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                       ${needsPay ? `<button type="button" class="btn btn-primary btn-sm" onclick="openSubscriptionPaymentModal('${escapeHtml(inv.id)}', '${latestSub?.status === 'REJECTED' ? escapeHtml(latestSub.id) : ''}')">${latestSub?.status === 'REJECTED' ? 'Resubmit Proof' : 'Pay / Upload'}</button>` : ''}
@@ -22439,20 +22803,28 @@
 
     function renderSubPortalNotificationsAndSupportMarkup(cache) {
       const notifications = Array.isArray(cache.notifications) ? cache.notifications : [];
-      const support = cache.support || { supportTier: 'Email Support', responseSla: 'Standard business hours email support', channels: [] };
+      const support = cache.support || { supportTier: 'Email Support (24h SLA)', slaResponseTarget: '24 Business Hours Email Support', supportEmail: 'support@nexstock.app', supportHours: 'Mon-Sat 08:30-18:00 IST' };
       const plans = (Array.isArray(cache.plans) && cache.plans.length > 0) ? cache.plans : getSubFallbackCatalog();
       const matrixFeatures = [
         { key: 'onlinePos', label: 'Online POS & Sales Register' },
         { key: 'batchTracking', label: 'Batch & Expiry Tracking (FEFO/FIFO/Manual)' },
+        { key: 'smartPricing', label: 'Smart Pricing Rules & Margin Suggestions' },
+        { key: 'stockTransfers', label: 'Inter-Branch Stock Transfers' },
+        { key: 'mobileOfflinePos', label: 'PWA / Mobile Offline Mode' },
         { key: 'serialTracking', label: 'Serial Number Tracking & Barcodes' },
-        { key: 'desktopOfflinePos', label: 'Desktop Offline POS & Sync' },
-        { key: 'mobileOfflinePos', label: 'Mobile Offline POS & Sync' },
-        { key: 'multiBranchManagement', label: 'Multi-Branch & Stock Transfers' },
-        { key: 'posPaymentCard', label: 'Card, Bank Transfer & Split POS Payments' },
-        { key: 'advancedReports', label: 'Advanced & Multi-Branch Reports' },
-        { key: 'apiAccess', label: 'API Access & Automated Backups' }
+        { key: 'desktopOfflinePos', label: 'Desktop Offline POS (Tauri)' },
+        { key: 'multiCurrency', label: 'Multi-Currency & FX Exchange Rates' },
+        { key: 'customRoles', label: 'Custom RBAC Roles & Permissions' },
+        { key: 'advancedReports', label: 'Advanced Comparative & Branch Reports' },
+        { key: 'advancedAccessPolicies', label: 'Enterprise Access & SLA Controls' }
       ];
       const unreadCount = notifications.filter(n => !n.isRead).length;
+      const supportChannels = [
+        { label: 'Email & Ticket Desk', value: support.supportEmail || 'support@nexstock.app', enabled: true },
+        { label: 'Operating Hours', value: support.supportHours || 'Mon-Sat 08:30-18:00 IST', enabled: true },
+        { label: 'Priority Support Queue', value: support.priorityQueueEnabled ? 'Enabled (Growth / Scale+)' : 'Available on Growth plan or higher', enabled: Boolean(support.priorityQueueEnabled) },
+        { label: 'Dedicated Phone Hotline', value: support.dedicatedPhoneAvailable ? (support.supportPhone || '+94 11 200 0000') : 'Available on Enterprise plan', enabled: Boolean(support.dedicatedPhoneAvailable) },
+      ];
       return `
         <div class="card" style="margin-bottom: 16px;">
           <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
@@ -22496,7 +22868,7 @@
             ${matrixFeatures.map(f => `
               <div style="border: 1px solid var(--border-subtle); border-radius: 10px; padding: 10px 12px; background: var(--bg-hover);">
                 <div style="font-size: 12px; font-weight: 700; margin-bottom: 8px;">${escapeHtml(f.label)}</div>
-                <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;">
+                <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;">
                   ${plans.map(p => {
                     const on = Boolean(p.features?.[f.key]);
                     return `
@@ -22541,9 +22913,9 @@
             <div style="font-size: 13px; margin-bottom: 10px;">
               Active Support Tier: <span class="badge-pill badge-blue">${escapeHtml(support.supportTier || 'Email Support')}</span>
             </div>
-            <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 12px;">${escapeHtml(support.responseSla || '')}</div>
+            <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 12px;">${escapeHtml(support.slaResponseTarget || support.responseSla || '24 Business Hours Email Support')}</div>
             <div style="display: flex; flex-direction: column; gap: 8px;">
-              ${(support.channels || []).map(ch => `
+              ${supportChannels.map(ch => `
                 <div style="padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
                   <div>
                     <div style="font-size: 12px; font-weight: 700;">${escapeHtml(ch.label)}</div>
@@ -23375,7 +23747,7 @@
               <div class="form-group"><label class="form-label">Bank Name</label><input type="text" id="paSetBankName" class="form-input" value="${escapeHtml(s.bankName || "People's Bank")}" required></div>
               <div class="form-group"><label class="form-label">Bank Branch</label><input type="text" id="paSetBankBranch" class="form-input" value="${escapeHtml(s.bankBranch || 'Bingiriya Branch')}" required></div>
               <div class="form-group"><label class="form-label">Bank Account Number</label><input type="text" id="paSetAccNum" class="form-input" value="${escapeHtml(s.bankAccountNumber || '172200270058302')}" required></div>
-              <div class="form-group"><label class="form-label">Trial Duration (Days)</label><input type="number" id="paSetTrialDays" class="form-input" value="${escapeHtml(String(s.trialDurationDays ?? 30))}" min="1" max="90"></div>
+              <div class="form-group"><label class="form-label">Trial Duration (Days)</label><input type="number" id="paSetTrialDays" class="form-input" value="${escapeHtml(String(s.trialDaysDefault ?? s.trialDurationDays ?? 30))}" min="1" max="90"></div>
               <div class="form-group"><label class="form-label">Grace Period (Days)</label><input type="number" id="paSetGraceDays" class="form-input" value="${escapeHtml(String(s.gracePeriodDays ?? 7))}" min="0" max="60"></div>
               <div class="form-group"><label class="form-label">Support Email</label><input type="email" id="paSetSupEmail" class="form-input" value="${escapeHtml(s.supportEmail || 'support@nexstock.lk')}"></div>
               <div class="form-group"><label class="form-label">Support Phone</label><input type="text" id="paSetSupPhone" class="form-input" value="${escapeHtml(s.supportPhone || '')}"></div>
@@ -23397,7 +23769,7 @@
             bankName: document.getElementById('paSetBankName')?.value?.trim(),
             bankBranch: document.getElementById('paSetBankBranch')?.value?.trim(),
             bankAccountNumber: document.getElementById('paSetAccNum')?.value?.trim(),
-            trialDurationDays: Number(document.getElementById('paSetTrialDays')?.value || 30),
+            trialDaysDefault: Number(document.getElementById('paSetTrialDays')?.value || 30),
             gracePeriodDays: Number(document.getElementById('paSetGraceDays')?.value || 7),
             supportEmail: document.getElementById('paSetSupEmail')?.value?.trim(),
             supportPhone: document.getElementById('paSetSupPhone')?.value?.trim(),
@@ -23613,6 +23985,9 @@
           support: supportRes
         };
         state.cachedSubscriptionEntitlement = entitlement;
+        state.subscription = entitlement;
+        state.features = entitlement?.features || state.features;
+        renderSidebarNav();
         renderGlobalSubscriptionBanner();
         const panel = document.getElementById('orgTab_sub');
         if (panel) panel.innerHTML = renderSubscriptionTabMarkup();
@@ -23755,7 +24130,7 @@
           <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--border-color);">
             <div>
               <h3 style="margin: 0; font-size: 16px; font-weight: 700;">Complete Subscription Payment</h3>
-              <div style="font-size: 12px; color: var(--text-secondary);">Invoice: ${escapeHtml(inv?.invoiceNumber || invoiceId)} &bull; Due: <strong>${formatSubLkr(amountVal)}</strong></div>
+              <div style="font-size: 12px; color: var(--text-secondary);">Invoice: ${escapeHtml(inv?.invoiceNumber || invoiceId)} &bull; Due: <strong>${formatSubMoney(amountVal, inv?.currencyCode || 'LKR')}</strong></div>
             </div>
             <button type="button" class="btn-icon" onclick="closeSubscriptionPaymentModal()">&times;</button>
           </div>
@@ -23771,7 +24146,7 @@
             <form onsubmit="submitSubscriptionBankTransfer(event, '${escapeHtml(invoiceId)}', '${escapeHtml(resubmitSubmissionId)}')">
               <div class="form-group">
                 <label class="form-label">Server-Calculated Amount Due (${escapeHtml(inv?.currencyCode || 'LKR')})</label>
-                <input type="text" id="subPayAmountInput" class="form-input" value="${escapeHtml(formatSubLkr(amountVal))}" readonly>
+                <input type="text" id="subPayAmountInput" class="form-input" value="${escapeHtml(formatSubMoney(amountVal, inv?.currencyCode || 'LKR'))}" readonly>
               </div>
               <div class="form-group">
                 <label class="form-label">Bank Reference / Slip Number</label>
@@ -25217,9 +25592,9 @@
           ${!serialEntitled ? `
             <div class="card" style="border-color: var(--accent-primary); background: rgba(99, 102, 241, 0.08); display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
               <div style="font-size: 13px;">
-                <strong>Serial Tracking is a Pro / Enterprise feature.</strong> Historical records stay visible, and registering new serial groups requires upgrading your plan.
+                <strong>Serial Tracking requires the Scale plan or higher.</strong> Historical records stay visible, and registering new serial groups requires upgrading your plan.
               </div>
-              <button class="btn btn-primary btn-sm" onclick="navigateTo('subscription')">Upgrade to Pro</button>
+              <button class="btn btn-primary btn-sm" onclick="openSubscriptionBillingTab()">View Plans &amp; Upgrade</button>
             </div>
           ` : ''}
 
@@ -25421,7 +25796,7 @@
           `,
           footerHtml: `
             <button class="btn btn-secondary" onclick="closeModal()">Close</button>
-            <button class="btn btn-primary" onclick="closeModal(); navigateTo('products');">Go to Products</button>
+            <button class="btn btn-primary" onclick="closeModal(); renderView('products');">Go to Products</button>
           `
         });
         return;

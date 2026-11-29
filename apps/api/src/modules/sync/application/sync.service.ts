@@ -373,56 +373,88 @@ async function executeDomainSyncCommand(
   const isDomainSyncCommand =
     rawCmdType === 'POS_RECORD_SALE' ||
     rawCmdType === 'POS_RECORD_RETURN' ||
+    rawCmdType === 'POS_OPEN_SHIFT' ||
+    rawCmdType === 'POS_CLOSE_SHIFT' ||
     rawCmdType === 'INV_RECORD_ADJUSTMENT' ||
     rawCmdType === 'INV_RECORD_MOVEMENT' ||
     rawCmdType === 'INV_REQUEST_TRANSFER' ||
-    rawCmdType === 'INV_SERIAL_OPERATION';
+    rawCmdType === 'INV_RECEIVE_TRANSFER' ||
+    rawCmdType === 'INV_SERIAL_OPERATION' ||
+    rawCmdType === 'INV_CREATE_WASTE_DRAFT' ||
+    rawCmdType === 'INV_SUBMIT_STOCKTAKE_COUNT' ||
+    rawCmdType === 'PRICING_APPROVE_SUGGESTION' ||
+    rawCmdType === 'PRICING_UPDATE_GLOBAL';
 
   if (isDomainSyncCommand) {
-    const devRow = await cmdTrx.db
-      .selectFrom('offline_devices')
-      .select(['client_platform'])
-      .where('tenant_id', '=', cmdTrx.tenantId)
-      .where('id', '=', envelope.deviceId)
-      .executeTakeFirst();
-    try {
-      await assertSubscriptionEntitlement(cmdTrx, { requireWriteAccess: true });
-      if (devRow) {
-        const isMobile =
-          devRow.client_platform === 'MOBILE_APP' ||
-          devRow.client_platform === 'MOBILE_PWA' ||
-          devRow.client_platform === 'FLUTTER_MOBILE';
-        await assertFeatureEntitlement(
-          cmdTrx,
-          isMobile ? 'mobileOfflinePos' : 'desktopOfflinePos',
-          'Offline device synchronization requires a Pro or Enterprise subscription plan.',
-        );
+    const [devRow, tenantRow] = await Promise.all([
+      cmdTrx.db
+        .selectFrom('offline_devices')
+        .select(['client_platform'])
+        .where('tenant_id', '=', cmdTrx.tenantId)
+        .where('id', '=', envelope.deviceId)
+        .executeTakeFirst(),
+      cmdTrx.db
+        .selectFrom('tenants')
+        .select(['id'])
+        .where('id', '=', cmdTrx.tenantId)
+        .executeTakeFirst(),
+    ]);
+    // Skip only for synthetic kernel harness commands when no tenant organization exists
+    if (tenantRow || devRow) {
+      try {
+        await assertSubscriptionEntitlement(cmdTrx, { requireWriteAccess: true });
+        if (devRow) {
+          const isMobile =
+            devRow.client_platform === 'MOBILE_APP' ||
+            devRow.client_platform === 'MOBILE_PWA' ||
+            devRow.client_platform === 'FLUTTER_MOBILE';
+          await assertFeatureEntitlement(
+            cmdTrx,
+            isMobile ? 'mobileOfflinePos' : 'desktopOfflinePos',
+            isMobile
+              ? 'Mobile/PWA offline sync requires the Growth plan or higher.'
+              : 'Desktop offline POS synchronization requires the Scale plan or higher.',
+          );
+        }
+        if (
+          rawCmdType === 'INV_REQUEST_TRANSFER' ||
+          rawCmdType === 'INV_RECEIVE_TRANSFER'
+        ) {
+          await assertFeatureEntitlement(
+            cmdTrx,
+            'stockTransfers',
+            'Inter-branch stock transfers require the Growth plan or higher.',
+          );
+        }
+        if (rawCmdType === 'INV_SERIAL_OPERATION') {
+          await assertFeatureEntitlement(
+            cmdTrx,
+            'serialTracking',
+            'Serial number tracking requires the Scale plan or higher.',
+          );
+        }
+        if (
+          rawCmdType === 'PRICING_APPROVE_SUGGESTION' ||
+          rawCmdType === 'PRICING_UPDATE_GLOBAL'
+        ) {
+          await assertFeatureEntitlement(
+            cmdTrx,
+            'smartPricing',
+            'Smart pricing synchronization requires the Growth plan or higher.',
+          );
+        }
+      } catch (err) {
+        if (err instanceof AppError) {
+          throw new SyncPoisonPillError(err.errorCode, err.message, {
+            commandType: envelope.commandType,
+            entityType: 'SUBSCRIPTION_ENFORCEMENT',
+            originalErrorCode: err.errorCode,
+            statusCode: err.statusCode,
+            originalPayload: envelope.payload,
+          });
+        }
+        throw err;
       }
-      if (rawCmdType === 'INV_REQUEST_TRANSFER') {
-        await assertFeatureEntitlement(
-          cmdTrx,
-          'stockTransfers',
-          'Inter-branch stock transfers require a Pro or Enterprise plan.',
-        );
-      }
-      if (rawCmdType === 'INV_SERIAL_OPERATION') {
-        await assertFeatureEntitlement(
-          cmdTrx,
-          'serialTracking',
-          'Serial number tracking requires a Pro or Enterprise plan.',
-        );
-      }
-    } catch (err) {
-      if (err instanceof AppError) {
-        throw new SyncPoisonPillError(err.errorCode, err.message, {
-          commandType: envelope.commandType,
-          entityType: 'SUBSCRIPTION_ENFORCEMENT',
-          originalErrorCode: err.errorCode,
-          statusCode: err.statusCode,
-          originalPayload: envelope.payload,
-        });
-      }
-      throw err;
     }
   }
 

@@ -1181,6 +1181,16 @@ export async function adminOverrideBusinessSubscription(
       billing_cycle: nextCycle,
       current_period_end: nextPeriodEnd,
       grace_period_ends_at: nextGraceEnd,
+      ...(input.planCode
+        ? {
+            is_grandfathered: false,
+            grandfathered_plan_code: null,
+            locked_monthly_price: null,
+            locked_limits_json: null,
+            locked_features_json: null,
+            cancel_at_period_end: false,
+          }
+        : {}),
       ...(input.additionalBranchSlots !== undefined
         ? { additional_branch_slots: input.additionalBranchSlots }
         : {}),

@@ -79,6 +79,9 @@ export const ErrorCodeSchema = Type.Union([
   Type.Literal('SUB_PLATFORM_ADMIN_REQUIRED'),
   Type.Literal('SUB_READ_ONLY_MODE'),
   Type.Literal('SUB_PLATFORM_MFA_REQUIRED'),
+  Type.Literal('SUBSCRIPTION_PLAN_REQUIRED'),
+  Type.Literal('SUB_ENTERPRISE_CONTACT_REQUIRED'),
+  Type.Literal('SUB_DOWNGRADE_USAGE_EXCEEDS_LIMITS'),
   Type.Literal('CAT_DUPLICATE_CATEGORY_NAME'),
   Type.Literal('CAT_CIRCULAR_CATEGORY_HIERARCHY'),
   Type.Literal('CAT_CATEGORY_HAS_ACTIVE_CHILDREN_OR_PRODUCTS'),
@@ -6683,11 +6686,24 @@ export type OfflineInventoryHistoryEntry = Static<
 
 export const SubscriptionPlanCodeSchema = Type.Union([
   Type.Literal('STARTER'),
+  Type.Literal('GROWTH'),
+  Type.Literal('SCALE'),
   Type.Literal('PROFESSIONAL'),
   Type.Literal('ENTERPRISE'),
-  Type.Literal('GROWTH'),
 ]);
 export type SubscriptionPlanCodeContract = Static<typeof SubscriptionPlanCodeSchema>;
+
+export const SubscriptionPlanPriceItemSchema = Type.Object({
+  currencyCode: CurrencyCodeSchema,
+  monthlyPriceAmount: DecimalMoneyStringSchema,
+  annualDiscountPct: Type.String(),
+  annualTotalAmount: DecimalMoneyStringSchema,
+  annualMonthlyEquivalent: DecimalMoneyStringSchema,
+  annualSavingsAmount: DecimalMoneyStringSchema,
+  additionalBranchMonthlyFee: Type.Union([DecimalMoneyStringSchema, Type.Null()]),
+  isStartingFrom: Type.Boolean(),
+});
+export type SubscriptionPlanPriceItem = Static<typeof SubscriptionPlanPriceItemSchema>;
 
 export const SubscriptionBillingCycleSchema = Type.Union([
   Type.Literal('MONTHLY'),
@@ -6731,6 +6747,8 @@ export const SubscriptionPlanCatalogItemSchema = Type.Object({
     maxStorageMb: Type.Integer(),
   }),
   features: Type.Record(Type.String(), Type.Boolean()),
+  regionalPrices: Type.Optional(Type.Array(SubscriptionPlanPriceItemSchema)),
+  isStartingFrom: Type.Optional(Type.Boolean()),
   version: Type.Integer(),
 });
 export type SubscriptionPlanCatalogItem = Static<
@@ -6741,6 +6759,7 @@ export const CalculateSubscriptionPricingRequestSchema = Type.Object(
   {
     planCode: SubscriptionPlanCodeSchema,
     billingCycle: SubscriptionBillingCycleSchema,
+    currencyCode: Type.Optional(CurrencyCodeSchema),
     additionalBranchCount: Type.Optional(Type.Integer({ minimum: 0, maximum: 500 })),
     prorateBranchDaysRemaining: Type.Optional(Type.Integer({ minimum: 0, maximum: 366 })),
     prorateCycleTotalDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 366 })),
@@ -6767,6 +6786,7 @@ export const SubscriptionPricingQuoteResponseSchema = Type.Object({
   additionalBranchMonthlyFee: Type.Union([DecimalMoneyStringSchema, Type.Null()]),
   additionalBranchCycleAmount: DecimalMoneyStringSchema,
   proratedAdditionalBranchAmount: DecimalMoneyStringSchema,
+  creditAppliedAmount: Type.Optional(DecimalMoneyStringSchema),
   totalDueNow: DecimalMoneyStringSchema,
   recurringNextCycleTotal: DecimalMoneyStringSchema,
 });
@@ -6780,10 +6800,15 @@ export const SubscriptionUsageSummarySchema = Type.Object({
   planName: Type.String(),
   status: SubscriptionStatusSchema,
   billingCycle: SubscriptionBillingCycleSchema,
+  billingCurrencyCode: Type.Optional(CurrencyCodeSchema),
   includedBranches: Type.Integer(),
   additionalBranchSlots: Type.Integer(),
   effectiveMaxBranches: Type.Integer(),
   activeBranchesCount: Type.Integer(),
+  maxWarehouses: Type.Optional(Type.Integer()),
+  activeWarehousesCount: Type.Optional(Type.Integer()),
+  maxRegisters: Type.Optional(Type.Integer()),
+  activeRegistersCount: Type.Optional(Type.Integer()),
   maxUsers: Type.Integer(),
   distinctActiveUsersCount: Type.Integer(),
   maxProducts: Type.Integer(),
@@ -6791,11 +6816,25 @@ export const SubscriptionUsageSummarySchema = Type.Object({
   maxStorageMb: Type.Integer(),
   usedStorageBytes: Type.Integer(),
   usedStorageMb: Type.String(),
+  remainingStorageBytes: Type.Optional(Type.Integer()),
+  storageUsagePct: Type.Optional(Type.Number()),
+  storageBreakdown: Type.Optional(
+    Type.Object({
+      productImagesBytes: Type.Integer(),
+      employeeDocumentsBytes: Type.Integer(),
+      expenseAttachmentsBytes: Type.Integer(),
+    }),
+  ),
   trialStartedAt: Type.Union([IsoTimestampSchema, Type.Null()]),
   trialEndsAt: Type.Union([IsoTimestampSchema, Type.Null()]),
   trialDaysRemaining: Type.Integer(),
   gracePeriodEndsAt: Type.Union([IsoTimestampSchema, Type.Null()]),
   graceDaysRemaining: Type.Integer(),
+  cancelAtPeriodEnd: Type.Optional(Type.Boolean()),
+  cancelledAt: Type.Optional(Type.Union([IsoTimestampSchema, Type.Null()])),
+  isGrandfathered: Type.Optional(Type.Boolean()),
+  grandfatheredPlanCode: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  lockedMonthlyPrice: Type.Optional(Type.Union([DecimalMoneyStringSchema, Type.Null()])),
   scheduledDowngradePlanCode: Type.Union([Type.String(), Type.Null()]),
   scheduledDowngradeBillingCycle: Type.Union([SubscriptionBillingCycleSchema, Type.Null()]),
   scheduledDowngradeEffectiveAt: Type.Union([IsoTimestampSchema, Type.Null()]),
@@ -6839,6 +6878,43 @@ export const PurchaseBranchAddonRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 export type PurchaseBranchAddonRequest = Static<typeof PurchaseBranchAddonRequestSchema>;
+
+export const CancelSubscriptionRequestSchema = Type.Object(
+  {
+    reason: Type.Optional(Type.String({ maxLength: 500 })),
+  },
+  { additionalProperties: false },
+);
+export type CancelSubscriptionRequest = Static<typeof CancelSubscriptionRequestSchema>;
+
+export const SubmitEnterpriseEnquiryRequestSchema = Type.Object(
+  {
+    contactName: Type.String({ minLength: 2, maxLength: 160 }),
+    contactEmail: Type.String({ minLength: 3, maxLength: 200 }),
+    contactPhone: Type.Optional(Type.String({ maxLength: 64 })),
+    expectedBranches: Type.Optional(Type.Integer({ minimum: 1, maximum: 10000 })),
+    expectedUsers: Type.Optional(Type.Integer({ minimum: 1, maximum: 100000 })),
+    notes: Type.Optional(Type.String({ maxLength: 1500 })),
+  },
+  { additionalProperties: false },
+);
+export type SubmitEnterpriseEnquiryRequest = Static<
+  typeof SubmitEnterpriseEnquiryRequestSchema
+>;
+
+export const EnterpriseEnquiryResponseSchema = Type.Object({
+  id: UuidSchema,
+  tenantId: UuidSchema,
+  contactName: Type.String(),
+  contactEmail: Type.String(),
+  contactPhone: Type.Union([Type.String(), Type.Null()]),
+  expectedBranches: Type.Union([Type.Integer(), Type.Null()]),
+  expectedUsers: Type.Union([Type.Integer(), Type.Null()]),
+  notes: Type.Union([Type.String(), Type.Null()]),
+  status: Type.String(),
+  createdAt: IsoTimestampSchema,
+});
+export type EnterpriseEnquiryResponse = Static<typeof EnterpriseEnquiryResponseSchema>;
 
 export const SubscriptionBankSettingsResponseSchema = Type.Object({
   manualBankTransferEnabled: Type.Boolean(),

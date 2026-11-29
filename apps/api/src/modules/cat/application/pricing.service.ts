@@ -50,7 +50,10 @@ import {
   realtimeEventHub,
   type TenantTransactionContext,
 } from '../../shared/index.js';
-import { assertSubscriptionEntitlement } from '../../sub/index.js';
+import {
+  assertFeatureEntitlement,
+  assertSubscriptionEntitlement,
+} from '../../sub/index.js';
 
 function formatDateOnly(val: string | Date | null | undefined): string {
   if (!val) {
@@ -159,7 +162,12 @@ export async function updatePricingSettings(
   input: UpdatePricingSettingsRequest,
 ): Promise<PricingSettingsResponse> {
   await assertAuthorized(trx, { permission: 'cat:pricing:policy_manage' });
-  await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
+  await assertFeatureEntitlement(
+    trx,
+    'smartPricing',
+    'Smart pricing automation & margin rules require the Growth plan or higher.',
+    { requireWriteAccess: true },
+  );
 
   const existing = await ensureTenantPricingSettings(trx);
   const nextMethod = (input.defaultPricingMethod ??
@@ -424,7 +432,12 @@ export async function upsertProductPricingRule(
   createdSuggestion: PriceSuggestionResponse | null;
 }> {
   await assertAuthorized(trx, { permission: 'cat:pricing:approve_global' });
-  await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
+  await assertFeatureEntitlement(
+    trx,
+    'smartPricing',
+    'Product pricing rules & margin targets require the Growth plan or higher.',
+    { requireWriteAccess: true },
+  );
 
   const prod = await trx.db
     .selectFrom('products')
@@ -1192,6 +1205,12 @@ export async function createPriceSuggestion(
   trx: TenantTransactionContext,
   input: CreatePriceSuggestionRequest,
 ): Promise<PriceSuggestionResponse> {
+  await assertFeatureEntitlement(
+    trx,
+    'smartPricing',
+    'Smart pricing suggestions & approval workflows require the Growth plan or higher.',
+    { requireWriteAccess: true },
+  );
   if (input.scope === 'BRANCH') {
     if (!input.branchId) {
       throw new AppError({
@@ -1339,6 +1358,12 @@ export async function approvePriceSuggestion(
   suggestionId: string,
   input: ApprovePriceSuggestionRequest = {},
 ): Promise<PriceSuggestionResponse> {
+  await assertFeatureEntitlement(
+    trx,
+    'smartPricing',
+    'Approving smart price suggestions requires the Growth plan or higher.',
+    { requireWriteAccess: true },
+  );
   const row = await trx.db
     .selectFrom('price_suggestions')
     .selectAll()
@@ -2024,6 +2049,12 @@ export async function acknowledgeOrDeactivateBranchOverride(
   overrideId: string,
   action: 'CLEAR_REVIEW' | 'REVERT_TO_GLOBAL',
 ): Promise<BranchPriceOverrideResponse> {
+  await assertFeatureEntitlement(
+    trx,
+    'smartPricing',
+    'Branch pricing override management requires the Growth plan or higher.',
+    { requireWriteAccess: true },
+  );
   const existing = await trx.db
     .selectFrom('product_branch_prices')
     .selectAll()

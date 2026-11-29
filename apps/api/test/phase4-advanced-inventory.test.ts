@@ -168,7 +168,7 @@ describe('@nexstock/api — Phase 4: Advanced Inventory (Batches, Expiry, Serial
         countryCode: 'US',
         ownerEmail: 'owner@alpha-adv.example.com',
         ownerFullName: 'Alpha Owner',
-        planCode: 'GROWTH',
+        planCode: 'SCALE',
       },
     });
     expect(alphaOnboardRes.statusCode).toBe(201);

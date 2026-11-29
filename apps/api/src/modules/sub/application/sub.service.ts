@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Money } from '@nexstock/domain-core';
 import {
   AppError,
@@ -8,14 +9,17 @@ import {
   generateUuidV7,
 } from '../../shared/index.js';
 import {
+  FEATURE_MIN_PLAN_MAP,
+  PLAN_RANK_ORDER,
   mergePlanAndCustomFeatures,
   assertValidLifecycleTransition,
 } from '../domain/entitlement-matrix.js';
 
 export type SubscriptionPlanCode =
   | 'STARTER'
-  | 'PROFESSIONAL'
   | 'GROWTH'
+  | 'SCALE'
+  | 'PROFESSIONAL'
   | 'ENTERPRISE';
 export type SubscriptionQuotaResource =
   | 'BRANCH'
@@ -43,7 +47,13 @@ export interface SubscriptionEntitlementDto {
   readonly billingMode: 'ADMIN_PROVISIONED' | 'EXTERNAL_PROVIDER';
   readonly providerCode: 'MANUAL_ADMIN' | 'PAYHERE_LK' | 'STRIPE' | 'PADDLE';
   readonly billingCycle: 'MONTHLY' | 'ANNUAL';
+  readonly billingCurrencyCode: string;
   readonly isCustomPricing: boolean;
+  readonly cancelAtPeriodEnd: boolean;
+  readonly cancelledAt: string | null;
+  readonly isGrandfathered: boolean;
+  readonly grandfatheredPlanCode: string | null;
+  readonly lockedMonthlyPrice: string | null;
   readonly trialStartedAt: string | null;
   readonly trialEndsAt: string | null;
   readonly trialConvertedAt: string | null;
@@ -92,6 +102,7 @@ function parseCustomLimits(raw: unknown): Record<string, number> {
 function toFeaturesDto(params: {
   readonly planCode: string;
   readonly rawPlanFeaturesJson: unknown;
+  readonly rawLockedFeaturesJson?: unknown;
   readonly rawCustomFeaturesJson?: unknown;
 }): SubscriptionFeaturesDto {
   const merged = mergePlanAndCustomFeatures(params);
@@ -196,6 +207,18 @@ export async function provisionTenantSubscription(
     .where('tenant_id', '=', trx.tenantId)
     .executeTakeFirst();
 
+  const tenantRegion = await trx.db
+    .selectFrom('tenants')
+    .select(['country_code', 'base_currency'])
+    .where('id', '=', trx.tenantId)
+    .executeTakeFirst();
+
+  const billingCurrencyCode =
+    tenantRegion?.country_code?.toUpperCase() === 'LK' ||
+    tenantRegion?.base_currency?.toUpperCase() === 'LKR'
+      ? 'LKR'
+      : 'USD';
+
   const subscriptionId = existing?.id ?? generateUuidV7();
 
   await trx.db
@@ -207,6 +230,7 @@ export async function provisionTenantSubscription(
       billing_mode: 'ADMIN_PROVISIONED',
       provider_code: 'MANUAL_ADMIN',
       billing_cycle: 'MONTHLY',
+      billing_currency_code: billingCurrencyCode,
       status,
       trial_started_at: trialStartedAt,
       trial_ends_at: trialEndsAt,
@@ -216,6 +240,14 @@ export async function provisionTenantSubscription(
       grace_period_ends_at: null,
       read_only_entered_at: null,
       cancelled_at: null,
+      cancel_at_period_end: false,
+      cancellation_reason: null,
+      cancellation_requested_at: null,
+      is_grandfathered: false,
+      grandfathered_plan_code: null,
+      locked_monthly_price: null,
+      locked_limits_json: null,
+      locked_features_json: null,
       scheduled_plan_id: null,
       scheduled_billing_cycle: null,
       scheduled_change_effective_at: null,
@@ -230,6 +262,7 @@ export async function provisionTenantSubscription(
     .onConflict((oc) =>
       oc.column('tenant_id').doUpdateSet({
         plan_id: plan.id,
+        billing_currency_code: billingCurrencyCode,
         status,
         trial_started_at: trialStartedAt,
         trial_ends_at: trialEndsAt,
@@ -287,7 +320,13 @@ export async function provisionTenantSubscription(
     billingMode: 'ADMIN_PROVISIONED',
     providerCode: 'MANUAL_ADMIN',
     billingCycle: 'MONTHLY',
+    billingCurrencyCode,
     isCustomPricing: plan.is_custom_pricing,
+    cancelAtPeriodEnd: false,
+    cancelledAt: null,
+    isGrandfathered: false,
+    grandfatheredPlanCode: null,
+    lockedMonthlyPrice: null,
     trialStartedAt: trialStartedAt ? trialStartedAt.toISOString() : null,
     trialEndsAt: trialEndsAt ? trialEndsAt.toISOString() : null,
     trialConvertedAt: null,
@@ -348,7 +387,15 @@ export async function getTenantSubscriptionEntitlement(
         'tenant_subscriptions.billing_mode as billing_mode',
         'tenant_subscriptions.provider_code as provider_code',
         'tenant_subscriptions.billing_cycle as billing_cycle',
+        'tenant_subscriptions.billing_currency_code as billing_currency_code',
         'tenant_subscriptions.status as status',
+        'tenant_subscriptions.cancel_at_period_end as cancel_at_period_end',
+        'tenant_subscriptions.cancelled_at as cancelled_at',
+        'tenant_subscriptions.is_grandfathered as is_grandfathered',
+        'tenant_subscriptions.grandfathered_plan_code as grandfathered_plan_code',
+        'tenant_subscriptions.locked_monthly_price as locked_monthly_price',
+        'tenant_subscriptions.locked_limits_json as locked_limits_json',
+        'tenant_subscriptions.locked_features_json as locked_features_json',
         'tenant_subscriptions.trial_started_at as trial_started_at',
         'tenant_subscriptions.trial_ends_at as trial_ends_at',
         'tenant_subscriptions.trial_converted_at as trial_converted_at',
@@ -463,8 +510,12 @@ export async function getTenantSubscriptionEntitlement(
     });
   }
 
+  const lockedLimits = row.is_grandfathered
+    ? parseCustomLimits(row.locked_limits_json)
+    : {};
   const customLimits = parseCustomLimits(row.custom_limits_json);
-  const includedBranches = customLimits.maxBranches ?? row.max_branches;
+  const includedBranches =
+    customLimits.maxBranches ?? lockedLimits.maxBranches ?? row.max_branches;
   const addonBranches = row.additional_branch_slots ?? 0;
 
   const entitlement: SubscriptionEntitlementDto = {
@@ -477,7 +528,15 @@ export async function getTenantSubscriptionEntitlement(
     billingMode: row.billing_mode,
     providerCode: row.provider_code,
     billingCycle: row.billing_cycle ?? 'MONTHLY',
+    billingCurrencyCode: row.billing_currency_code ?? 'LKR',
     isCustomPricing: Boolean(row.is_custom_pricing),
+    cancelAtPeriodEnd: Boolean(row.cancel_at_period_end),
+    cancelledAt: row.cancelled_at ? new Date(row.cancelled_at).toISOString() : null,
+    isGrandfathered: Boolean(row.is_grandfathered),
+    grandfatheredPlanCode: row.grandfathered_plan_code ?? null,
+    lockedMonthlyPrice: row.locked_monthly_price
+      ? String(row.locked_monthly_price)
+      : null,
     trialStartedAt: row.trial_started_at
       ? new Date(row.trial_started_at).toISOString()
       : null,
@@ -506,15 +565,26 @@ export async function getTenantSubscriptionEntitlement(
     limits: {
       maxBranches: includedBranches + addonBranches,
       includedBranches,
-      maxWarehouses: customLimits.maxWarehouses ?? row.max_warehouses + addonBranches * 2,
-      maxRegisters: customLimits.maxRegisters ?? row.max_registers + addonBranches * 2,
-      maxUsers: customLimits.maxUsers ?? row.max_users,
-      maxProducts: customLimits.maxProducts ?? row.max_products,
-      maxStorageMb: customLimits.maxStorageMb ?? row.max_storage_mb,
+      maxWarehouses:
+        customLimits.maxWarehouses ??
+        (lockedLimits.maxWarehouses ?? row.max_warehouses) + addonBranches * 2,
+      maxRegisters:
+        customLimits.maxRegisters ??
+        (lockedLimits.maxRegisters ?? row.max_registers) + addonBranches * 2,
+      maxUsers: customLimits.maxUsers ?? lockedLimits.maxUsers ?? row.max_users,
+      maxProducts:
+        customLimits.maxProducts ?? lockedLimits.maxProducts ?? row.max_products,
+      maxStorageMb:
+        customLimits.maxStorageMb ??
+        lockedLimits.maxStorageMb ??
+        row.max_storage_mb,
     },
     features: toFeaturesDto({
       planCode: row.plan_code,
       rawPlanFeaturesJson: row.features_json,
+      rawLockedFeaturesJson: row.is_grandfathered
+        ? row.locked_features_json
+        : undefined,
       rawCustomFeaturesJson: row.custom_features_json,
     }),
   };
@@ -619,29 +689,172 @@ export async function updateSubscriptionLifecycleAndOverride(
   return getTenantSubscriptionEntitlement(trx);
 }
 
+function resolveNextPlanForQuota(currentPlanCode: string): string {
+  const rank = PLAN_RANK_ORDER[currentPlanCode.toUpperCase()] ?? 1;
+  if (rank <= 1) return 'GROWTH';
+  if (rank === 2) return 'SCALE';
+  return 'ENTERPRISE';
+}
+
 /**
- * Enforces server-side subscription lifecycle entitlement and plan quota checks (Section 5.3).
+ * Acquires a row-level lock (`SELECT ... FOR UPDATE`) on `tenant_subscriptions`
+ * for this transaction to serialize concurrent quota-consuming mutations (branches,
+ * registers, users, warehouses, storage uploads).
+ */
+export async function lockTenantSubscriptionForQuota(
+  trx: TenantTransactionContext,
+): Promise<void> {
+  await sql`SELECT id FROM tenant_subscriptions WHERE tenant_id = ${trx.tenantId} FOR UPDATE`.execute(
+    trx.db,
+  );
+  trx._trxCache?.delete(`subEntitlement:${trx.tenantId}`);
+}
+
+/**
+ * Computes authoritative live usage counts inside the current transaction.
+ * For `STORAGE_MB`, returns total used bytes (not MB) across `product_media_assets`,
+ * `employee_documents`, and `expense_attachments` so callers can enforce exact byte quotas.
+ */
+export async function getAuthoritativeResourceUsage(
+  trx: TenantTransactionContext,
+  resource: SubscriptionQuotaResource,
+  opts?: { readonly includePendingInvitations?: boolean | undefined },
+): Promise<number> {
+  if (resource === 'BRANCH') {
+    const row = await trx.db
+      .selectFrom('branches')
+      .select(sql<number>`count(*)::int`.as('cnt'))
+      .where('tenant_id', '=', trx.tenantId)
+      .where('is_active', '=', true)
+      .executeTakeFirst();
+    return Number(row?.cnt ?? 0);
+  }
+  if (resource === 'WAREHOUSE') {
+    const rows = await trx.db
+      .selectFrom('warehouses')
+      .select(['code'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('is_active', '=', true)
+      .execute();
+    return rows.filter(
+      (w) => !(w.code.startsWith('WH-') && w.code.endsWith('-DEF')),
+    ).length;
+  }
+  if (resource === 'REGISTER') {
+    const row = await trx.db
+      .selectFrom('pos_registers')
+      .select(sql<number>`count(*)::int`.as('cnt'))
+      .where('tenant_id', '=', trx.tenantId)
+      .where('is_active', '=', true)
+      .executeTakeFirst();
+    return Number(row?.cnt ?? 0);
+  }
+  if (resource === 'USER') {
+    const activeRows = await trx.db
+      .selectFrom('tenant_memberships')
+      .select(['user_id'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('status', '=', 'ACTIVE')
+      .execute();
+    const distinctUsers = new Set(activeRows.map((r) => r.user_id)).size;
+    if (opts?.includePendingInvitations) {
+      const now = new Date();
+      const pendingInvites = await trx.db
+        .selectFrom('tenant_invitations')
+        .select(['email'])
+        .where('tenant_id', '=', trx.tenantId)
+        .where('status', '=', 'PENDING')
+        .where('expires_at', '>', now)
+        .execute();
+      const distinctEmails = new Set(
+        pendingInvites.map((p) => p.email.trim().toLowerCase()),
+      ).size;
+      return distinctUsers + distinctEmails;
+    }
+    return distinctUsers;
+  }
+  if (resource === 'PRODUCT') {
+    const row = await trx.db
+      .selectFrom('products')
+      .select(sql<number>`count(*)::int`.as('cnt'))
+      .where('tenant_id', '=', trx.tenantId)
+      .where('status', '!=', 'ARCHIVED')
+      .executeTakeFirst();
+    return Number(row?.cnt ?? 0);
+  }
+  // STORAGE_MB -> exact bytes
+  const [prodSum, docSum, expSum] = await Promise.all([
+    trx.db
+      .selectFrom('product_media_assets')
+      .select(sql<string>`COALESCE(SUM(file_size), 0)`.as('total_bytes'))
+      .where('tenant_id', '=', trx.tenantId)
+      .executeTakeFirst(),
+    trx.db
+      .selectFrom('employee_documents')
+      .select(sql<string>`COALESCE(SUM(file_size), 0)`.as('total_bytes'))
+      .where('tenant_id', '=', trx.tenantId)
+      .executeTakeFirst(),
+    trx.db
+      .selectFrom('expense_attachments')
+      .select(sql<string>`COALESCE(SUM(file_size_bytes), 0)`.as('total_bytes'))
+      .where('tenant_id', '=', trx.tenantId)
+      .executeTakeFirst(),
+  ]);
+  return (
+    (Number.parseInt(String(prodSum?.total_bytes ?? '0'), 10) || 0) +
+    (Number.parseInt(String(docSum?.total_bytes ?? '0'), 10) || 0) +
+    (Number.parseInt(String(expSum?.total_bytes ?? '0'), 10) || 0)
+  );
+}
+
+/**
+ * Enforces server-side subscription lifecycle entitlement and plan quota checks.
  *
  * Rules:
- * 1. If `allow_admin_override = true` (with documented `override_reason`), bypasses lifecycle/quota blocks.
- * 2. If `status === 'TRIALING'` and `now > trial_ends_at`, blocks mutations with `403 SUB_TRIAL_EXPIRED`.
- * 3. If `status` is `'SUSPENDED'`, `'CANCELLED'`, or `'PAST_DUE'` (for write operations), blocks with `403 SUB_SUBSCRIPTION_INACTIVE`.
- * 4. If `quotaCheck` is supplied and `currentCount >= planLimit`, blocks with `403 SUB_QUOTA_EXCEEDED`.
+ * 1. Explicit `SUSPENDED` or `CANCELLED` always block access unless restored by Platform Admin.
+ * 2. If `allow_admin_override = true`, bypasses trial/past-due/quota limits.
+ * 3. If `status === 'TRIALING'` and `now > trial_ends_at`, blocks mutations with `403 SUB_TRIAL_EXPIRED`.
+ * 4. If `status` is `'READ_ONLY'` / `'EXPIRED'` / `'PAST_DUE'` on write operations, blocks appropriately.
+ * 5. If `quotaCheck` is supplied, acquires `FOR UPDATE` row lock (when `lockForQuota !== false`) and enforces exact limits.
  */
 export async function assertSubscriptionEntitlement(
   trx: TenantTransactionContext,
   options: {
     readonly requireWriteAccess: boolean;
     readonly now?: Date | undefined;
+    readonly lockForQuota?: boolean | undefined;
     readonly quotaCheck?:
       | {
           readonly resource: SubscriptionQuotaResource;
-          readonly currentActiveCount: number;
+          readonly currentActiveCount?: number | undefined;
+          readonly incomingDelta?: number | undefined;
+          readonly includePendingInvitations?: boolean | undefined;
         }
       | undefined;
   },
 ): Promise<SubscriptionEntitlementDto> {
+  if (options.quotaCheck && options.lockForQuota !== false) {
+    await lockTenantSubscriptionForQuota(trx);
+  }
+
   const entitlement = await getTenantSubscriptionEntitlement(trx);
+
+  if (
+    entitlement.status === 'SUSPENDED' ||
+    entitlement.status === 'CANCELLED'
+  ) {
+    throw new AppError({
+      statusCode: 403,
+      errorCode: 'SUB_SUBSCRIPTION_INACTIVE',
+      title: 'Subscription Inactive or Suspended',
+      detail: `Tenant subscription status is "${entitlement.status}" and does not permit this operation.`,
+      extensions: {
+        status: entitlement.status,
+        currentPlanCode: entitlement.planCode,
+        upgradeUrl: '#subscription-billing',
+      },
+    });
+  }
 
   if (entitlement.allowAdminOverride) {
     return entitlement;
@@ -660,6 +873,8 @@ export async function assertSubscriptionEntitlement(
         extensions: {
           trialEndsAt: entitlement.trialEndsAt,
           status: entitlement.status,
+          currentPlanCode: entitlement.planCode,
+          upgradeUrl: '#subscription-billing',
         },
       });
     }
@@ -672,26 +887,20 @@ export async function assertSubscriptionEntitlement(
     'EXPIRED',
     'READ_ONLY',
   ];
-  const blockedStatusesForRead: readonly TenantLifecycleStatus[] = [
-    'SUSPENDED',
-    'CANCELLED',
-  ];
 
-  const isBlocked = options.requireWriteAccess
-    ? blockedStatusesForWrite.includes(entitlement.status)
-    : blockedStatusesForRead.includes(entitlement.status);
-
-  if (isBlocked) {
-    if (
-      options.requireWriteAccess &&
-      (entitlement.status === 'READ_ONLY' || entitlement.status === 'EXPIRED')
-    ) {
+  if (options.requireWriteAccess && blockedStatusesForWrite.includes(entitlement.status)) {
+    if (entitlement.status === 'READ_ONLY' || entitlement.status === 'EXPIRED') {
       throw new AppError({
         statusCode: 403,
         errorCode: 'SUB_READ_ONLY_MODE',
         title: 'Subscription in Read-Only Mode',
         detail: `Tenant subscription status is "${entitlement.status}". Existing records, analytics, exports, and renewal payments remain available, while write mutations are blocked until renewal.`,
-        extensions: { status: entitlement.status, readOnly: true },
+        extensions: {
+          status: entitlement.status,
+          readOnly: true,
+          currentPlanCode: entitlement.planCode,
+          upgradeUrl: '#subscription-billing',
+        },
       });
     }
     throw new AppError({
@@ -699,12 +908,16 @@ export async function assertSubscriptionEntitlement(
       errorCode: 'SUB_SUBSCRIPTION_INACTIVE',
       title: 'Subscription Inactive or Suspended',
       detail: `Tenant subscription status is "${entitlement.status}" and does not permit this operation.`,
-      extensions: { status: entitlement.status },
+      extensions: {
+        status: entitlement.status,
+        currentPlanCode: entitlement.planCode,
+        upgradeUrl: '#subscription-billing',
+      },
     });
   }
 
   if (options.quotaCheck) {
-    const { resource, currentActiveCount } = options.quotaCheck;
+    const { resource } = options.quotaCheck;
     const limitMap: Record<SubscriptionQuotaResource, number> = {
       BRANCH: entitlement.limits.maxBranches,
       WAREHOUSE: entitlement.limits.maxWarehouses,
@@ -714,18 +927,53 @@ export async function assertSubscriptionEntitlement(
       STORAGE_MB: entitlement.limits.maxStorageMb,
     };
     const maxAllowed = limitMap[resource];
+    const currentUsage =
+      options.quotaCheck.currentActiveCount !== undefined
+        ? options.quotaCheck.currentActiveCount
+        : await getAuthoritativeResourceUsage(trx, resource, {
+            includePendingInvitations: options.quotaCheck.includePendingInvitations,
+          });
+    const requiredPlanCode = resolveNextPlanForQuota(entitlement.planCode);
 
-    if (currentActiveCount >= maxAllowed) {
+    if (resource === 'STORAGE_MB') {
+      const incomingBytes = Math.max(0, options.quotaCheck.incomingDelta ?? 0);
+      const maxBytes = maxAllowed * 1024 * 1024;
+      if (currentUsage + incomingBytes > maxBytes) {
+        throw new AppError({
+          statusCode: 403,
+          errorCode: 'SUB_QUOTA_EXCEEDED',
+          title: 'Storage Quota Exceeded',
+          detail: `Uploading ${(incomingBytes / (1024 * 1024)).toFixed(2)} MB would exceed your "${entitlement.planName}" plan storage limit of ${String(maxAllowed)} MB (currently using ${(currentUsage / (1024 * 1024)).toFixed(2)} MB). Upgrade to ${requiredPlanCode} for higher storage.`,
+          extensions: {
+            planCode: entitlement.planCode,
+            currentPlanCode: entitlement.planCode,
+            requiredPlanCode,
+            resource,
+            usedStorageBytes: currentUsage,
+            incomingBytes,
+            maxStorageMb: maxAllowed,
+            upgradeRequired: true,
+            upgradeUrl: '#subscription-billing',
+          },
+        });
+      }
+    } else if (
+      currentUsage + (options.quotaCheck.incomingDelta ?? 1) > maxAllowed
+    ) {
       throw new AppError({
         statusCode: 403,
         errorCode: 'SUB_QUOTA_EXCEEDED',
         title: 'Subscription Plan Quota Exceeded',
-        detail: `Plan "${entitlement.planCode}" allows at most ${String(maxAllowed)} ${resource.toLowerCase().replace(/_/g, ' ')}(s); current usage is ${String(currentActiveCount)}.`,
+        detail: `Plan "${entitlement.planName}" allows at most ${String(maxAllowed)} ${resource.toLowerCase().replace(/_/g, ' ')}(s); current usage is ${String(currentUsage)}. Upgrade to ${requiredPlanCode} to add more capacity.`,
         extensions: {
           planCode: entitlement.planCode,
+          currentPlanCode: entitlement.planCode,
+          requiredPlanCode,
           resource,
           maxAllowed,
-          currentActiveCount,
+          currentActiveCount: currentUsage,
+          upgradeRequired: true,
+          upgradeUrl: '#subscription-billing',
         },
       });
     }
@@ -735,21 +983,16 @@ export async function assertSubscriptionEntitlement(
 }
 
 /**
- * Asserts module entitlement for a tenant.
- *
- * In NexStock V1, HR & Self-Service is hidden from the customer experience and preserved for V2 Premium.
- * A tenant is entitled to access the HRM module if:
- * 1. Global V2 flag is enabled (`NEXSTOCK_ENABLE_V2_HRM=true`), OR
- * 2. Subscription has an active administrative override (`allowAdminOverride = true`), OR
- * 3. Subscription plan includes the feature (`features.hrm = true`).
- *
- * If not entitled, rejects with 403 Forbidden Problem Details (SUB_FEATURE_NOT_ENTITLED).
+ * Asserts module entitlement AND subscription status lock for a tenant.
  */
 export async function assertModuleEntitlement(
   trx: TenantTransactionContext,
   module: PlatformModule,
+  options?: { readonly requireWriteAccess?: boolean | undefined },
 ): Promise<SubscriptionEntitlementDto> {
-  const entitlement = await getTenantSubscriptionEntitlement(trx);
+  const entitlement = await assertSubscriptionEntitlement(trx, {
+    requireWriteAccess: options?.requireWriteAccess ?? false,
+  });
 
   if (module === 'HRM') {
     const isV2HrmGloballyEnabled = process.env.NEXSTOCK_ENABLE_V2_HRM === 'true';
@@ -769,7 +1012,9 @@ export async function assertModuleEntitlement(
           module: 'HRM',
           version: 'V1',
           planCode: entitlement.planCode,
+          currentPlanCode: entitlement.planCode,
           upgradeRequired: true,
+          upgradeUrl: '#subscription-billing',
         },
       });
     }
@@ -779,31 +1024,79 @@ export async function assertModuleEntitlement(
 }
 
 /**
- * Enforces plan-level boolean feature entitlement checks (Phase 10.2 Feature Matrix).
- * Bypasses only when `allow_admin_override = true` or `features[featureKey] === true`.
+ * Enforces subscription lifecycle lock + plan-level boolean feature entitlement checks.
+ * Bypasses feature gate only when `allow_admin_override = true` or `features[featureKey] === true`.
  */
 export async function assertFeatureEntitlement(
   trx: TenantTransactionContext,
   featureKey: string,
   detailMessage?: string,
+  options?: { readonly requireWriteAccess?: boolean | undefined },
 ): Promise<SubscriptionEntitlementDto> {
-  const entitlement = await getTenantSubscriptionEntitlement(trx);
+  const entitlement = await assertSubscriptionEntitlement(trx, {
+    requireWriteAccess: options?.requireWriteAccess ?? false,
+  });
+
   if (entitlement.allowAdminOverride || Boolean(entitlement.features?.[featureKey])) {
     return entitlement;
   }
 
+  const requiredPlanCode = FEATURE_MIN_PLAN_MAP[featureKey] ?? 'GROWTH';
   throw new AppError({
     statusCode: 403,
     errorCode: 'SUB_FEATURE_NOT_ENTITLED',
-    title: 'Feature Upgrade Required',
+    title: 'Plan Upgrade Required',
     detail:
       detailMessage ??
-      `Feature "${featureKey}" is not included in your current "${entitlement.planName}" plan.`,
+      `Feature "${featureKey}" requires the ${requiredPlanCode} plan or higher (current plan: "${entitlement.planName}").`,
     extensions: {
       featureKey,
       planCode: entitlement.planCode,
+      currentPlanCode: entitlement.planCode,
+      requiredPlanCode,
       upgradeRequired: true,
+      upgradeUrl: '#subscription-billing',
     },
+  });
+}
+
+/**
+ * Unified backend authorization helper for subscription lifecycle, module, feature, and quota checks.
+ */
+export async function assertEntitled(
+  trx: TenantTransactionContext,
+  options: {
+    readonly requireWriteAccess?: boolean | undefined;
+    readonly module?: PlatformModule | undefined;
+    readonly featureKey?: string | undefined;
+    readonly featureDetail?: string | undefined;
+    readonly quotaCheck?:
+      | {
+          readonly resource: SubscriptionQuotaResource;
+          readonly currentActiveCount?: number | undefined;
+          readonly incomingDelta?: number | undefined;
+          readonly includePendingInvitations?: boolean | undefined;
+        }
+      | undefined;
+  },
+): Promise<SubscriptionEntitlementDto> {
+  const requireWrite = options.requireWriteAccess ?? false;
+  if (options.module) {
+    await assertModuleEntitlement(trx, options.module, {
+      requireWriteAccess: requireWrite,
+    });
+  }
+  if (options.featureKey) {
+    await assertFeatureEntitlement(
+      trx,
+      options.featureKey,
+      options.featureDetail,
+      { requireWriteAccess: requireWrite },
+    );
+  }
+  return assertSubscriptionEntitlement(trx, {
+    requireWriteAccess: requireWrite,
+    quotaCheck: options.quotaCheck,
   });
 }
 
@@ -905,6 +1198,9 @@ export class ManualAdminBillingAdapter implements SubscriptionBillingPort {
         'subscription_id',
         'invoice_number',
         'currency_code',
+        'billing_cycle',
+        'target_plan_id',
+        'target_billing_cycle',
         'total_amount',
         'amount_paid',
         'status',
@@ -977,6 +1273,7 @@ export class ManualAdminBillingAdapter implements SubscriptionBillingPort {
       .set({
         amount_paid: updatedPaidMoney.toDecimalString(),
         status: nextInvoiceStatus,
+        ...(nextInvoiceStatus === 'PAID' ? { paid_at: new Date() } : {}),
       })
       .where('tenant_id', '=', trx.tenantId)
       .where('id', '=', invoiceRow.id)
@@ -985,11 +1282,30 @@ export class ManualAdminBillingAdapter implements SubscriptionBillingPort {
     let subscriptionStatus: TenantLifecycleStatus = 'ACTIVE';
     if (nextInvoiceStatus === 'PAID') {
       const now = new Date();
-      const nextPeriodEnd = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+      const effectiveCycle =
+        invoiceRow.target_billing_cycle ?? invoiceRow.billing_cycle ?? 'MONTHLY';
+      const cycleDays = effectiveCycle === 'ANNUAL' ? 365 : 30;
+      const nextPeriodEnd = new Date(
+        now.getTime() + cycleDays * 24 * 60 * 60 * 1000,
+      );
       await trx.db
         .updateTable('tenant_subscriptions')
         .set({
+          ...(invoiceRow.target_plan_id
+            ? {
+                plan_id: invoiceRow.target_plan_id,
+                is_grandfathered: false,
+                grandfathered_plan_code: null,
+                locked_monthly_price: null,
+                locked_limits_json: null,
+                locked_features_json: null,
+              }
+            : {}),
+          billing_cycle: effectiveCycle,
           status: 'ACTIVE',
+          cancel_at_period_end: false,
+          grace_period_ends_at: null,
+          read_only_entered_at: null,
           current_period_start: now,
           current_period_end: nextPeriodEnd,
           updated_at: now,
@@ -997,6 +1313,8 @@ export class ManualAdminBillingAdapter implements SubscriptionBillingPort {
         .where('tenant_id', '=', trx.tenantId)
         .where('id', '=', invoiceRow.subscription_id)
         .execute();
+
+      trx._trxCache?.delete(`subEntitlement:${trx.tenantId}`);
 
       await trx.db
         .updateTable('tenants')

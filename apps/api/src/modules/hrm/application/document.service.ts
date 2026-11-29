@@ -10,6 +10,7 @@ import {
   appendAuditLog,
   generateUuidV7,
 } from '../../shared/index.js';
+import { assertSubscriptionEntitlement } from '../../sub/index.js';
 
 export const MAX_DOCUMENT_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 
@@ -189,6 +190,14 @@ export async function uploadEmployeeDocument(
       detail: `File content does not match the declared document format (${normalizedMime}).`,
     });
   }
+
+  await assertSubscriptionEntitlement(trx, {
+    requireWriteAccess: true,
+    quotaCheck: {
+      resource: 'STORAGE_MB',
+      incomingDelta: buffer.length,
+    },
+  });
 
   const documentId = generateUuidV7();
   const sanitizedFileName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');

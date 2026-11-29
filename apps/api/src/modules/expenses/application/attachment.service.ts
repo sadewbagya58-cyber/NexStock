@@ -10,10 +10,7 @@ import {
   appendAuditLog,
   generateUuidV7,
 } from '../../shared/index.js';
-import {
-  assertSubscriptionEntitlement,
-  calculateTenantStorageUsageBytes,
-} from '../../sub/index.js';
+import { assertSubscriptionEntitlement } from '../../sub/index.js';
 
 export const MAX_EXPENSE_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10 MB
 
@@ -198,25 +195,13 @@ export async function uploadExpenseAttachment(
     });
   }
 
-  const ent = await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
-  if (!ent.allowAdminOverride) {
-    const usedBytes = await calculateTenantStorageUsageBytes(trx);
-    const maxBytes = ent.limits.maxStorageMb * 1024 * 1024;
-    if (usedBytes + buffer.length > maxBytes) {
-      throw new AppError({
-        statusCode: 403,
-        errorCode: 'SUB_QUOTA_EXCEEDED',
-        title: 'Storage Quota Exceeded',
-        detail: `Uploading attachment exceeds plan storage limit of ${ent.limits.maxStorageMb} MB.`,
-        extensions: {
-          planCode: ent.planCode,
-          resource: 'STORAGE_MB',
-          usedStorageBytes: usedBytes,
-          maxStorageMb: ent.limits.maxStorageMb,
-        },
-      });
-    }
-  }
+  await assertSubscriptionEntitlement(trx, {
+    requireWriteAccess: true,
+    quotaCheck: {
+      resource: 'STORAGE_MB',
+      incomingDelta: buffer.length,
+    },
+  });
 
   const attachmentId = generateUuidV7();
   const safeFileName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');

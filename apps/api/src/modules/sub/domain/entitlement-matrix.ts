@@ -9,198 +9,256 @@ import { AppError } from '../../shared/index.js';
 export type SubscriptionFeatureMap = Readonly<Record<string, boolean>>;
 
 /**
- * Canonical Phase 10.2 Feature Entitlement Matrix per plan tier.
- * Used as authoritative baseline + fallback alongside `subscription_plans.features_json`
- * and tenant-level Enterprise `custom_features_json` overrides.
+ * Canonical Feature Entitlement Matrix per plan tier.
+ * Used as authoritative baseline + fallback alongside `subscription_plans.features_json`,
+ * tenant-level grandfathering snapshots (`locked_features_json`), and `custom_features_json`.
+ *
+ * V1 Commercial Plans:
+ * - STARTER: Online POS, Cash checkout, Core Inventory, Purchasing, Manual Waste Log, Expenses Core, Basic Reports & CSV/PDF
+ * - GROWTH: + Card/Bank/Split POS, Batch/Expiry & FEFO, Smart Pricing, Transfers, Advanced UoM, Advanced Returns, Full Credit, PWA Offline POS, Excel Exports
+ * - SCALE: + Multi-Branch Comparison, Desktop Offline POS, Serial Tracking, Credit Interest/Write-off, Multi-Currency FX, Custom Roles & Advanced Permissions
+ * - ENTERPRISE: + Custom Quotas/Capabilities, Extended Audit Retention, Access Policies
+ * - HRM stays V2-only (`hrm: false` on all V1 plans unless explicitly unlocked via Platform Admin or `NEXSTOCK_ENABLE_V2_HRM=true`).
  */
 export const STARTER_DEFAULT_FEATURES: SubscriptionFeatureMap = {
   onlinePos: true,
+  posSales: true,
+  posPaymentCash: true,
+  posPaymentCard: false,
+  posPaymentBankTransfer: false,
+  posPaymentSplit: false,
   onlineInventory: true,
+  inventoryCore: true,
+  basicStockMovementHistory: true,
+  fifoMacCosting: true,
+  basicStockAdjustments: true,
+  stockTransfers: false,
+  batchTracking: false,
+  expiryTracking: false,
+  fefoFifoAllocation: false,
+  serialTracking: false,
+  wasteLogManual: true,
+  smartPricing: false,
+  advancedPricingGovernance: false,
+  purchasingCore: true,
+  advancedPurchasing: false,
+  basicCustomerDirectory: true,
+  basicCustomerCredit: true,
+  advancedCustomerCredit: false,
+  creditAdvancedFeesWriteoff: false,
+  customerAnalytics: false,
+  expensesCore: true,
+  barcodeBasic: true,
+  barcodeFull: false,
+  advancedUom: false,
+  advancedVariableQty: false,
+  advancedPos: false,
+  advancedReturns: false,
+  multiBranchManagement: false,
+  advancedMultiBranch: false,
+  multiBranchComparison: false,
+  multiCurrency: false,
   desktopOfflinePos: false,
   mobileOfflinePos: false,
   offlineInventory: false,
   basicReports: true,
   advancedReports: false,
-  multiBranchComparison: false,
-  customReports: false,
-  customerDirectory: true,
-  customerProfiles: true,
-  customerSearch: true,
-  basicPurchaseHistory: true,
-  advancedPurchaseHistory: false,
-  basicCustomerCredit: true,
-  advancedCustomerCredit: false,
-  customerAnalytics: false,
-  apiAccess: false,
   basicCsvExport: true,
   basicPdfExport: true,
   excelExport: false,
   advancedExport: false,
-  customReportExport: false,
-  basicInventory: true,
-  fifoMacCosting: true,
-  basicStockMovementHistory: true,
-  batchTracking: true,
-  expiryTracking: true,
-  serialTracking: false,
-  fefoFifoAllocation: true,
-  advancedMovementHistory: false,
-  customInventoryFeatures: false,
-  basicPos: true,
-  advancedPos: false,
-  cashPayment: true,
-  advancedReturns: false,
-  advancedCheckout: false,
-  customPosCapabilities: false,
-  posPaymentCash: true,
-  posPaymentCard: false,
-  posPaymentBankTransfer: false,
-  posPaymentSplit: false,
-  posPaymentCustom: false,
-  barcodeFull: true,
-  supplierDirectory: true,
-  basicPurchaseOrders: true,
-  goodsReceiving: true,
-  advancedPurchasing: false,
-  supplierPerformance: false,
-  purchaseAnalytics: false,
-  customPurchaseWorkflows: false,
-  multiBranchManagement: false,
-  stockTransfers: false,
-  advancedMultiBranch: false,
-  basicStockAdjustments: true,
-  advancedStockAdjustments: false,
-  advancedAdjustmentReports: false,
-  basicUom: true,
-  advancedUom: false,
-  advancedVariableQty: false,
-  productCategoriesFull: true,
-  basicNotifications: true,
   basicAlerts: true,
-  advancedAlerts: false,
-  customNotifications: false,
-  notificationAutomation: false,
-  basicBackup: true,
-  advancedRecovery: false,
-  automatedBackup: false,
-  advancedDisasterRecovery: false,
-  basicEmployeeManagement: true,
-  basicRoles: true,
-  advancedPermissions: false,
   customRoles: false,
+  advancedPermissions: false,
+  customInventoryFeatures: false,
+  customPosCapabilities: false,
+  customPurchaseWorkflows: false,
+  customReports: false,
+  customReportExport: false,
+  auditRetentionExtended: false,
   advancedAccessPolicies: false,
-  multiCurrency: false,
+  apiAccess: false,
   hrm: false,
 };
 
-export const PROFESSIONAL_DEFAULT_FEATURES: SubscriptionFeatureMap = {
+export const GROWTH_DEFAULT_FEATURES: SubscriptionFeatureMap = {
   ...STARTER_DEFAULT_FEATURES,
-  desktopOfflinePos: true,
-  mobileOfflinePos: true,
-  offlineInventory: true,
-  advancedReports: true,
-  multiBranchComparison: true,
-  advancedPurchaseHistory: true,
-  advancedCustomerCredit: true,
-  customerAnalytics: true,
-  apiAccess: true,
-  excelExport: true,
-  advancedExport: true,
-  batchTracking: true,
-  expiryTracking: true,
-  serialTracking: true,
-  fefoFifoAllocation: true,
-  advancedMovementHistory: true,
-  advancedPos: true,
-  advancedReturns: true,
-  advancedCheckout: true,
   posPaymentCard: true,
   posPaymentBankTransfer: true,
   posPaymentSplit: true,
-  advancedPurchasing: true,
-  supplierPerformance: true,
-  purchaseAnalytics: true,
-  multiBranchManagement: true,
   stockTransfers: true,
-  advancedStockAdjustments: true,
-  advancedAdjustmentReports: true,
+  batchTracking: true,
+  expiryTracking: true,
+  fefoFifoAllocation: true,
+  smartPricing: true,
+  advancedPurchasing: true,
+  advancedCustomerCredit: true,
+  customerAnalytics: true,
+  barcodeFull: true,
   advancedUom: true,
   advancedVariableQty: true,
-  advancedAlerts: true,
-  advancedRecovery: true,
-  advancedPermissions: true,
+  advancedPos: true,
+  advancedReturns: true,
+  multiBranchManagement: true,
+  mobileOfflinePos: true,
+  offlineInventory: true,
+  advancedReports: true,
+  excelExport: true,
+  advancedExport: true,
+};
+
+export const SCALE_DEFAULT_FEATURES: SubscriptionFeatureMap = {
+  ...GROWTH_DEFAULT_FEATURES,
+  serialTracking: true,
+  advancedPricingGovernance: true,
+  creditAdvancedFeesWriteoff: true,
+  advancedMultiBranch: true,
+  multiBranchComparison: true,
   multiCurrency: true,
+  desktopOfflinePos: true,
+  customRoles: true,
+  advancedPermissions: true,
+};
+
+export const PROFESSIONAL_DEFAULT_FEATURES: SubscriptionFeatureMap = {
+  ...SCALE_DEFAULT_FEATURES,
 };
 
 export const ENTERPRISE_DEFAULT_FEATURES: SubscriptionFeatureMap = {
-  ...PROFESSIONAL_DEFAULT_FEATURES,
-  customReports: true,
-  customReportExport: true,
+  ...SCALE_DEFAULT_FEATURES,
   customInventoryFeatures: true,
   customPosCapabilities: true,
-  posPaymentCustom: true,
   customPurchaseWorkflows: true,
-  advancedMultiBranch: true,
-  customNotifications: true,
-  notificationAutomation: true,
-  automatedBackup: true,
-  advancedDisasterRecovery: true,
-  customRoles: true,
+  customReports: true,
+  customReportExport: true,
+  auditRetentionExtended: true,
   advancedAccessPolicies: true,
+  apiAccess: true,
+  hrm: false,
 };
 
-export function resolveBaselineFeaturesForPlanCode(planCode: string): SubscriptionFeatureMap {
+export const FEATURE_MIN_PLAN_MAP: Readonly<Record<string, 'STARTER' | 'GROWTH' | 'SCALE' | 'ENTERPRISE'>> = {
+  // Starter
+  onlinePos: 'STARTER',
+  posSales: 'STARTER',
+  posPaymentCash: 'STARTER',
+  onlineInventory: 'STARTER',
+  inventoryCore: 'STARTER',
+  basicStockMovementHistory: 'STARTER',
+  fifoMacCosting: 'STARTER',
+  basicStockAdjustments: 'STARTER',
+  wasteLogManual: 'STARTER',
+  purchasingCore: 'STARTER',
+  basicCustomerDirectory: 'STARTER',
+  basicCustomerCredit: 'STARTER',
+  expensesCore: 'STARTER',
+  barcodeBasic: 'STARTER',
+  basicReports: 'STARTER',
+  basicCsvExport: 'STARTER',
+  basicPdfExport: 'STARTER',
+  basicAlerts: 'STARTER',
+  // Growth
+  posPaymentCard: 'GROWTH',
+  posPaymentBankTransfer: 'GROWTH',
+  posPaymentSplit: 'GROWTH',
+  stockTransfers: 'GROWTH',
+  batchTracking: 'GROWTH',
+  expiryTracking: 'GROWTH',
+  fefoFifoAllocation: 'GROWTH',
+  smartPricing: 'GROWTH',
+  advancedPurchasing: 'GROWTH',
+  advancedCustomerCredit: 'GROWTH',
+  customerAnalytics: 'GROWTH',
+  barcodeFull: 'GROWTH',
+  advancedUom: 'GROWTH',
+  advancedVariableQty: 'GROWTH',
+  advancedPos: 'GROWTH',
+  advancedReturns: 'GROWTH',
+  multiBranchManagement: 'GROWTH',
+  mobileOfflinePos: 'GROWTH',
+  offlineInventory: 'GROWTH',
+  advancedReports: 'GROWTH',
+  excelExport: 'GROWTH',
+  advancedExport: 'GROWTH',
+  // Scale
+  serialTracking: 'SCALE',
+  advancedPricingGovernance: 'SCALE',
+  creditAdvancedFeesWriteoff: 'SCALE',
+  advancedMultiBranch: 'SCALE',
+  multiBranchComparison: 'SCALE',
+  multiCurrency: 'SCALE',
+  desktopOfflinePos: 'SCALE',
+  customRoles: 'SCALE',
+  advancedPermissions: 'SCALE',
+  // Enterprise
+  customInventoryFeatures: 'ENTERPRISE',
+  customPosCapabilities: 'ENTERPRISE',
+  customPurchaseWorkflows: 'ENTERPRISE',
+  customReports: 'ENTERPRISE',
+  customReportExport: 'ENTERPRISE',
+  auditRetentionExtended: 'ENTERPRISE',
+  advancedAccessPolicies: 'ENTERPRISE',
+  apiAccess: 'ENTERPRISE',
+};
+
+export function getDefaultFeaturesForPlan(planCode: string): SubscriptionFeatureMap {
   const code = planCode.trim().toUpperCase();
   if (code === 'ENTERPRISE') return ENTERPRISE_DEFAULT_FEATURES;
-  if (code === 'PROFESSIONAL' || code === 'GROWTH') return PROFESSIONAL_DEFAULT_FEATURES;
+  if (code === 'SCALE') return SCALE_DEFAULT_FEATURES;
+  if (code === 'PROFESSIONAL') return PROFESSIONAL_DEFAULT_FEATURES;
+  if (code === 'GROWTH') return GROWTH_DEFAULT_FEATURES;
   return STARTER_DEFAULT_FEATURES;
+}
+
+function parseJsonBooleanRecord(raw: unknown): Record<string, boolean> {
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      obj = null;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return {};
+  }
+  const out: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (typeof v === 'boolean') {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 export function mergePlanAndCustomFeatures(params: {
   readonly planCode: string;
-  readonly rawPlanFeaturesJson: unknown;
+  readonly rawPlanFeaturesJson?: unknown;
+  readonly rawLockedFeaturesJson?: unknown;
   readonly rawCustomFeaturesJson?: unknown;
-  readonly allowV2HrmFlag?: boolean;
-}): Record<string, boolean> {
-  const baseline = { ...resolveBaselineFeaturesForPlanCode(params.planCode) };
-  const parseJsonObj = (raw: unknown): Record<string, unknown> => {
-    if (!raw) return {};
-    if (typeof raw === 'string') {
-      try {
-        return JSON.parse(raw) as Record<string, unknown>;
-      } catch {
-        return {};
-      }
-    }
-    return typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+}): SubscriptionFeatureMap {
+  const defaults = getDefaultFeaturesForPlan(params.planCode);
+  const planFlags = parseJsonBooleanRecord(params.rawPlanFeaturesJson);
+  const lockedFlags = parseJsonBooleanRecord(params.rawLockedFeaturesJson);
+  const customFlags = parseJsonBooleanRecord(params.rawCustomFeaturesJson);
+  return {
+    ...defaults,
+    ...planFlags,
+    ...lockedFlags,
+    ...customFlags,
   };
-
-  const planObj = parseJsonObj(params.rawPlanFeaturesJson);
-  const customObj = parseJsonObj(params.rawCustomFeaturesJson);
-  const combined: Record<string, boolean> = { ...baseline };
-
-  for (const [k, v] of Object.entries(planObj)) {
-    if (typeof v === 'boolean') combined[k] = v;
-  }
-  for (const [k, v] of Object.entries(customObj)) {
-    if (typeof v === 'boolean') combined[k] = v;
-  }
-
-  const isV2Hrm =
-    params.allowV2HrmFlag ?? process.env.NEXSTOCK_ENABLE_V2_HRM === 'true';
-  combined.hrm = Boolean(isV2Hrm || planObj.hrm || customObj.hrm);
-  return combined;
 }
 
 export const PLAN_RANK_ORDER: Readonly<Record<string, number>> = {
   STARTER: 1,
-  PROFESSIONAL: 2,
   GROWTH: 2,
-  ENTERPRISE: 3,
+  PROFESSIONAL: 2,
+  SCALE: 3,
+  ENTERPRISE: 4,
 };
 
 /**
- * Valid explicit Phase 10.3 lifecycle state transitions.
+ * Valid explicit lifecycle state transitions.
  */
 export const VALID_SUBSCRIPTION_TRANSITIONS: Readonly<
   Record<SubscriptionStatus, ReadonlySet<SubscriptionStatus>>
@@ -337,8 +395,8 @@ export function divideAndRoundHalfUpBigInt(
 
 /**
  * Deterministic Fixed-Point Subscription Pricing & Proration Calculator (0 floating point).
- * Supports Monthly/Annual billing, configurable annual discount (e.g. 15%),
- * hybrid extra branch pricing, and remaining-days proration.
+ * Supports Monthly/Annual billing (15% default annual discount), regional currencies (LKR/USD),
+ * hybrid extra branch pricing, remaining-days branch proration, and upgrade unused-period credit.
  */
 export function calculateSubscriptionQuote(params: {
   readonly planCode: string;
@@ -353,6 +411,7 @@ export function calculateSubscriptionQuote(params: {
   readonly prorateBranchDaysRemaining?: number | undefined;
   readonly prorateCycleTotalDays?: number | undefined;
   readonly customMonthlyPriceOverride?: string | null | undefined;
+  readonly creditAppliedAmount?: string | null | undefined;
 }): SubscriptionPricingQuoteResponse {
   const currency = params.currencyCode.trim().toUpperCase();
   const baseStr =
@@ -399,7 +458,17 @@ export function calculateSubscriptionQuote(params: {
     );
   }
 
-  const totalDueNowMicro = planNetMicro + proratedBranchMicro;
+  let creditMicro = 0n;
+  if (params.creditAppliedAmount) {
+    creditMicro = Money.fromDecimalString(
+      params.creditAppliedAmount,
+      currency,
+    ).toMinorUnits();
+  }
+
+  const grossDueNowMicro = planNetMicro + proratedBranchMicro;
+  const totalDueNowMicro =
+    grossDueNowMicro > creditMicro ? grossDueNowMicro - creditMicro : 0n;
   const recurringNextCycleMicro = planNetMicro + extraFullCycleMicro;
 
   const fmt = (micro: bigint) =>
@@ -422,6 +491,7 @@ export function calculateSubscriptionQuote(params: {
       : null,
     additionalBranchCycleAmount: fmt(extraFullCycleMicro),
     proratedAdditionalBranchAmount: fmt(proratedBranchMicro),
+    creditAppliedAmount: fmt(creditMicro),
     totalDueNow: fmt(totalDueNowMicro),
     recurringNextCycleTotal: fmt(recurringNextCycleMicro),
   };

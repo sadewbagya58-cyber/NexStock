@@ -1,11 +1,14 @@
 import type {
   CalculateSubscriptionPricingRequest,
+  CancelSubscriptionRequest,
+  EnterpriseEnquiryResponse,
   OnlineGatewayCheckoutRequest,
   OnlineGatewayWebhookRequest,
   PaymentSubmissionStatus,
   PurchaseBranchAddonRequest,
   ScheduleDowngradeRequest,
   StartFreeTrialRequest,
+  SubmitEnterpriseEnquiryRequest,
   SubmitManualBankTransferRequest,
   SubscriptionBankSettingsResponse,
   SubscriptionBillingCycle,
@@ -13,6 +16,7 @@ import type {
   SubscriptionNotificationSeverity,
   SubscriptionPaymentSubmissionResponse,
   SubscriptionPlanCatalogItem,
+  SubscriptionPlanPriceItem,
   SubscriptionPricingQuoteResponse,
   SubscriptionUsageSummary,
   UpdatePlatformBankSettingsRequest,
@@ -34,13 +38,18 @@ import {
   PLAN_RANK_ORDER,
   assertValidLifecycleTransition,
   calculateSubscriptionQuote,
+  divideAndRoundHalfUpBigInt,
   mergePlanAndCustomFeatures,
 } from '../domain/entitlement-matrix.js';
 import {
   type OnlineGatewayProviderCode,
   getOnlineGatewayAdapter,
 } from '../domain/payment-gateway.port.js';
-import { getTenantSubscriptionEntitlement } from './sub.service.js';
+import {
+  getAuthoritativeResourceUsage,
+  getTenantSubscriptionEntitlement,
+  lockTenantSubscriptionForQuota,
+} from './sub.service.js';
 
 const MAX_PROOF_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -79,49 +88,126 @@ function detectAndValidateProofBytes(buffer: Buffer, mimeType: string): boolean 
   return false;
 }
 
-function mapPlanCatalogItem(row: {
-  id: string;
-  code: string;
-  name: string;
-  description: string;
-  display_order: number;
-  is_public: boolean;
-  is_custom_pricing: boolean;
-  max_branches: number;
-  max_warehouses: number;
-  max_registers: number;
-  max_users: number;
-  max_products: number;
-  max_storage_mb: number;
-  monthly_price_amount: string;
-  annual_discount_pct: string;
-  additional_branch_monthly_fee: string | null;
-  currency_code: string;
-  trial_days: number;
-  support_level: string;
-  features_json: unknown;
-  version: number;
-}): SubscriptionPlanCatalogItem {
+function buildRegionalPriceItem(params: {
+  readonly code: string;
+  readonly name: string;
+  readonly isCustomPricing: boolean;
+  readonly currencyCode: string;
+  readonly monthlyPriceAmount: string;
+  readonly annualDiscountPct: string;
+  readonly additionalBranchMonthlyFee: string | null;
+  readonly isStartingFrom: boolean;
+}): SubscriptionPlanPriceItem {
   const quoteAnnual = calculateSubscriptionQuote({
-    planCode: row.code,
-    planName: row.name,
-    currencyCode: row.currency_code,
-    isCustomPricing: row.is_custom_pricing,
-    monthlyPriceAmount: row.monthly_price_amount,
-    annualDiscountPct: row.annual_discount_pct,
-    additionalBranchMonthlyFee: row.additional_branch_monthly_fee,
+    planCode: params.code,
+    planName: params.name,
+    currencyCode: params.currencyCode,
+    isCustomPricing: params.isCustomPricing,
+    monthlyPriceAmount: params.monthlyPriceAmount,
+    annualDiscountPct: params.annualDiscountPct,
+    additionalBranchMonthlyFee: params.additionalBranchMonthlyFee,
     billingCycle: 'ANNUAL',
   });
-
   const annualTotalMoney = Money.fromDecimalString(
     quoteAnnual.planCycleNetAmount,
-    row.currency_code,
+    params.currencyCode,
   );
   const effectiveMonthlyMicro = annualTotalMoney.toMinorUnits() / 12n;
   const effectiveMonthlyStr = Money.fromMinorUnits(
     effectiveMonthlyMicro,
-    row.currency_code,
+    params.currencyCode,
   ).toDecimalString();
+
+  return {
+    currencyCode: params.currencyCode,
+    monthlyPriceAmount: Money.fromDecimalString(
+      params.monthlyPriceAmount,
+      params.currencyCode,
+    ).toDecimalString(),
+    annualDiscountPct: String(params.annualDiscountPct),
+    annualTotalAmount: quoteAnnual.planCycleNetAmount,
+    annualMonthlyEquivalent: effectiveMonthlyStr,
+    annualSavingsAmount: quoteAnnual.annualDiscountAmount,
+    additionalBranchMonthlyFee: params.additionalBranchMonthlyFee
+      ? Money.fromDecimalString(
+          params.additionalBranchMonthlyFee,
+          params.currencyCode,
+        ).toDecimalString()
+      : null,
+    isStartingFrom: params.isStartingFrom,
+  };
+}
+
+function mapPlanCatalogItem(
+  row: {
+    id: string;
+    code: string;
+    name: string;
+    description: string;
+    display_order: number;
+    is_public: boolean;
+    is_custom_pricing: boolean;
+    max_branches: number;
+    max_warehouses: number;
+    max_registers: number;
+    max_users: number;
+    max_products: number;
+    max_storage_mb: number;
+    monthly_price_amount: string;
+    annual_discount_pct: string;
+    additional_branch_monthly_fee: string | null;
+    currency_code: string;
+    trial_days: number;
+    support_level: string;
+    features_json: unknown;
+    version: number;
+  },
+  priceRows: readonly {
+    plan_id: string;
+    currency_code: string;
+    monthly_price_amount: string;
+    annual_discount_pct: string;
+    additional_branch_monthly_fee: string | null;
+    is_starting_from: boolean;
+  }[] = [],
+  preferredCurrencyCode?: string,
+): SubscriptionPlanCatalogItem {
+  const regionalPrices: SubscriptionPlanPriceItem[] = priceRows
+    .filter((p) => p.plan_id === row.id)
+    .map((p) =>
+      buildRegionalPriceItem({
+        code: row.code,
+        name: row.name,
+        isCustomPricing: row.is_custom_pricing,
+        currencyCode: p.currency_code.trim().toUpperCase(),
+        monthlyPriceAmount: String(p.monthly_price_amount),
+        annualDiscountPct: String(p.annual_discount_pct),
+        additionalBranchMonthlyFee: p.additional_branch_monthly_fee
+          ? String(p.additional_branch_monthly_fee)
+          : null,
+        isStartingFrom: Boolean(p.is_starting_from),
+      }),
+    );
+
+  const normalizedPref = preferredCurrencyCode?.trim().toUpperCase();
+  const matchedPrice =
+    (normalizedPref
+      ? regionalPrices.find((p) => p.currencyCode === normalizedPref)
+      : undefined) ??
+    regionalPrices.find((p) => p.currencyCode === row.currency_code.trim().toUpperCase());
+
+  const activePrice =
+    matchedPrice ??
+    buildRegionalPriceItem({
+      code: row.code,
+      name: row.name,
+      isCustomPricing: row.is_custom_pricing,
+      currencyCode: row.currency_code.trim().toUpperCase(),
+      monthlyPriceAmount: row.monthly_price_amount,
+      annualDiscountPct: String(row.annual_discount_pct),
+      additionalBranchMonthlyFee: row.additional_branch_monthly_fee,
+      isStartingFrom: row.is_custom_pricing,
+    });
 
   return {
     id: row.id,
@@ -131,21 +217,13 @@ function mapPlanCatalogItem(row: {
     displayOrder: row.display_order,
     isPublic: row.is_public,
     isCustomPricing: row.is_custom_pricing,
-    currencyCode: row.currency_code,
-    monthlyPriceAmount: Money.fromDecimalString(
-      row.monthly_price_amount,
-      row.currency_code,
-    ).toDecimalString(),
-    annualDiscountPct: String(row.annual_discount_pct),
-    annualTotalAmount: quoteAnnual.planCycleNetAmount,
-    annualMonthlyEquivalent: effectiveMonthlyStr,
-    annualSavingsAmount: quoteAnnual.annualDiscountAmount,
-    additionalBranchMonthlyFee: row.additional_branch_monthly_fee
-      ? Money.fromDecimalString(
-          row.additional_branch_monthly_fee,
-          row.currency_code,
-        ).toDecimalString()
-      : null,
+    currencyCode: activePrice.currencyCode,
+    monthlyPriceAmount: activePrice.monthlyPriceAmount,
+    annualDiscountPct: activePrice.annualDiscountPct,
+    annualTotalAmount: activePrice.annualTotalAmount,
+    annualMonthlyEquivalent: activePrice.annualMonthlyEquivalent,
+    annualSavingsAmount: activePrice.annualSavingsAmount,
+    additionalBranchMonthlyFee: activePrice.additionalBranchMonthlyFee,
     trialDays: row.trial_days,
     supportLevel: row.support_level,
     limits: {
@@ -160,6 +238,8 @@ function mapPlanCatalogItem(row: {
       planCode: row.code,
       rawPlanFeaturesJson: row.features_json,
     }),
+    regionalPrices: regionalPrices.length > 0 ? regionalPrices : [activePrice],
+    isStartingFrom: activePrice.isStartingFrom || row.is_custom_pricing,
     version: row.version,
   };
 }
@@ -167,6 +247,7 @@ function mapPlanCatalogItem(row: {
 export async function listSubscriptionPlans(
   db: Transaction<NexStockDatabase>,
   includeHidden = false,
+  currencyCode?: string,
 ): Promise<SubscriptionPlanCatalogItem[]> {
   let q = db
     .selectFrom('subscription_plans')
@@ -177,8 +258,11 @@ export async function listSubscriptionPlans(
     q = q.where('is_public', '=', true);
   }
 
-  const rows = await q.orderBy('display_order', 'asc').execute();
-  return rows.map(mapPlanCatalogItem);
+  const [rows, priceRows] = await Promise.all([
+    q.orderBy('display_order', 'asc').execute(),
+    db.selectFrom('subscription_plan_prices').selectAll().execute(),
+  ]);
+  return rows.map((row) => mapPlanCatalogItem(row, priceRows, currencyCode));
 }
 
 export async function calculateServerSubscriptionPricing(
@@ -201,14 +285,32 @@ export async function calculateServerSubscriptionPricing(
     });
   }
 
+  const targetCurrency = (input.currencyCode ?? plan.currency_code)
+    .trim()
+    .toUpperCase();
+  const priceRow = await db
+    .selectFrom('subscription_plan_prices')
+    .selectAll()
+    .where('plan_id', '=', plan.id)
+    .where('currency_code', '=', targetCurrency)
+    .executeTakeFirst();
+
   return calculateSubscriptionQuote({
     planCode: plan.code,
     planName: plan.name,
-    currencyCode: plan.currency_code,
+    currencyCode: priceRow ? priceRow.currency_code.trim().toUpperCase() : plan.currency_code,
     isCustomPricing: plan.is_custom_pricing,
-    monthlyPriceAmount: plan.monthly_price_amount,
-    annualDiscountPct: String(plan.annual_discount_pct),
-    additionalBranchMonthlyFee: plan.additional_branch_monthly_fee,
+    monthlyPriceAmount: priceRow
+      ? String(priceRow.monthly_price_amount)
+      : plan.monthly_price_amount,
+    annualDiscountPct: String(
+      priceRow ? priceRow.annual_discount_pct : plan.annual_discount_pct,
+    ),
+    additionalBranchMonthlyFee: priceRow
+      ? priceRow.additional_branch_monthly_fee
+        ? String(priceRow.additional_branch_monthly_fee)
+        : null
+      : plan.additional_branch_monthly_fee,
     billingCycle: input.billingCycle,
     additionalBranchCount: input.additionalBranchCount,
     prorateBranchDaysRemaining: input.prorateBranchDaysRemaining,
@@ -217,9 +319,14 @@ export async function calculateServerSubscriptionPricing(
   });
 }
 
-export async function calculateTenantStorageUsageBytes(
+export async function calculateTenantStorageBreakdown(
   trx: TenantTransactionContext,
-): Promise<number> {
+): Promise<{
+  readonly productImagesBytes: number;
+  readonly employeeDocumentsBytes: number;
+  readonly expenseAttachmentsBytes: number;
+  readonly totalBytes: number;
+}> {
   const [prodImgSum, empDocSum, expAttachSum] = await Promise.all([
     trx.db
       .selectFrom('product_media_assets')
@@ -238,10 +345,26 @@ export async function calculateTenantStorageUsageBytes(
       .executeTakeFirst(),
   ]);
 
-  const b1 = Number.parseInt(String(prodImgSum?.total_bytes ?? '0'), 10) || 0;
-  const b2 = Number.parseInt(String(empDocSum?.total_bytes ?? '0'), 10) || 0;
-  const b3 = Number.parseInt(String(expAttachSum?.total_bytes ?? '0'), 10) || 0;
-  return b1 + b2 + b3;
+  const productImagesBytes =
+    Number.parseInt(String(prodImgSum?.total_bytes ?? '0'), 10) || 0;
+  const employeeDocumentsBytes =
+    Number.parseInt(String(empDocSum?.total_bytes ?? '0'), 10) || 0;
+  const expenseAttachmentsBytes =
+    Number.parseInt(String(expAttachSum?.total_bytes ?? '0'), 10) || 0;
+  return {
+    productImagesBytes,
+    employeeDocumentsBytes,
+    expenseAttachmentsBytes,
+    totalBytes:
+      productImagesBytes + employeeDocumentsBytes + expenseAttachmentsBytes,
+  };
+}
+
+export async function calculateTenantStorageUsageBytes(
+  trx: TenantTransactionContext,
+): Promise<number> {
+  const breakdown = await calculateTenantStorageBreakdown(trx);
+  return breakdown.totalBytes;
 }
 
 export async function getTenantSubscriptionUsage(
@@ -250,31 +373,59 @@ export async function getTenantSubscriptionUsage(
 ): Promise<SubscriptionUsageSummary> {
   const ent = await getTenantSubscriptionEntitlement(trx);
 
-  const [branchRows, memberRows, productRows, usedStorageBytes] =
-    await Promise.all([
-      trx.db
-        .selectFrom('branches')
-        .select(['id'])
-        .where('tenant_id', '=', trx.tenantId)
-        .where('is_active', '=', true)
-        .execute(),
-      trx.db
-        .selectFrom('tenant_memberships')
-        .select(['user_id'])
-        .where('tenant_id', '=', trx.tenantId)
-        .where('status', '=', 'ACTIVE')
-        .execute(),
-      trx.db
-        .selectFrom('products')
-        .select(['id'])
-        .where('tenant_id', '=', trx.tenantId)
-        .where('status', '!=', 'ARCHIVED')
-        .execute(),
-      calculateTenantStorageUsageBytes(trx),
-    ]);
+  const [
+    branchRows,
+    warehouseRows,
+    registerRows,
+    memberRows,
+    productRows,
+    storageBreakdown,
+  ] = await Promise.all([
+    trx.db
+      .selectFrom('branches')
+      .select(['id'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('is_active', '=', true)
+      .execute(),
+    trx.db
+      .selectFrom('warehouses')
+      .select(['id', 'code'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('is_active', '=', true)
+      .execute(),
+    trx.db
+      .selectFrom('pos_registers')
+      .select(['id'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('is_active', '=', true)
+      .execute(),
+    trx.db
+      .selectFrom('tenant_memberships')
+      .select(['user_id'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('status', '=', 'ACTIVE')
+      .execute(),
+    trx.db
+      .selectFrom('products')
+      .select(['id'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('status', '!=', 'ARCHIVED')
+      .execute(),
+    calculateTenantStorageBreakdown(trx),
+  ]);
 
-  // Distinct user_id across all branches
   const distinctUsers = new Set(memberRows.map((m) => m.user_id)).size;
+  const nonAutoDefaultWarehouses = warehouseRows.filter(
+    (w) => !(w.code.startsWith('WH-') && w.code.endsWith('-DEF')),
+  ).length;
+  const maxStorageBytes = Math.max(1, ent.limits.maxStorageMb * 1024 * 1024);
+  const remainingStorageBytes = Math.max(
+    0,
+    maxStorageBytes - storageBreakdown.totalBytes,
+  );
+  const storageUsagePct = Number(
+    Math.min(100, (storageBreakdown.totalBytes / maxStorageBytes) * 100).toFixed(2),
+  );
 
   const dayMs = 86_400_000;
   const trialDaysRemaining =
@@ -295,22 +446,39 @@ export async function getTenantSubscriptionUsage(
     planName: ent.planName,
     status: ent.status,
     billingCycle: ent.billingCycle,
+    billingCurrencyCode: ent.billingCurrencyCode,
     includedBranches: ent.limits.includedBranches,
     additionalBranchSlots: ent.additionalBranchSlots,
     effectiveMaxBranches: ent.limits.maxBranches,
     activeBranchesCount: branchRows.length,
+    maxWarehouses: ent.limits.maxWarehouses,
+    activeWarehousesCount: nonAutoDefaultWarehouses,
+    maxRegisters: ent.limits.maxRegisters,
+    activeRegistersCount: registerRows.length,
     maxUsers: ent.limits.maxUsers,
     distinctActiveUsersCount: distinctUsers,
     maxProducts: ent.limits.maxProducts,
     distinctProductsCount: productRows.length,
     maxStorageMb: ent.limits.maxStorageMb,
-    usedStorageBytes,
-    usedStorageMb: (usedStorageBytes / (1024 * 1024)).toFixed(2),
+    usedStorageBytes: storageBreakdown.totalBytes,
+    usedStorageMb: (storageBreakdown.totalBytes / (1024 * 1024)).toFixed(2),
+    remainingStorageBytes,
+    storageUsagePct,
+    storageBreakdown: {
+      productImagesBytes: storageBreakdown.productImagesBytes,
+      employeeDocumentsBytes: storageBreakdown.employeeDocumentsBytes,
+      expenseAttachmentsBytes: storageBreakdown.expenseAttachmentsBytes,
+    },
     trialStartedAt: ent.trialStartedAt,
     trialEndsAt: ent.trialEndsAt,
     trialDaysRemaining,
     gracePeriodEndsAt: ent.gracePeriodEndsAt,
     graceDaysRemaining,
+    cancelAtPeriodEnd: ent.cancelAtPeriodEnd,
+    cancelledAt: ent.cancelledAt,
+    isGrandfathered: ent.isGrandfathered,
+    grandfatheredPlanCode: ent.grandfatheredPlanCode,
+    lockedMonthlyPrice: ent.lockedMonthlyPrice,
     scheduledDowngradePlanCode: ent.scheduledDowngradePlanCode,
     scheduledDowngradeBillingCycle: ent.scheduledDowngradeBillingCycle,
     scheduledDowngradeEffectiveAt: ent.scheduledDowngradeEffectiveAt,
@@ -401,6 +569,40 @@ function generateSubInvoiceNumber(): string {
   return `SUB-${d}-${rand}`;
 }
 
+async function resolvePlanCurrencyPrice(
+  trx: TenantTransactionContext,
+  plan: {
+    id: string;
+    currency_code: string;
+    monthly_price_amount: string;
+    annual_discount_pct: string;
+    additional_branch_monthly_fee: string | null;
+  },
+  currencyCode: string,
+) {
+  const cur = currencyCode.trim().toUpperCase();
+  const priceRow = await trx.db
+    .selectFrom('subscription_plan_prices')
+    .selectAll()
+    .where('plan_id', '=', plan.id)
+    .where('currency_code', '=', cur)
+    .executeTakeFirst();
+  return {
+    currencyCode: priceRow ? priceRow.currency_code.trim().toUpperCase() : plan.currency_code,
+    monthlyPriceAmount: priceRow
+      ? String(priceRow.monthly_price_amount)
+      : plan.monthly_price_amount,
+    annualDiscountPct: String(
+      priceRow ? priceRow.annual_discount_pct : plan.annual_discount_pct,
+    ),
+    additionalBranchMonthlyFee: priceRow
+      ? priceRow.additional_branch_monthly_fee
+        ? String(priceRow.additional_branch_monthly_fee)
+        : null
+      : plan.additional_branch_monthly_fee,
+  };
+}
+
 /**
  * Initiates a server-calculated upgrade or trial conversion checkout invoice.
  * CRITICAL: Never upgrades plan or activates paid subscription until payment is verified!
@@ -428,7 +630,13 @@ export async function createSubscriptionCheckoutInvoice(
 
   const subRow = await trx.db
     .selectFrom('tenant_subscriptions')
-    .select(['custom_monthly_price', 'additional_branch_slots'])
+    .select([
+      'custom_monthly_price',
+      'additional_branch_slots',
+      'billing_currency_code',
+      'is_grandfathered',
+      'locked_monthly_price',
+    ])
     .where('tenant_id', '=', trx.tenantId)
     .where('id', '=', ent.subscriptionId)
     .executeTakeFirst();
@@ -436,30 +644,102 @@ export async function createSubscriptionCheckoutInvoice(
   if (targetPlan.is_custom_pricing && !subRow?.custom_monthly_price) {
     throw new AppError({
       statusCode: 422,
-      errorCode: 'ERR_VALIDATION_FAILED',
+      errorCode: 'SUB_ENTERPRISE_CONTACT_REQUIRED',
       title: 'Custom Enterprise Quote Required',
       detail:
-        'Enterprise plans require custom commercial pricing configured by Platform Administration.',
+        'Enterprise plans require a custom commercial agreement configured by Platform Administration. Submit an Enterprise enquiry to request a tailored quote.',
+      extensions: {
+        targetPlanCode: targetPlan.code,
+        contactSalesRequired: true,
+      },
     });
   }
+
+  const tenantCurrency = (
+    subRow?.billing_currency_code ?? ent.billingCurrencyCode ?? 'LKR'
+  )
+    .trim()
+    .toUpperCase();
+  const targetPrice = await resolvePlanCurrencyPrice(trx, targetPlan, tenantCurrency);
 
   const branchAddonQty =
     input.additionalBranchCount ?? subRow?.additional_branch_slots ?? 0;
 
+  const now = new Date();
+  const isPaidUpgrade =
+    ent.status === 'ACTIVE' &&
+    (PLAN_RANK_ORDER[targetPlan.code] ?? 0) > (PLAN_RANK_ORDER[ent.planCode] ?? 0);
+
+  let creditAppliedStr: string | undefined;
+  if (isPaidUpgrade) {
+    const periodStartMs = new Date(ent.currentPeriodStart).getTime();
+    const periodEndMs = new Date(ent.currentPeriodEnd).getTime();
+    if (periodEndMs > now.getTime() && periodEndMs > periodStartMs) {
+      const currentPlan = await trx.db
+        .selectFrom('subscription_plans')
+        .selectAll()
+        .where('id', '=', ent.planId)
+        .executeTakeFirst();
+      if (currentPlan) {
+        const curPrice = await resolvePlanCurrencyPrice(
+          trx,
+          currentPlan,
+          tenantCurrency,
+        );
+        const currentQuote = calculateSubscriptionQuote({
+          planCode: currentPlan.code,
+          planName: currentPlan.name,
+          currencyCode: curPrice.currencyCode,
+          isCustomPricing: currentPlan.is_custom_pricing,
+          monthlyPriceAmount: curPrice.monthlyPriceAmount,
+          annualDiscountPct: curPrice.annualDiscountPct,
+          additionalBranchMonthlyFee: curPrice.additionalBranchMonthlyFee,
+          billingCycle: ent.billingCycle,
+          additionalBranchCount: subRow?.additional_branch_slots ?? 0,
+          customMonthlyPriceOverride: subRow?.is_grandfathered
+            ? subRow.locked_monthly_price
+            : subRow?.custom_monthly_price ?? null,
+        });
+        const totalCycleDays = BigInt(
+          Math.max(1, Math.ceil((periodEndMs - periodStartMs) / 86_400_000)),
+        );
+        const remainingDays = BigInt(
+          Math.max(0, Math.floor((periodEndMs - now.getTime()) / 86_400_000)),
+        );
+        if (remainingDays > 0n) {
+          const paidCycleMicro = Money.fromDecimalString(
+            currentQuote.recurringNextCycleTotal,
+            tenantCurrency,
+          ).toMinorUnits();
+          const unusedCreditMicro = divideAndRoundHalfUpBigInt(
+            paidCycleMicro * remainingDays,
+            totalCycleDays,
+          );
+          if (unusedCreditMicro > 0n) {
+            creditAppliedStr = Money.fromMinorUnits(
+              unusedCreditMicro,
+              tenantCurrency,
+            ).toDecimalString();
+          }
+        }
+      }
+    }
+  }
+
   const quote = calculateSubscriptionQuote({
     planCode: targetPlan.code,
     planName: targetPlan.name,
-    currencyCode: targetPlan.currency_code,
+    currencyCode: targetPrice.currencyCode,
     isCustomPricing: targetPlan.is_custom_pricing,
-    monthlyPriceAmount: targetPlan.monthly_price_amount,
-    annualDiscountPct: String(targetPlan.annual_discount_pct),
-    additionalBranchMonthlyFee: targetPlan.additional_branch_monthly_fee,
+    monthlyPriceAmount: targetPrice.monthlyPriceAmount,
+    annualDiscountPct: targetPrice.annualDiscountPct,
+    additionalBranchMonthlyFee: targetPrice.additionalBranchMonthlyFee,
     billingCycle: input.billingCycle,
     additionalBranchCount: branchAddonQty,
     customMonthlyPriceOverride: subRow?.custom_monthly_price ?? null,
+    creditAppliedAmount: creditAppliedStr,
   });
 
-  const now = new Date();
   const dueDate = new Date(now.getTime() + 7 * 86_400_000)
     .toISOString()
     .slice(0, 10);
@@ -490,6 +770,8 @@ export async function createSubscriptionCheckoutInvoice(
       discount_amount: quote.annualDiscountAmount,
       addon_amount: quote.additionalBranchCycleAmount,
       proration_amount: quote.proratedAdditionalBranchAmount,
+      credit_applied_amount:
+        quote.creditAppliedAmount ?? Money.zero(quote.currencyCode).toDecimalString(),
       notes: input.notes ?? null,
       total_amount: quote.totalDueNow,
       amount_paid: Money.zero(quote.currencyCode).toDecimalString(),
@@ -539,10 +821,21 @@ export async function scheduleSubscriptionDowngrade(
   trx: TenantTransactionContext,
   input: ScheduleDowngradeRequest,
 ) {
+  await lockTenantSubscriptionForQuota(trx);
   const ent = await getTenantSubscriptionEntitlement(trx);
   const targetPlan = await trx.db
     .selectFrom('subscription_plans')
-    .select(['id', 'code', 'name'])
+    .select([
+      'id',
+      'code',
+      'name',
+      'max_branches',
+      'max_warehouses',
+      'max_registers',
+      'max_users',
+      'max_products',
+      'max_storage_mb',
+    ])
     .where('code', '=', input.targetPlanCode)
     .where('is_active', '=', true)
     .executeTakeFirst();
@@ -564,6 +857,91 @@ export async function scheduleSubscriptionDowngrade(
       errorCode: 'ERR_VALIDATION_FAILED',
       title: 'Use Upgrade Checkout For Higher Tiers',
       detail: `"${targetPlan.name}" is higher tier than "${ent.planName}". Use upgrade checkout instead.`,
+    });
+  }
+
+  // Validate active resource usage fits within target plan limits before allowing downgrade
+  const [
+    activeBranches,
+    activeWarehouses,
+    activeRegisters,
+    activeUsers,
+    activeProducts,
+    usedStorageBytes,
+  ] = await Promise.all([
+    getAuthoritativeResourceUsage(trx, 'BRANCH'),
+    getAuthoritativeResourceUsage(trx, 'WAREHOUSE'),
+    getAuthoritativeResourceUsage(trx, 'REGISTER'),
+    getAuthoritativeResourceUsage(trx, 'USER'),
+    getAuthoritativeResourceUsage(trx, 'PRODUCT'),
+    getAuthoritativeResourceUsage(trx, 'STORAGE_MB'),
+  ]);
+
+  const overLimitResources: Array<{
+    resource: string;
+    currentUsage: number | string;
+    targetLimit: number | string;
+  }> = [];
+
+  if (activeBranches > targetPlan.max_branches) {
+    overLimitResources.push({
+      resource: 'BRANCH',
+      currentUsage: activeBranches,
+      targetLimit: targetPlan.max_branches,
+    });
+  }
+  if (activeWarehouses > targetPlan.max_warehouses) {
+    overLimitResources.push({
+      resource: 'WAREHOUSE',
+      currentUsage: activeWarehouses,
+      targetLimit: targetPlan.max_warehouses,
+    });
+  }
+  if (activeRegisters > targetPlan.max_registers) {
+    overLimitResources.push({
+      resource: 'REGISTER',
+      currentUsage: activeRegisters,
+      targetLimit: targetPlan.max_registers,
+    });
+  }
+  if (activeUsers > targetPlan.max_users) {
+    overLimitResources.push({
+      resource: 'USER',
+      currentUsage: activeUsers,
+      targetLimit: targetPlan.max_users,
+    });
+  }
+  if (activeProducts > targetPlan.max_products) {
+    overLimitResources.push({
+      resource: 'PRODUCT',
+      currentUsage: activeProducts,
+      targetLimit: targetPlan.max_products,
+    });
+  }
+  if (usedStorageBytes > targetPlan.max_storage_mb * 1024 * 1024) {
+    overLimitResources.push({
+      resource: 'STORAGE_MB',
+      currentUsage: Number((usedStorageBytes / (1024 * 1024)).toFixed(2)),
+      targetLimit: targetPlan.max_storage_mb,
+    });
+  }
+
+  if (overLimitResources.length > 0) {
+    const summary = overLimitResources
+      .map(
+        (r) =>
+          `${r.resource.toLowerCase()} (${String(r.currentUsage)} used > ${String(r.targetLimit)} max)`,
+      )
+      .join(', ');
+    throw new AppError({
+      statusCode: 409,
+      errorCode: 'SUB_DOWNGRADE_USAGE_EXCEEDS_LIMITS',
+      title: 'Cleanup Required Before Downgrade',
+      detail: `Your active usage exceeds the limits of "${targetPlan.name}": ${summary}. Deactivate or remove excess resources before scheduling this downgrade.`,
+      extensions: {
+        targetPlanCode: targetPlan.code,
+        overLimitResources,
+      },
     });
   }
 
@@ -682,7 +1060,13 @@ export async function createBranchAddonCheckout(
     .where('id', '=', ent.planId)
     .executeTakeFirstOrThrow();
 
-  if (plan.additional_branch_monthly_fee === null) {
+  const planPrice = await resolvePlanCurrencyPrice(
+    trx,
+    plan,
+    ent.billingCurrencyCode ?? plan.currency_code,
+  );
+
+  if (planPrice.additionalBranchMonthlyFee === null) {
     throw new AppError({
       statusCode: 422,
       errorCode: 'ERR_VALIDATION_FAILED',
@@ -707,8 +1091,8 @@ export async function createBranchAddonCheckout(
 
   const cycleMonths = ent.billingCycle === 'ANNUAL' ? 12n : 1n;
   const extraMonthly = Money.fromDecimalString(
-    plan.additional_branch_monthly_fee,
-    plan.currency_code,
+    planPrice.additionalBranchMonthlyFee,
+    planPrice.currencyCode,
   );
   const fullCycleMicro =
     extraMonthly.toMinorUnits() * BigInt(input.additionalBranches) * cycleMonths;
@@ -717,7 +1101,7 @@ export async function createBranchAddonCheckout(
     BigInt(totalDays);
   const proratedStr = Money.fromMinorUnits(
     proratedMicro,
-    plan.currency_code,
+    planPrice.currencyCode,
   ).toDecimalString();
 
   const invoiceId = generateUuidV7();
@@ -734,22 +1118,22 @@ export async function createBranchAddonCheckout(
       tenant_id: trx.tenantId,
       subscription_id: ent.subscriptionId,
       invoice_number: invoiceNumber,
-      currency_code: plan.currency_code,
+      currency_code: planPrice.currencyCode,
       billing_cycle: ent.billingCycle,
       invoice_type: 'BRANCH_ADDON',
       target_plan_id: plan.id,
       target_billing_cycle: ent.billingCycle,
       branch_addon_qty: input.additionalBranches,
-      plan_amount: Money.zero(plan.currency_code).toDecimalString(),
-      discount_amount: Money.zero(plan.currency_code).toDecimalString(),
+      plan_amount: Money.zero(planPrice.currencyCode).toDecimalString(),
+      discount_amount: Money.zero(planPrice.currencyCode).toDecimalString(),
       addon_amount: Money.fromMinorUnits(
         fullCycleMicro,
-        plan.currency_code,
+        planPrice.currencyCode,
       ).toDecimalString(),
       proration_amount: proratedStr,
       notes: input.notes ?? `${input.additionalBranches} additional branch slot(s) (${remainingDays}/${totalDays} days prorated)`,
       total_amount: proratedStr,
-      amount_paid: Money.zero(plan.currency_code).toDecimalString(),
+      amount_paid: Money.zero(planPrice.currencyCode).toDecimalString(),
       status: 'OPEN',
       due_date: dueDate,
       paid_at: null,
@@ -766,7 +1150,7 @@ export async function createBranchAddonCheckout(
       quantity: input.additionalBranches,
       unit_monthly_price: extraMonthly.toDecimalString(),
       prorated_amount: proratedStr,
-      currency_code: plan.currency_code,
+      currency_code: planPrice.currencyCode,
       billing_cycle: ent.billingCycle,
       period_start: now,
       period_end: periodEnd,
@@ -783,7 +1167,7 @@ export async function createBranchAddonCheckout(
     proratedAmountDue: proratedStr,
     remainingDays,
     totalCycleDays: totalDays,
-    currencyCode: plan.currency_code,
+    currencyCode: planPrice.currencyCode,
   };
 }
 
@@ -800,6 +1184,9 @@ export async function createRenewalInvoice(
       'scheduled_billing_cycle',
       'additional_branch_slots',
       'custom_monthly_price',
+      'billing_currency_code',
+      'is_grandfathered',
+      'locked_monthly_price',
     ])
     .where('tenant_id', '=', trx.tenantId)
     .where('id', '=', ent.subscriptionId)
@@ -814,18 +1201,33 @@ export async function createRenewalInvoice(
 
   const effectiveCycle =
     billingCycleOverride ?? subRow.scheduled_billing_cycle ?? ent.billingCycle;
+  const targetCurrency = (
+    subRow.billing_currency_code ?? ent.billingCurrencyCode ?? plan.currency_code
+  )
+    .trim()
+    .toUpperCase();
+  const planPrice = await resolvePlanCurrencyPrice(trx, plan, targetCurrency);
+
+  const isTransitioningPlan = Boolean(
+    subRow.scheduled_plan_id && subRow.scheduled_plan_id !== subRow.plan_id,
+  );
+  const grandfatheredOverride =
+    !isTransitioningPlan && subRow.is_grandfathered
+      ? subRow.locked_monthly_price
+      : null;
 
   const quote = calculateSubscriptionQuote({
     planCode: plan.code,
     planName: plan.name,
-    currencyCode: plan.currency_code,
+    currencyCode: planPrice.currencyCode,
     isCustomPricing: plan.is_custom_pricing,
-    monthlyPriceAmount: plan.monthly_price_amount,
-    annualDiscountPct: String(plan.annual_discount_pct),
-    additionalBranchMonthlyFee: plan.additional_branch_monthly_fee,
+    monthlyPriceAmount: planPrice.monthlyPriceAmount,
+    annualDiscountPct: planPrice.annualDiscountPct,
+    additionalBranchMonthlyFee: planPrice.additionalBranchMonthlyFee,
     billingCycle: effectiveCycle,
     additionalBranchCount: subRow.additional_branch_slots,
-    customMonthlyPriceOverride: subRow.custom_monthly_price,
+    customMonthlyPriceOverride:
+      subRow.custom_monthly_price ?? grandfatheredOverride,
   });
 
   const now = new Date();
@@ -888,13 +1290,57 @@ export async function evaluateSubscriptionLifecycle(
     return ent;
   }
 
-  const settings = await getPlatformBankSettings(trx.db);
-  const graceDays = settings.gracePeriodDays || 7;
   const periodEnd = new Date(ent.currentPeriodEnd);
 
   if (now.getTime() <= periodEnd.getTime()) {
     return ent;
   }
+
+  if (ent.cancelAtPeriodEnd) {
+    assertValidLifecycleTransition(ent.status, 'CANCELLED');
+    await trx.db
+      .updateTable('tenant_subscriptions')
+      .set({
+        status: 'CANCELLED',
+        cancelled_at: now,
+        cancel_at_period_end: false,
+        updated_at: now,
+      })
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', '=', ent.subscriptionId)
+      .execute();
+
+    await trx.db
+      .updateTable('tenants')
+      .set({ status: 'CANCELLED', updated_at: now })
+      .where('id', '=', trx.tenantId)
+      .execute();
+
+    await trx.db
+      .insertInto('subscription_plan_history')
+      .values({
+        id: generateUuidV7(),
+        tenant_id: trx.tenantId,
+        subscription_id: ent.subscriptionId,
+        change_type: 'CANCELLED',
+        from_plan_id: ent.planId,
+        to_plan_id: ent.planId,
+        from_status: ent.status,
+        to_status: 'CANCELLED',
+        billing_cycle: ent.billingCycle,
+        effective_at: now,
+        actor_user_id: trx.userId,
+        notes: 'Subscription cancelled at end of billing period per tenant request.',
+        metadata_json: JSON.stringify({ periodEnd: ent.currentPeriodEnd }),
+      })
+      .execute();
+
+    trx._trxCache?.delete(`subEntitlement:${trx.tenantId}`);
+    return getTenantSubscriptionEntitlement(trx);
+  }
+
+  const settings = await getPlatformBankSettings(trx.db);
+  const graceDays = settings.gracePeriodDays || 7;
 
   const graceEnd = ent.gracePeriodEndsAt
     ? new Date(ent.gracePeriodEndsAt)
@@ -962,11 +1408,225 @@ export async function evaluateSubscriptionLifecycle(
       message:
         nextStatus === 'GRACE_PERIOD'
           ? `Your subscription period expired. You have ${graceDays} days (${graceEnd.toISOString().slice(0, 10)}) to renew before Read-Only Mode takes effect.`
-          : 'Your 7-day grace period has elapsed. Existing records are preserved in Read-Only Mode. Submit a renewal payment to restore full write access.',
+          : 'Your grace period has elapsed. Existing records are preserved in Read-Only Mode. Submit a renewal payment to restore full write access.',
     });
   }
 
   return getTenantSubscriptionEntitlement(trx);
+}
+
+export async function cancelTenantSubscription(
+  trx: TenantTransactionContext,
+  input: CancelSubscriptionRequest,
+) {
+  const ent = await getTenantSubscriptionEntitlement(trx);
+  if (ent.status === 'CANCELLED' || ent.status === 'SUSPENDED') {
+    throw new AppError({
+      statusCode: 409,
+      errorCode: 'SUB_INVALID_LIFECYCLE_TRANSITION',
+      title: 'Subscription Cannot Be Cancelled',
+      detail: `Subscription is already in "${ent.status}" status.`,
+    });
+  }
+
+  const now = new Date();
+  await trx.db
+    .updateTable('tenant_subscriptions')
+    .set({
+      cancel_at_period_end: true,
+      cancellation_reason: input.reason?.trim() || 'Requested by organization owner',
+      cancellation_requested_at: now,
+      updated_at: now,
+    })
+    .where('tenant_id', '=', trx.tenantId)
+    .where('id', '=', ent.subscriptionId)
+    .execute();
+
+  await trx.db
+    .insertInto('subscription_plan_history')
+    .values({
+      id: generateUuidV7(),
+      tenant_id: trx.tenantId,
+      subscription_id: ent.subscriptionId,
+      change_type: 'CANCELLATION_SCHEDULED',
+      from_plan_id: ent.planId,
+      to_plan_id: ent.planId,
+      from_status: ent.status,
+      to_status: ent.status,
+      billing_cycle: ent.billingCycle,
+      effective_at: new Date(ent.currentPeriodEnd),
+      actor_user_id: trx.userId,
+      notes: input.reason?.trim() || 'Scheduled cancellation at period end',
+      metadata_json: JSON.stringify({
+        cancelAtPeriodEnd: true,
+        effectiveAt: ent.currentPeriodEnd,
+      }),
+    })
+    .execute();
+
+  await appendAuditLog(trx, {
+    action: 'SUB_CANCELLATION_SCHEDULED',
+    resourceType: 'TENANT_SUBSCRIPTION',
+    resourceId: ent.subscriptionId,
+    metadata: {
+      reason: input.reason?.trim() || null,
+      effectiveAt: ent.currentPeriodEnd,
+    },
+  });
+
+  trx._trxCache?.delete(`subEntitlement:${trx.tenantId}`);
+  return getTenantSubscriptionEntitlement(trx);
+}
+
+export async function reactivateTenantSubscriptionCancellation(
+  trx: TenantTransactionContext,
+) {
+  const ent = await getTenantSubscriptionEntitlement(trx);
+  if (!ent.cancelAtPeriodEnd) {
+    throw new AppError({
+      statusCode: 409,
+      errorCode: 'ERR_CONFLICT',
+      title: 'No Pending Cancellation',
+      detail: 'Subscription does not have a pending end-of-period cancellation.',
+    });
+  }
+
+  const now = new Date();
+  await trx.db
+    .updateTable('tenant_subscriptions')
+    .set({
+      cancel_at_period_end: false,
+      cancellation_reason: null,
+      cancellation_requested_at: null,
+      updated_at: now,
+    })
+    .where('tenant_id', '=', trx.tenantId)
+    .where('id', '=', ent.subscriptionId)
+    .execute();
+
+  await trx.db
+    .insertInto('subscription_plan_history')
+    .values({
+      id: generateUuidV7(),
+      tenant_id: trx.tenantId,
+      subscription_id: ent.subscriptionId,
+      change_type: 'CANCELLATION_REVOKED',
+      from_plan_id: ent.planId,
+      to_plan_id: ent.planId,
+      from_status: ent.status,
+      to_status: ent.status,
+      billing_cycle: ent.billingCycle,
+      effective_at: now,
+      actor_user_id: trx.userId,
+      notes: 'Cancelled pending subscription termination; auto-renewal preserved',
+      metadata_json: JSON.stringify({}),
+    })
+    .execute();
+
+  trx._trxCache?.delete(`subEntitlement:${trx.tenantId}`);
+  return getTenantSubscriptionEntitlement(trx);
+}
+
+export async function submitEnterpriseEnquiry(
+  trx: TenantTransactionContext,
+  input: SubmitEnterpriseEnquiryRequest,
+): Promise<EnterpriseEnquiryResponse> {
+  const ent = await getTenantSubscriptionEntitlement(trx);
+  const now = new Date();
+  const id = generateUuidV7();
+
+  await trx.db
+    .insertInto('enterprise_enquiries')
+    .values({
+      id,
+      tenant_id: trx.tenantId,
+      requested_by_user_id: trx.userId,
+      contact_name: input.contactName.trim(),
+      contact_email: input.contactEmail.trim().toLowerCase(),
+      contact_phone: input.contactPhone?.trim() || null,
+      expected_branches: input.expectedBranches ?? null,
+      expected_users: input.expectedUsers ?? null,
+      notes: input.notes?.trim() || null,
+      status: 'OPEN',
+      created_at: now,
+      updated_at: now,
+    })
+    .execute();
+
+  await trx.db
+    .insertInto('subscription_plan_history')
+    .values({
+      id: generateUuidV7(),
+      tenant_id: trx.tenantId,
+      subscription_id: ent.subscriptionId,
+      change_type: 'ENTERPRISE_ENQUIRY',
+      from_plan_id: ent.planId,
+      to_plan_id: ent.planId,
+      from_status: ent.status,
+      to_status: ent.status,
+      billing_cycle: ent.billingCycle,
+      effective_at: now,
+      actor_user_id: trx.userId,
+      notes: `Enterprise sales quote requested by ${input.contactName.trim()}`,
+      metadata_json: JSON.stringify({
+        enquiryId: id,
+        expectedBranches: input.expectedBranches ?? null,
+        expectedUsers: input.expectedUsers ?? null,
+      }),
+    })
+    .execute();
+
+  await appendAuditLog(trx, {
+    action: 'SUB_ENTERPRISE_ENQUIRY_SUBMITTED',
+    resourceType: 'ENTERPRISE_ENQUIRY',
+    resourceId: id,
+    metadata: {
+      contactEmail: input.contactEmail.trim().toLowerCase(),
+      expectedBranches: input.expectedBranches ?? null,
+      expectedUsers: input.expectedUsers ?? null,
+    },
+  });
+
+  return {
+    id,
+    tenantId: trx.tenantId,
+    contactName: input.contactName.trim(),
+    contactEmail: input.contactEmail.trim().toLowerCase(),
+    contactPhone: input.contactPhone?.trim() || null,
+    expectedBranches: input.expectedBranches ?? null,
+    expectedUsers: input.expectedUsers ?? null,
+    notes: input.notes?.trim() || null,
+    status: 'OPEN',
+    createdAt: now.toISOString(),
+  };
+}
+
+export async function sweepExpiredSubscriptionsPlatformBatch(
+  trx: TenantTransactionContext,
+  now = new Date(),
+) {
+  const candidates = await trx.db
+    .selectFrom('tenant_subscriptions')
+    .select(['tenant_id', 'id', 'status'])
+    .where('status', 'in', ['TRIALING', 'ACTIVE', 'GRACE_PERIOD'])
+    .where('current_period_end', '<', now)
+    .execute();
+
+  const results: Array<{ tenantId: string; previousStatus: string; nextStatus: string }> = [];
+  for (const row of candidates) {
+    const scopedTrx: TenantTransactionContext = Object.assign(trx, {
+      tenantId: row.tenant_id,
+      tenantContext: { ...trx.tenantContext, tenantId: row.tenant_id },
+    });
+    scopedTrx._trxCache?.delete(`subEntitlement:${row.tenant_id}`);
+    const updated = await evaluateSubscriptionLifecycle(scopedTrx, now);
+    results.push({
+      tenantId: row.tenant_id,
+      previousStatus: row.status,
+      nextStatus: updated.status,
+    });
+  }
+  return { sweptCount: results.length, transitions: results };
 }
 
 type SubNotificationEvent =
@@ -1932,6 +2592,18 @@ async function settleVerifiedSubmissionAtomically(params: {
       plan_id: nextPlanId,
       billing_cycle: nextCycle,
       status: 'ACTIVE',
+      cancel_at_period_end: false,
+      cancellation_reason: null,
+      cancellation_requested_at: null,
+      ...(invoice.invoice_type !== 'BRANCH_ADDON'
+        ? {
+            is_grandfathered: false,
+            grandfathered_plan_code: null,
+            locked_monthly_price: null,
+            locked_limits_json: null,
+            locked_features_json: null,
+          }
+        : {}),
       current_period_start: nextPeriodStart,
       current_period_end: nextPeriodEnd,
       grace_period_ends_at: null,
@@ -2554,7 +3226,11 @@ export async function getTenantSupportOptions(trx: TenantTransactionContext) {
 
   const supportLevel = plan?.support_level ?? 'Email Support';
   const isDedicated = ent.planCode === 'ENTERPRISE';
-  const isPriority = ent.planCode === 'PROFESSIONAL' || ent.planCode === 'GROWTH' || isDedicated;
+  const isPriority =
+    ent.planCode === 'GROWTH' ||
+    ent.planCode === 'SCALE' ||
+    ent.planCode === 'PROFESSIONAL' ||
+    isDedicated;
 
   return {
     planCode: ent.planCode,
@@ -2571,4 +3247,28 @@ export async function getTenantSupportOptions(trx: TenantTransactionContext) {
         ? '4 Business Hours Priority Queue'
         : '24 Business Hours Email Support',
   };
+}
+
+export async function listPlatformEnterpriseEnquiries(
+  trx: TenantTransactionContext,
+) {
+  const rows = await trx.db
+    .selectFrom('enterprise_enquiries')
+    .selectAll()
+    .orderBy('created_at', 'desc')
+    .limit(100)
+    .execute();
+
+  return rows.map((r) => ({
+    id: r.id,
+    tenantId: r.tenant_id,
+    contactName: r.contact_name,
+    contactEmail: r.contact_email,
+    contactPhone: r.contact_phone,
+    expectedBranches: r.expected_branches,
+    expectedUsers: r.expected_users,
+    notes: r.notes,
+    status: r.status,
+    createdAt: new Date(r.created_at).toISOString(),
+  }));
 }

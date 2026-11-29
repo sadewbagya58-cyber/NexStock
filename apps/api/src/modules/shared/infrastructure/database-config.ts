@@ -676,6 +676,13 @@ export function loadQaProductQualityAndRefundReconciliationMigrationSql(): strin
   return sqlText;
 }
 
+export function loadSubscriptionRedesignSecurityAndPricingMigrationSql(): string {
+  const filename = '0036_subscription_redesign_security_and_pricing.sql';
+  const sqlText = readFileSync(resolve(migrationsDir, filename), 'utf-8');
+  assertPostgresMigrationSqlCompatible(sqlText, filename);
+  return sqlText;
+}
+
 export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[] {
   return [
     {
@@ -922,6 +929,13 @@ export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[]
       name: '0035_qa_product_quality_and_refund_reconciliation',
       filename: '0035_qa_product_quality_and_refund_reconciliation.sql',
       sql: loadQaProductQualityAndRefundReconciliationMigrationSql(),
+    },
+    {
+      dialect: 'postgres',
+      version: 36,
+      name: '0036_subscription_redesign_security_and_pricing',
+      filename: '0036_subscription_redesign_security_and_pricing.sql',
+      sql: loadSubscriptionRedesignSecurityAndPricingMigrationSql(),
     },
   ];
 }
