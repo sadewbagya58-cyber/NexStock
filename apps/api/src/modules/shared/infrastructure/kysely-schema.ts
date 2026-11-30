@@ -310,10 +310,36 @@ export interface EnterpriseEnquiriesTable {
   contact_name: string;
   contact_email: string;
   contact_phone: string | null;
+  business_type: string | null;
   expected_branches: number | null;
+  expected_warehouses: number | null;
+  expected_registers: number | null;
   expected_users: number | null;
+  expected_storage_gb: number | null;
+  requested_features_notes: string | null;
   notes: string | null;
   status: Generated<'OPEN' | 'IN_REVIEW' | 'QUOTED' | 'CONVERTED' | 'CLOSED'>;
+  quoted_currency_code: string | null;
+  quoted_monthly_price: string | null;
+  quoted_billing_cycle: 'MONTHLY' | 'ANNUAL' | null;
+  contract_months: number | null;
+  quoted_max_branches: number | null;
+  quoted_max_warehouses: number | null;
+  quoted_max_registers: number | null;
+  quoted_max_users: number | null;
+  quoted_max_products: number | null;
+  quoted_max_storage_mb: number | null;
+  quoted_features_json: unknown | null;
+  quoted_support_terms: string | null;
+  quoted_notes: string | null;
+  quote_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  quoted_by_admin_user_id: string | null;
+  quoted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  customer_decision: 'ACCEPTED' | 'DECLINED' | null;
+  customer_decision_notes: string | null;
+  customer_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  customer_decided_by_user_id: string | null;
+  generated_invoice_id: string | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -337,6 +363,11 @@ export interface SubscriptionInvoicesTable {
   proration_amount: Generated<string>;
   notes: string | null;
   credit_applied_amount: Generated<string>;
+  custom_monthly_price: string | null;
+  custom_limits_json: unknown | null;
+  custom_features_json: unknown | null;
+  enterprise_enquiry_id: string | null;
+  contract_months: number | null;
   total_amount: string;
   amount_paid: Generated<string>;
   status: 'DRAFT' | 'OPEN' | 'PAID' | 'PAST_DUE' | 'VOID';
@@ -380,7 +411,10 @@ export interface SubscriptionPlanHistoryTable {
     | 'CANCELLATION_REVOKED'
     | 'CANCELLED'
     | 'GRANDFATHERED'
-    | 'ENTERPRISE_ENQUIRY';
+    | 'ENTERPRISE_ENQUIRY'
+    | 'ENTERPRISE_QUOTED'
+    | 'ENTERPRISE_QUOTE_ACCEPTED'
+    | 'ENTERPRISE_QUOTE_DECLINED';
   from_plan_id: string | null;
   to_plan_id: string | null;
   from_status: string | null;
@@ -510,7 +544,10 @@ export interface SubscriptionNotificationsTable {
     | 'READ_ONLY_ACTIVATED'
     | 'RENEWAL_COMPLETED'
     | 'SUBSCRIPTION_SUSPENDED'
-    | 'SUBSCRIPTION_RESTORED';
+    | 'SUBSCRIPTION_RESTORED'
+    | 'ENTERPRISE_QUOTED'
+    | 'ENTERPRISE_QUOTE_ACCEPTED'
+    | 'ENTERPRISE_QUOTE_DECLINED';
   dedupe_key: string | null;
   severity: 'INFO' | 'WARNING' | 'CRITICAL' | 'SUCCESS';
   title: string;

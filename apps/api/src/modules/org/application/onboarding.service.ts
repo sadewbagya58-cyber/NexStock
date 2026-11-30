@@ -103,6 +103,8 @@ export async function onboardBusinessAtomic(
             'tenants.slug',
             'tenants.legal_name',
             'tenants.base_currency',
+            'tenants.country_code',
+            'tenants.default_timezone',
             'tenants.status',
             'tenant_memberships.id as membership_id',
           ])
@@ -183,6 +185,8 @@ export async function onboardBusinessAtomic(
             slug: existingTenant.slug,
             legalName: existingTenant.legal_name,
             baseCurrency: existingTenant.base_currency,
+            countryCode: existingTenant.country_code,
+            defaultTimezone: existingTenant.default_timezone,
             status: existingTenant.status,
           },
           branch: {
@@ -451,6 +455,8 @@ export async function onboardBusinessAtomic(
           slug,
           legalName: input.request.businessName.trim(),
           baseCurrency: currency,
+          countryCode,
+          defaultTimezone: timezone,
           status: 'TRIALING',
         },
         branch: {

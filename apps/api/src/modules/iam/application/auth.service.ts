@@ -711,6 +711,7 @@ export async function getUserProfileAndMemberships(
           'tenants.legal_name as business_name',
           'tenants.slug',
           'tenants.base_currency',
+          'tenants.country_code',
           'tenants.default_timezone',
           'tenants.status as tenant_status',
         ])
@@ -782,7 +783,7 @@ export async function getUserProfileAndMemberships(
         .execute(),
       trx
         .selectFrom('branches')
-        .select(['id', 'tenant_id', 'code', 'name', 'default_warehouse_id', 'timezone'])
+        .select(['id', 'tenant_id', 'code', 'name', 'default_warehouse_id', 'timezone', 'country_code'])
         .where('tenant_id', 'in', tenantIds)
         .where('is_active', '=', true)
         .orderBy('name', 'asc')
@@ -909,6 +910,7 @@ export async function getUserProfileAndMemberships(
         businessName: m.business_name,
         slug: m.slug,
         baseCurrency: m.base_currency,
+        countryCode: (m.country_code || 'US').trim().toUpperCase(),
         status: m.tenant_status,
         membershipStatus: m.membership_status,
         role: roleCodes[0] ?? 'MEMBER',
@@ -924,6 +926,7 @@ export async function getUserProfileAndMemberships(
           name: b.name,
           defaultWarehouseId: b.default_warehouse_id,
           timezone: b.timezone ?? m.default_timezone ?? 'UTC',
+          countryCode: (b.country_code || m.country_code || 'US').trim().toUpperCase(),
         })),
       };
     });

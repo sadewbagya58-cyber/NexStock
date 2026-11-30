@@ -1,11 +1,13 @@
 import type {
   CalculateSubscriptionPricingRequest,
   CancelSubscriptionRequest,
+  CreateEnterpriseQuoteRequest,
   EnterpriseEnquiryResponse,
   OnlineGatewayCheckoutRequest,
   OnlineGatewayWebhookRequest,
   PaymentSubmissionStatus,
   PurchaseBranchAddonRequest,
+  RespondEnterpriseQuoteRequest,
   ScheduleDowngradeRequest,
   StartFreeTrialRequest,
   SubmitEnterpriseEnquiryRequest,
@@ -19,6 +21,7 @@ import type {
   SubscriptionPlanPriceItem,
   SubscriptionPricingQuoteResponse,
   SubscriptionUsageSummary,
+  UpdateEnterpriseEnquiryStatusRequest,
   UpdatePlatformBankSettingsRequest,
   UpdatePlatformPlanConfigRequest,
   UpgradeCheckoutRequest,
@@ -52,6 +55,32 @@ import {
 } from './sub.service.js';
 
 const MAX_PROOF_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+/**
+ * Temporarily scopes a live Kysely TenantTransactionContext to `targetTenantId`
+ * for helpers like `appendAuditLog` / `enqueueOutboxEvent` without stripping
+ * Kysely's internal private `#props` fields via object cloning.
+ */
+async function withScopedTenantContext<T>(
+  trx: TenantTransactionContext,
+  targetTenantId: string,
+  fn: (scopedTrx: TenantTransactionContext) => Promise<T>,
+): Promise<T> {
+  const prevTenantId = trx.tenantId;
+  const prevContext = trx.tenantContext;
+  Object.assign(trx, {
+    tenantId: targetTenantId,
+    tenantContext: { ...prevContext, tenantId: targetTenantId },
+  });
+  try {
+    return await fn(trx);
+  } finally {
+    Object.assign(trx, {
+      tenantId: prevTenantId,
+      tenantContext: prevContext,
+    });
+  }
+}
 
 function detectAndValidateProofBytes(buffer: Buffer, mimeType: string): boolean {
   if (buffer.length < 4 || buffer.length > MAX_PROOF_SIZE_BYTES) {
@@ -1527,6 +1556,132 @@ export async function reactivateTenantSubscriptionCancellation(
   return getTenantSubscriptionEntitlement(trx);
 }
 
+function parseEnterpriseFeaturesJson(raw: unknown): Record<string, boolean> | null {
+  if (!raw) return null;
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const out: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (typeof v === 'boolean') out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function computeEnterpriseQuoteTotal(params: {
+  currencyCode: string | null;
+  monthlyPrice: string | null;
+  billingCycle: 'MONTHLY' | 'ANNUAL' | null;
+  contractMonths: number | null;
+}): string | null {
+  if (!params.currencyCode || !params.monthlyPrice) return null;
+  const cur = params.currencyCode.trim().toUpperCase();
+  const months = BigInt(
+    params.contractMonths ?? (params.billingCycle === 'ANNUAL' ? 12 : 1),
+  );
+  const monthlyMicro = Money.fromDecimalString(params.monthlyPrice, cur).toMinorUnits();
+  const grossMicro = monthlyMicro * months;
+  if (params.billingCycle === 'ANNUAL') {
+    const discountMicro = divideAndRoundHalfUpBigInt(grossMicro * 1500n, 10000n);
+    return Money.fromMinorUnits(grossMicro - discountMicro, cur).toDecimalString();
+  }
+  return Money.fromMinorUnits(grossMicro, cur).toDecimalString();
+}
+
+function mapEnterpriseEnquiryRow(
+  r: {
+    id: string;
+    tenant_id: string;
+    contact_name: string;
+    contact_email: string;
+    contact_phone: string | null;
+    business_type?: string | null;
+    expected_branches: number | null;
+    expected_warehouses?: number | null;
+    expected_registers?: number | null;
+    expected_users: number | null;
+    expected_storage_gb?: number | null;
+    requested_features_notes?: string | null;
+    notes: string | null;
+    status: string;
+    quoted_currency_code?: string | null;
+    quoted_monthly_price?: string | null;
+    quoted_billing_cycle?: 'MONTHLY' | 'ANNUAL' | null;
+    contract_months?: number | null;
+    quoted_max_branches?: number | null;
+    quoted_max_warehouses?: number | null;
+    quoted_max_registers?: number | null;
+    quoted_max_users?: number | null;
+    quoted_max_products?: number | null;
+    quoted_max_storage_mb?: number | null;
+    quoted_features_json?: unknown;
+    quoted_support_terms?: string | null;
+    quoted_notes?: string | null;
+    quote_expires_at?: Date | null;
+    quoted_at?: Date | null;
+    customer_decision?: string | null;
+    customer_decision_notes?: string | null;
+    customer_decided_at?: Date | null;
+    generated_invoice_id?: string | null;
+    created_at: Date;
+  },
+  businessName?: string,
+): EnterpriseEnquiryResponse {
+  const quotedCurrencyCode = r.quoted_currency_code?.trim() || null;
+  const quotedMonthlyPrice = r.quoted_monthly_price ? String(r.quoted_monthly_price) : null;
+  const quotedBillingCycle = r.quoted_billing_cycle ?? null;
+  const contractMonths = r.contract_months ?? null;
+  return {
+    id: r.id,
+    tenantId: r.tenant_id,
+    ...(businessName ? { businessName } : {}),
+    contactName: r.contact_name,
+    contactEmail: r.contact_email,
+    contactPhone: r.contact_phone,
+    businessType: r.business_type ?? null,
+    expectedBranches: r.expected_branches,
+    expectedWarehouses: r.expected_warehouses ?? null,
+    expectedRegisters: r.expected_registers ?? null,
+    expectedUsers: r.expected_users,
+    expectedStorageGb: r.expected_storage_gb ?? null,
+    requestedFeaturesNotes: r.requested_features_notes ?? null,
+    notes: r.notes,
+    status: r.status,
+    quotedCurrencyCode,
+    quotedMonthlyPrice,
+    quotedBillingCycle,
+    contractMonths,
+    quotedTotalAmount: computeEnterpriseQuoteTotal({
+      currencyCode: quotedCurrencyCode,
+      monthlyPrice: quotedMonthlyPrice,
+      billingCycle: quotedBillingCycle,
+      contractMonths,
+    }),
+    quotedMaxBranches: r.quoted_max_branches ?? null,
+    quotedMaxWarehouses: r.quoted_max_warehouses ?? null,
+    quotedMaxRegisters: r.quoted_max_registers ?? null,
+    quotedMaxUsers: r.quoted_max_users ?? null,
+    quotedMaxProducts: r.quoted_max_products ?? null,
+    quotedMaxStorageMb: r.quoted_max_storage_mb ?? null,
+    quotedFeatures: parseEnterpriseFeaturesJson(r.quoted_features_json),
+    quotedSupportTerms: r.quoted_support_terms ?? null,
+    quotedNotes: r.quoted_notes ?? null,
+    quoteExpiresAt: r.quote_expires_at ? new Date(r.quote_expires_at).toISOString() : null,
+    quotedAt: r.quoted_at ? new Date(r.quoted_at).toISOString() : null,
+    customerDecision: r.customer_decision ?? null,
+    customerDecisionNotes: r.customer_decision_notes ?? null,
+    customerDecidedAt: r.customer_decided_at ? new Date(r.customer_decided_at).toISOString() : null,
+    generatedInvoiceId: r.generated_invoice_id ?? null,
+    createdAt: new Date(r.created_at).toISOString(),
+  };
+}
+
 export async function submitEnterpriseEnquiry(
   trx: TenantTransactionContext,
   input: SubmitEnterpriseEnquiryRequest,
@@ -1535,7 +1690,7 @@ export async function submitEnterpriseEnquiry(
   const now = new Date();
   const id = generateUuidV7();
 
-  await trx.db
+  const row = await trx.db
     .insertInto('enterprise_enquiries')
     .values({
       id,
@@ -1544,14 +1699,20 @@ export async function submitEnterpriseEnquiry(
       contact_name: input.contactName.trim(),
       contact_email: input.contactEmail.trim().toLowerCase(),
       contact_phone: input.contactPhone?.trim() || null,
+      business_type: input.businessType?.trim() || null,
       expected_branches: input.expectedBranches ?? null,
+      expected_warehouses: input.expectedWarehouses ?? null,
+      expected_registers: input.expectedRegisters ?? null,
       expected_users: input.expectedUsers ?? null,
+      expected_storage_gb: input.expectedStorageGb ?? null,
+      requested_features_notes: input.requestedFeaturesNotes?.trim() || null,
       notes: input.notes?.trim() || null,
       status: 'OPEN',
       created_at: now,
       updated_at: now,
     })
-    .execute();
+    .returningAll()
+    .executeTakeFirstOrThrow();
 
   await trx.db
     .insertInto('subscription_plan_history')
@@ -1587,18 +1748,7 @@ export async function submitEnterpriseEnquiry(
     },
   });
 
-  return {
-    id,
-    tenantId: trx.tenantId,
-    contactName: input.contactName.trim(),
-    contactEmail: input.contactEmail.trim().toLowerCase(),
-    contactPhone: input.contactPhone?.trim() || null,
-    expectedBranches: input.expectedBranches ?? null,
-    expectedUsers: input.expectedUsers ?? null,
-    notes: input.notes?.trim() || null,
-    status: 'OPEN',
-    createdAt: now.toISOString(),
-  };
+  return mapEnterpriseEnquiryRow(row);
 }
 
 export async function sweepExpiredSubscriptionsPlatformBatch(
@@ -1644,7 +1794,10 @@ type SubNotificationEvent =
   | 'READ_ONLY_ACTIVATED'
   | 'RENEWAL_COMPLETED'
   | 'SUBSCRIPTION_SUSPENDED'
-  | 'SUBSCRIPTION_RESTORED';
+  | 'SUBSCRIPTION_RESTORED'
+  | 'ENTERPRISE_QUOTED'
+  | 'ENTERPRISE_QUOTE_ACCEPTED'
+  | 'ENTERPRISE_QUOTE_DECLINED';
 
 async function insertSubscriptionNotification(
   trx: TenantTransactionContext,
@@ -1841,7 +1994,50 @@ export async function updatePlatformPlanConfig(
     .returningAll()
     .executeTakeFirstOrThrow();
 
-  const mappedUpdated = mapPlanCatalogItem(updated);
+  if (
+    input.monthlyPriceAmount !== undefined ||
+    input.annualDiscountPct !== undefined ||
+    input.additionalBranchMonthlyFee !== undefined
+  ) {
+    await trx.db
+      .insertInto('subscription_plan_prices')
+      .values({
+        id: generateUuidV7(),
+        plan_id: updated.id,
+        currency_code: updated.currency_code.trim().toUpperCase(),
+        monthly_price_amount: updated.monthly_price_amount,
+        annual_discount_pct: updated.annual_discount_pct,
+        additional_branch_monthly_fee: updated.additional_branch_monthly_fee,
+        is_starting_from: updated.is_custom_pricing,
+        updated_at: new Date(),
+      })
+      .onConflict((oc) =>
+        oc.columns(['plan_id', 'currency_code']).doUpdateSet({
+          ...(input.monthlyPriceAmount !== undefined
+            ? { monthly_price_amount: updated.monthly_price_amount }
+            : {}),
+          ...(input.annualDiscountPct !== undefined
+            ? { annual_discount_pct: updated.annual_discount_pct }
+            : {}),
+          ...(input.additionalBranchMonthlyFee !== undefined
+            ? {
+                additional_branch_monthly_fee:
+                  updated.additional_branch_monthly_fee,
+              }
+            : {}),
+          updated_at: new Date(),
+        }),
+      )
+      .execute();
+  }
+
+  const priceRowsForPlan = await trx.db
+    .selectFrom('subscription_plan_prices')
+    .selectAll()
+    .where('plan_id', '=', updated.id)
+    .execute();
+
+  const mappedUpdated = mapPlanCatalogItem(updated, priceRowsForPlan);
 
   await trx.db
     .insertInto('subscription_plan_config_history')
@@ -2095,6 +2291,28 @@ export async function submitManualBankTransferPayment(
     });
   }
 
+  // Prevent duplicate active pending verification slips for the same invoice
+  const activePending = await trx.db
+    .selectFrom('subscription_payment_submissions')
+    .select(['id', 'status', 'payment_reference'])
+    .where('tenant_id', '=', trx.tenantId)
+    .where('invoice_id', '=', invoice.id)
+    .where('status', 'in', ['SUBMITTED', 'UNDER_REVIEW'])
+    .executeTakeFirst();
+
+  if (activePending) {
+    throw new AppError({
+      statusCode: 409,
+      errorCode: 'SUB_PAYMENT_ALREADY_PENDING',
+      title: 'Payment Proof Already Pending Verification',
+      detail: `A bank transfer slip (${activePending.payment_reference}) is already pending verification for invoice "${invoice.invoice_number}".`,
+      extensions: {
+        existingSubmissionId: activePending.id,
+        status: activePending.status,
+      },
+    });
+  }
+
   const rawBase64 = input.proofDataBase64.includes(',')
     ? input.proofDataBase64.split(',')[1]!
     : input.proofDataBase64;
@@ -2119,7 +2337,7 @@ export async function submitManualBankTransferPayment(
   if (input.resubmitSubmissionId) {
     const prev = await trx.db
       .selectFrom('subscription_payment_submissions')
-      .select(['id', 'status'])
+      .select(['id', 'invoice_id', 'status', 'idempotency_key'])
       .where('tenant_id', '=', trx.tenantId)
       .where('id', '=', input.resubmitSubmissionId)
       .executeTakeFirst();
@@ -2129,6 +2347,14 @@ export async function submitManualBankTransferPayment(
         errorCode: 'ERR_CONFLICT',
         title: 'Only Rejected Submissions Can Be Resubmitted',
         detail: 'Payment proof resubmission is only permitted after rejection.',
+      });
+    }
+    if (prev.invoice_id !== invoice.id) {
+      throw new AppError({
+        statusCode: 400,
+        errorCode: 'ERR_VALIDATION_FAILED',
+        title: 'Invoice Mismatch on Resubmission',
+        detail: 'Resubmitted payment proof must reference the same invoice.',
       });
     }
     const updated = await trx.db
@@ -2145,6 +2371,7 @@ export async function submitManualBankTransferPayment(
         rejection_reason: null,
         submitted_by_user_id: trx.userId,
         submitted_at: now,
+        idempotency_key: idempotencyKey ?? prev.idempotency_key,
         updated_at: now,
       })
       .where('tenant_id', '=', trx.tenantId)
@@ -2152,13 +2379,47 @@ export async function submitManualBankTransferPayment(
       .returningAll()
       .executeTakeFirstOrThrow();
 
-    await trx.db
-      .updateTable('tenant_subscriptions')
-      .set({ status: 'PAYMENT_VERIFICATION_REQUIRED', updated_at: now })
-      .where('tenant_id', '=', trx.tenantId)
-      .where('id', '=', ent.subscriptionId)
-      .execute();
+    if (
+      invoice.invoice_type !== 'BRANCH_ADDON' &&
+      (ent.status === 'TRIALING' ||
+        ent.status === 'PENDING_PAYMENT' ||
+        ent.status === 'RENEWAL_DUE')
+    ) {
+      await trx.db
+        .updateTable('tenant_subscriptions')
+        .set({ status: 'PAYMENT_VERIFICATION_REQUIRED', updated_at: now })
+        .where('tenant_id', '=', trx.tenantId)
+        .where('id', '=', ent.subscriptionId)
+        .execute();
+      await trx.db
+        .updateTable('tenants')
+        .set({ status: 'PAYMENT_VERIFICATION_REQUIRED', updated_at: now })
+        .where('id', '=', trx.tenantId)
+        .execute();
+    }
 
+    await insertSubscriptionNotification(trx, {
+      tenantId: trx.tenantId,
+      subscriptionId: ent.subscriptionId,
+      eventType: 'PAYMENT_SUBMITTED',
+      dedupeKey: `PAYMENT_RESUBMITTED:${submissionId}:${now.toISOString().slice(0, 16)}`,
+      severity: 'INFO',
+      title: 'Updated Payment Proof Submitted',
+      message: `Updated bank transfer slip (${input.paymentReference.trim()}) for invoice ${invoice.invoice_number} submitted for verification.`,
+    });
+
+    await appendAuditLog(trx, {
+      action: 'SUB_MANUAL_PAYMENT_RESUBMITTED',
+      resourceType: 'SUBSCRIPTION_PAYMENT_SUBMISSION',
+      resourceId: submissionId,
+      metadata: {
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoice_number,
+        reference: input.paymentReference.trim(),
+      },
+    });
+
+    trx._trxCache?.delete(`subEntitlement:${trx.tenantId}`);
     return mapSubmissionRow(updated);
   }
 
@@ -2201,9 +2462,10 @@ export async function submitManualBankTransferPayment(
 
   // Move TRIALING/PENDING_PAYMENT/RENEWAL_DUE into PAYMENT_VERIFICATION_REQUIRED while keeping ACTIVE/READ_ONLY/EXPIRED/SUSPENDED intact until admin verification!
   if (
-    ent.status === 'TRIALING' ||
-    ent.status === 'PENDING_PAYMENT' ||
-    ent.status === 'RENEWAL_DUE'
+    invoice.invoice_type !== 'BRANCH_ADDON' &&
+    (ent.status === 'TRIALING' ||
+      ent.status === 'PENDING_PAYMENT' ||
+      ent.status === 'RENEWAL_DUE')
   ) {
     await trx.db
       .updateTable('tenant_subscriptions')
@@ -2549,15 +2811,29 @@ async function settleVerifiedSubmissionAtomically(params: {
   let nextPeriodStart = new Date(tenantSub.current_period_start);
   let nextPeriodEnd = new Date(tenantSub.current_period_end);
   let nextExtraBranches = tenantSub.additional_branch_slots ?? 0;
+  let nextStatus: 'ACTIVE' | 'TRIALING' = 'ACTIVE';
   let changeType:
     | 'TRIAL_CONVERTED'
     | 'UPGRADED'
     | 'RENEWED'
     | 'BRANCH_ADDON_PURCHASED' = 'RENEWED';
 
+  const isCustomQuoteInvoice =
+    invoice.invoice_type === 'CUSTOM' && Boolean(invoice.enterprise_enquiry_id);
+
   if (invoice.invoice_type === 'BRANCH_ADDON' && invoice.branch_addon_qty > 0) {
     changeType = 'BRANCH_ADDON_PURCHASED';
     nextExtraBranches += invoice.branch_addon_qty;
+    // Never illegally promote an unpaid TRIALING workspace to paid ACTIVE just for buying a branch slot
+    const isUnconvertedActiveTrial =
+      !tenantSub.trial_converted_at &&
+      tenantSub.trial_ends_at !== null &&
+      new Date(tenantSub.trial_ends_at).getTime() > now.getTime();
+    nextStatus =
+      tenantSub.status === 'TRIALING' ||
+      (tenantSub.status === 'PAYMENT_VERIFICATION_REQUIRED' && isUnconvertedActiveTrial)
+        ? 'TRIALING'
+        : 'ACTIVE';
     await trx.db
       .updateTable('subscription_branch_addons')
       .set({ status: 'ACTIVE' })
@@ -2570,18 +2846,32 @@ async function settleVerifiedSubmissionAtomically(params: {
       invoice.target_billing_cycle ??
       subRow.target_billing_cycle ??
       tenantSub.billing_cycle;
-    const days = nextCycle === 'ANNUAL' ? 365 : 30;
+    const contractDays =
+      invoice.contract_months && invoice.contract_months > 0
+        ? invoice.contract_months === 12
+          ? 365
+          : invoice.contract_months * 30
+        : nextCycle === 'ANNUAL'
+          ? 365
+          : 30;
     const anchorMs =
       invoice.invoice_type === 'RENEWAL' &&
       new Date(tenantSub.current_period_end).getTime() > now.getTime()
         ? new Date(tenantSub.current_period_end).getTime()
         : now.getTime();
     nextPeriodStart = invoice.invoice_type === 'RENEWAL' ? new Date(anchorMs) : now;
-    nextPeriodEnd = new Date(anchorMs + days * 86_400_000);
+    nextPeriodEnd = new Date(anchorMs + contractDays * 86_400_000);
+    if (
+      invoice.invoice_type === 'UPGRADE' ||
+      invoice.invoice_type === 'TRIAL_CONVERSION' ||
+      invoice.invoice_type === 'PLAN_SUBSCRIPTION'
+    ) {
+      nextExtraBranches = invoice.branch_addon_qty;
+    }
     changeType =
       tenantSub.status === 'TRIALING' || invoice.invoice_type === 'TRIAL_CONVERSION'
         ? 'TRIAL_CONVERTED'
-        : invoice.invoice_type === 'UPGRADE'
+        : invoice.invoice_type === 'UPGRADE' || isCustomQuoteInvoice
           ? 'UPGRADED'
           : 'RENEWED';
   }
@@ -2591,7 +2881,8 @@ async function settleVerifiedSubmissionAtomically(params: {
     .set({
       plan_id: nextPlanId,
       billing_cycle: nextCycle,
-      status: 'ACTIVE',
+      billing_currency_code: invoice.currency_code.trim().toUpperCase(),
+      status: nextStatus,
       cancel_at_period_end: false,
       cancellation_reason: null,
       cancellation_requested_at: null,
@@ -2602,6 +2893,14 @@ async function settleVerifiedSubmissionAtomically(params: {
             locked_monthly_price: null,
             locked_limits_json: null,
             locked_features_json: null,
+          }
+        : {}),
+      ...(isCustomQuoteInvoice
+        ? {
+            custom_monthly_price: invoice.custom_monthly_price,
+            custom_limits_json: invoice.custom_limits_json,
+            custom_features_json: invoice.custom_features_json,
+            override_reason: `Activated from verified Enterprise quote invoice ${invoice.invoice_number}`,
           }
         : {}),
       current_period_start: nextPeriodStart,
@@ -2624,9 +2923,18 @@ async function settleVerifiedSubmissionAtomically(params: {
 
   await trx.db
     .updateTable('tenants')
-    .set({ status: 'ACTIVE', updated_at: now })
+    .set({ status: nextStatus, updated_at: now })
     .where('id', '=', targetTenantId)
     .execute();
+
+  if (isCustomQuoteInvoice && invoice.enterprise_enquiry_id) {
+    await trx.db
+      .updateTable('enterprise_enquiries')
+      .set({ status: 'CONVERTED', updated_at: now })
+      .where('tenant_id', '=', targetTenantId)
+      .where('id', '=', invoice.enterprise_enquiry_id)
+      .execute();
+  }
 
   await trx.db
     .insertInto('subscription_plan_history')
@@ -2638,7 +2946,7 @@ async function settleVerifiedSubmissionAtomically(params: {
       from_plan_id: tenantSub.plan_id,
       to_plan_id: nextPlanId,
       from_status: tenantSub.status,
-      to_status: 'ACTIVE',
+      to_status: nextStatus,
       billing_cycle: nextCycle,
       effective_at: now,
       actor_user_id: params.actorUserId,
@@ -2648,21 +2956,25 @@ async function settleVerifiedSubmissionAtomically(params: {
         submissionId,
         invoiceId: invoice.id,
         branchAddonQty: invoice.branch_addon_qty,
+        enterpriseEnquiryId: invoice.enterprise_enquiry_id ?? null,
       }),
     })
     .execute();
 
-  await appendAuditLog(trx, {
-    action: 'SUB_PAYMENT_VERIFIED_AND_SETTLED',
-    resourceType: 'SUBSCRIPTION_PAYMENT_SUBMISSION',
-    resourceId: submissionId,
-    metadata: {
-      paymentId,
-      invoiceId: invoice.id,
-      changeType,
-      nextPlanId,
-      nextCycle,
-    },
+  await withScopedTenantContext(trx, targetTenantId, async (tenantScopedTrx) => {
+    await appendAuditLog(tenantScopedTrx, {
+      action: 'SUB_PAYMENT_VERIFIED_AND_SETTLED',
+      resourceType: 'SUBSCRIPTION_PAYMENT_SUBMISSION',
+      resourceId: submissionId,
+      metadata: {
+        paymentId,
+        invoiceId: invoice.id,
+        changeType,
+        nextPlanId,
+        nextCycle,
+        nextStatus,
+      },
+    });
   });
 
   await insertSubscriptionNotification(trx, {
@@ -2680,25 +2992,27 @@ async function settleVerifiedSubmissionAtomically(params: {
       changeType === 'UPGRADED'
         ? 'Subscription Upgraded & Activated'
         : 'Payment Verified & Subscription Active',
-    message: `Payment ${params.referenceNumber} (${invoice.currency_code} ${totalMoney.toDecimalString()}) verified. Your subscription is ACTIVE until ${nextPeriodEnd.toISOString().slice(0, 10)}.`,
+    message: `Payment ${params.referenceNumber} (${invoice.currency_code} ${totalMoney.toDecimalString()}) verified. Your subscription status is ${nextStatus} until ${nextPeriodEnd.toISOString().slice(0, 10)}.`,
   });
 
-  await enqueueOutboxEvent(trx, {
-    aggregateType: 'SUBSCRIPTION_PAYMENT_SUBMISSION',
-    aggregateId: submissionId,
-    eventType: 'SUBSCRIPTION_PAYMENT_VERIFIED',
-    payload: {
-      tenantId: targetTenantId,
-      paymentId,
-      invoiceId: invoice.id,
-      changeType,
-    },
+  await withScopedTenantContext(trx, targetTenantId, async (tenantScopedTrx) => {
+    await enqueueOutboxEvent(tenantScopedTrx, {
+      aggregateType: 'SUBSCRIPTION_PAYMENT_SUBMISSION',
+      aggregateId: submissionId,
+      eventType: 'SUBSCRIPTION_PAYMENT_VERIFIED',
+      payload: {
+        tenantId: targetTenantId,
+        paymentId,
+        invoiceId: invoice.id,
+        changeType,
+      },
+    });
   });
 
   return {
     submission: mapSubmissionRow(updatedSub),
     paymentId,
-    subscriptionStatus: 'ACTIVE' as const,
+    subscriptionStatus: nextStatus,
   };
 }
 
@@ -2814,11 +3128,13 @@ export async function verifyManualPaymentSubmission(
       })
       .execute();
 
-    await appendAuditLog(trx, {
-      action: 'SUB_PAYMENT_SUBMISSION_REJECTED',
-      resourceType: 'SUBSCRIPTION_PAYMENT_SUBMISSION',
-      resourceId: submissionId,
-      metadata: { reason: input.rejectionReason.trim() },
+    await withScopedTenantContext(trx, row.tenant_id, async (tenantScopedTrx) => {
+      await appendAuditLog(tenantScopedTrx, {
+        action: 'SUB_PAYMENT_SUBMISSION_REJECTED',
+        resourceType: 'SUBSCRIPTION_PAYMENT_SUBMISSION',
+        resourceId: submissionId,
+        metadata: { reason: input.rejectionReason?.trim() ?? '' },
+      });
     });
 
     return {
@@ -3249,26 +3565,499 @@ export async function getTenantSupportOptions(trx: TenantTransactionContext) {
   };
 }
 
-export async function listPlatformEnterpriseEnquiries(
+export async function listTenantEnterpriseEnquiries(
   trx: TenantTransactionContext,
-) {
+): Promise<EnterpriseEnquiryResponse[]> {
   const rows = await trx.db
     .selectFrom('enterprise_enquiries')
     .selectAll()
+    .where('tenant_id', '=', trx.tenantId)
     .orderBy('created_at', 'desc')
+    .limit(50)
+    .execute();
+
+  return rows.map((r) => mapEnterpriseEnquiryRow(r));
+}
+
+export async function listPlatformEnterpriseEnquiries(
+  trx: TenantTransactionContext,
+): Promise<EnterpriseEnquiryResponse[]> {
+  const rows = await trx.db
+    .selectFrom('enterprise_enquiries')
+    .innerJoin('tenants', 'tenants.id', 'enterprise_enquiries.tenant_id')
+    .selectAll('enterprise_enquiries')
+    .select('tenants.legal_name as tenant_business_name')
+    .orderBy('enterprise_enquiries.created_at', 'desc')
     .limit(100)
     .execute();
 
-  return rows.map((r) => ({
-    id: r.id,
-    tenantId: r.tenant_id,
-    contactName: r.contact_name,
-    contactEmail: r.contact_email,
-    contactPhone: r.contact_phone,
-    expectedBranches: r.expected_branches,
-    expectedUsers: r.expected_users,
-    notes: r.notes,
-    status: r.status,
-    createdAt: new Date(r.created_at).toISOString(),
-  }));
+  return rows.map((r) =>
+    mapEnterpriseEnquiryRow(r, r.tenant_business_name),
+  );
+}
+
+export async function createPlatformEnterpriseQuote(
+  trx: TenantTransactionContext,
+  enquiryId: string,
+  input: CreateEnterpriseQuoteRequest,
+): Promise<EnterpriseEnquiryResponse> {
+  const existing = await trx.db
+    .selectFrom('enterprise_enquiries')
+    .selectAll()
+    .where('id', '=', enquiryId)
+    .executeTakeFirst();
+
+  if (!existing) {
+    throw new AppError({
+      statusCode: 404,
+      errorCode: 'ERR_NOT_FOUND',
+      title: 'Enterprise Enquiry Not Found',
+      detail: `Enterprise enquiry "${enquiryId}" was not found.`,
+    });
+  }
+
+  if (existing.status === 'CONVERTED') {
+    throw new AppError({
+      statusCode: 409,
+      errorCode: 'ERR_CONFLICT',
+      title: 'Enquiry Already Converted',
+      detail: 'Cannot issue a new quote for an already converted Enterprise enquiry.',
+    });
+  }
+
+  const now = new Date();
+  const expiresDays = input.expiresInDays ?? 14;
+  const expiresAt = new Date(now.getTime() + expiresDays * 86_400_000);
+  const contractMonths =
+    input.contractMonths ?? (input.billingCycle === 'ANNUAL' ? 12 : 1);
+  const currency = input.currencyCode.trim().toUpperCase();
+  const monthlyFormatted = Money.fromDecimalString(
+    input.monthlyPrice,
+    currency,
+  ).toDecimalString();
+
+  const updated = await trx.db
+    .updateTable('enterprise_enquiries')
+    .set({
+      status: 'QUOTED',
+      quoted_currency_code: currency,
+      quoted_monthly_price: monthlyFormatted,
+      quoted_billing_cycle: input.billingCycle,
+      contract_months: contractMonths,
+      quoted_max_branches: input.maxBranches,
+      quoted_max_warehouses: input.maxWarehouses,
+      quoted_max_registers: input.maxRegisters,
+      quoted_max_users: input.maxUsers,
+      quoted_max_products: input.maxProducts,
+      quoted_max_storage_mb: input.maxStorageMb,
+      quoted_features_json: input.features ? JSON.stringify(input.features) : null,
+      quoted_support_terms: input.supportTerms?.trim() || null,
+      quoted_notes: input.notes?.trim() || null,
+      quote_expires_at: expiresAt,
+      quoted_by_admin_user_id: trx.userId,
+      quoted_at: now,
+      customer_decision: null,
+      customer_decision_notes: null,
+      customer_decided_at: null,
+      customer_decided_by_user_id: null,
+      generated_invoice_id: null,
+      updated_at: now,
+    })
+    .where('id', '=', enquiryId)
+    .where('tenant_id', '=', existing.tenant_id)
+    .returningAll()
+    .executeTakeFirstOrThrow();
+
+  const subRow = await trx.db
+    .selectFrom('tenant_subscriptions')
+    .select(['id', 'plan_id', 'status', 'billing_cycle'])
+    .where('tenant_id', '=', existing.tenant_id)
+    .executeTakeFirst();
+
+  if (subRow) {
+    await trx.db
+      .insertInto('subscription_plan_history')
+      .values({
+        id: generateUuidV7(),
+        tenant_id: existing.tenant_id,
+        subscription_id: subRow.id,
+        change_type: 'ENTERPRISE_QUOTED',
+        from_plan_id: subRow.plan_id,
+        to_plan_id: subRow.plan_id,
+        from_status: subRow.status,
+        to_status: subRow.status,
+        billing_cycle: input.billingCycle,
+        effective_at: now,
+        actor_user_id: trx.userId,
+        notes: `Custom Enterprise quote issued (${currency} ${monthlyFormatted}/mo, ${input.maxBranches} branches, expires ${expiresAt.toISOString().slice(0, 10)})`,
+        metadata_json: JSON.stringify({ enquiryId }),
+      })
+      .execute();
+
+    await insertSubscriptionNotification(trx, {
+      tenantId: existing.tenant_id,
+      subscriptionId: subRow.id,
+      eventType: 'ENTERPRISE_QUOTED',
+      dedupeKey: `ENT_QUOTED:${enquiryId}:${now.toISOString().slice(0, 16)}`,
+      severity: 'INFO',
+      title: 'Custom Enterprise Quotation Ready',
+      message: `Your custom Enterprise quotation (${currency} ${monthlyFormatted}/mo baseline, ${input.maxBranches} branches, valid until ${expiresAt.toISOString().slice(0, 10)}) is ready for review in Settings → Subscription.`,
+    });
+  }
+
+  await trx.db
+    .insertInto('platform_audit_logs')
+    .values({
+      id: generateUuidV7(),
+      actor_user_id: trx.userId,
+      actor_role: trx.platformRole ?? 'SUPER_ADMIN',
+      target_tenant_id: existing.tenant_id,
+      action: 'PLATFORM_ENTERPRISE_QUOTE_CREATED',
+      resource_type: 'ENTERPRISE_ENQUIRY',
+      resource_id: enquiryId,
+      previous_state_json: JSON.stringify({ status: existing.status }),
+      new_state_json: JSON.stringify({
+        status: 'QUOTED',
+        currency,
+        monthlyPrice: monthlyFormatted,
+        billingCycle: input.billingCycle,
+        maxBranches: input.maxBranches,
+        expiresAt: expiresAt.toISOString(),
+      }),
+      correlation_id: trx.tenantContext.traceId,
+      metadata_json: JSON.stringify({ enquiryId }),
+    })
+    .execute();
+
+  const tenantRow = await trx.db
+    .selectFrom('tenants')
+    .select(['legal_name'])
+    .where('id', '=', existing.tenant_id)
+    .executeTakeFirst();
+
+  return mapEnterpriseEnquiryRow(updated, tenantRow?.legal_name);
+}
+
+export async function updatePlatformEnterpriseEnquiryStatus(
+  trx: TenantTransactionContext,
+  enquiryId: string,
+  input: UpdateEnterpriseEnquiryStatusRequest,
+): Promise<EnterpriseEnquiryResponse> {
+  const existing = await trx.db
+    .selectFrom('enterprise_enquiries')
+    .selectAll()
+    .where('id', '=', enquiryId)
+    .executeTakeFirst();
+
+  if (!existing) {
+    throw new AppError({
+      statusCode: 404,
+      errorCode: 'ERR_NOT_FOUND',
+      title: 'Enterprise Enquiry Not Found',
+      detail: `Enterprise enquiry "${enquiryId}" was not found.`,
+    });
+  }
+
+  if (existing.status === 'CONVERTED') {
+    throw new AppError({
+      statusCode: 409,
+      errorCode: 'ERR_CONFLICT',
+      title: 'Enquiry Already Converted',
+      detail: 'Converted enquiries cannot be reopened or closed.',
+    });
+  }
+
+  const now = new Date();
+  const updated = await trx.db
+    .updateTable('enterprise_enquiries')
+    .set({
+      status: input.status,
+      ...(input.notes !== undefined ? { quoted_notes: input.notes } : {}),
+      updated_at: now,
+    })
+    .where('id', '=', enquiryId)
+    .where('tenant_id', '=', existing.tenant_id)
+    .returningAll()
+    .executeTakeFirstOrThrow();
+
+  await trx.db
+    .insertInto('platform_audit_logs')
+    .values({
+      id: generateUuidV7(),
+      actor_user_id: trx.userId,
+      actor_role: trx.platformRole ?? 'SUPER_ADMIN',
+      target_tenant_id: existing.tenant_id,
+      action: 'PLATFORM_ENTERPRISE_ENQUIRY_STATUS_UPDATED',
+      resource_type: 'ENTERPRISE_ENQUIRY',
+      resource_id: enquiryId,
+      previous_state_json: JSON.stringify({ status: existing.status }),
+      new_state_json: JSON.stringify({ status: input.status }),
+      correlation_id: trx.tenantContext.traceId,
+      metadata_json: JSON.stringify({ notes: input.notes ?? null }),
+    })
+    .execute();
+
+  return mapEnterpriseEnquiryRow(updated);
+}
+
+export async function respondToEnterpriseQuote(
+  trx: TenantTransactionContext,
+  enquiryId: string,
+  input: RespondEnterpriseQuoteRequest,
+) {
+  const existing = await trx.db
+    .selectFrom('enterprise_enquiries')
+    .selectAll()
+    .where('tenant_id', '=', trx.tenantId)
+    .where('id', '=', enquiryId)
+    .executeTakeFirst();
+
+  if (!existing) {
+    throw new AppError({
+      statusCode: 404,
+      errorCode: 'ERR_NOT_FOUND',
+      title: 'Enterprise Enquiry Not Found',
+      detail: `Enterprise enquiry "${enquiryId}" was not found.`,
+    });
+  }
+
+  if (existing.status === 'CONVERTED') {
+    throw new AppError({
+      statusCode: 409,
+      errorCode: 'ERR_CONFLICT',
+      title: 'Quote Already Converted',
+      detail: 'This Enterprise quote has already been converted and activated.',
+    });
+  }
+
+  if (existing.status !== 'QUOTED' || !existing.quoted_monthly_price || !existing.quoted_currency_code) {
+    throw new AppError({
+      statusCode: 409,
+      errorCode: 'ERR_CONFLICT',
+      title: 'No Active Quote To Respond To',
+      detail: `Enquiry status is "${existing.status}" and does not currently have an active custom quote.`,
+    });
+  }
+
+  const now = new Date();
+  if (
+    existing.quote_expires_at &&
+    now.getTime() > new Date(existing.quote_expires_at).getTime()
+  ) {
+    throw new AppError({
+      statusCode: 409,
+      errorCode: 'ERR_CONFLICT',
+      title: 'Enterprise Quotation Expired',
+      detail: `This quotation expired on ${new Date(existing.quote_expires_at).toISOString().slice(0, 10)}. Please request a refreshed quote.`,
+    });
+  }
+
+  const ent = await getTenantSubscriptionEntitlement(trx);
+
+  if (input.decision === 'DECLINED') {
+    const declined = await trx.db
+      .updateTable('enterprise_enquiries')
+      .set({
+        status: 'CLOSED',
+        customer_decision: 'DECLINED',
+        customer_decision_notes: input.notes?.trim() || null,
+        customer_decided_at: now,
+        customer_decided_by_user_id: trx.userId,
+        updated_at: now,
+      })
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', '=', enquiryId)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    await trx.db
+      .insertInto('subscription_plan_history')
+      .values({
+        id: generateUuidV7(),
+        tenant_id: trx.tenantId,
+        subscription_id: ent.subscriptionId,
+        change_type: 'ENTERPRISE_QUOTE_DECLINED',
+        from_plan_id: ent.planId,
+        to_plan_id: ent.planId,
+        from_status: ent.status,
+        to_status: ent.status,
+        billing_cycle: ent.billingCycle,
+        effective_at: now,
+        actor_user_id: trx.userId,
+        notes: input.notes?.trim() || 'Customer declined Enterprise quotation',
+        metadata_json: JSON.stringify({ enquiryId }),
+      })
+      .execute();
+
+    return { enquiry: mapEnterpriseEnquiryRow(declined), invoice: null };
+  }
+
+  // If already accepted and generated invoice is still OPEN, return cleanly idempotently
+  if (existing.customer_decision === 'ACCEPTED' && existing.generated_invoice_id) {
+    const existingInv = await trx.db
+      .selectFrom('subscription_invoices')
+      .selectAll()
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', '=', existing.generated_invoice_id)
+      .executeTakeFirst();
+    if (existingInv && existingInv.status !== 'VOID') {
+      return {
+        enquiry: mapEnterpriseEnquiryRow(existing),
+        invoice: {
+          id: existingInv.id,
+          tenantId: existingInv.tenant_id,
+          subscriptionId: existingInv.subscription_id,
+          invoiceNumber: existingInv.invoice_number,
+          invoiceType: existingInv.invoice_type,
+          targetPlanCode: 'ENTERPRISE',
+          targetPlanName: 'Enterprise',
+          billingCycle: existingInv.billing_cycle,
+          currencyCode: existingInv.currency_code,
+          totalAmount: existingInv.total_amount,
+          status: existingInv.status,
+          dueDate:
+            existingInv.due_date instanceof Date
+              ? existingInv.due_date.toISOString().slice(0, 10)
+              : String(existingInv.due_date).slice(0, 10),
+        },
+      };
+    }
+  }
+
+  const enterprisePlan = await trx.db
+    .selectFrom('subscription_plans')
+    .selectAll()
+    .where('code', '=', 'ENTERPRISE')
+    .executeTakeFirstOrThrow();
+
+  const cur = existing.quoted_currency_code.trim().toUpperCase();
+  const billingCycle = existing.quoted_billing_cycle ?? 'MONTHLY';
+  const contractMonths = existing.contract_months ?? (billingCycle === 'ANNUAL' ? 12 : 1);
+  const monthlyMoney = Money.fromDecimalString(existing.quoted_monthly_price, cur);
+  const grossMicro = monthlyMoney.toMinorUnits() * BigInt(contractMonths);
+  const discountMicro =
+    billingCycle === 'ANNUAL'
+      ? divideAndRoundHalfUpBigInt(grossMicro * 1500n, 10000n)
+      : 0n;
+  const totalMicro = grossMicro - discountMicro;
+  const grossStr = Money.fromMinorUnits(grossMicro, cur).toDecimalString();
+  const discountStr = Money.fromMinorUnits(discountMicro, cur).toDecimalString();
+  const totalStr = Money.fromMinorUnits(totalMicro, cur).toDecimalString();
+  const zeroStr = Money.zero(cur).toDecimalString();
+
+  const customLimits = {
+    ...(existing.quoted_max_branches ? { maxBranches: existing.quoted_max_branches } : {}),
+    ...(existing.quoted_max_warehouses ? { maxWarehouses: existing.quoted_max_warehouses } : {}),
+    ...(existing.quoted_max_registers ? { maxRegisters: existing.quoted_max_registers } : {}),
+    ...(existing.quoted_max_users ? { maxUsers: existing.quoted_max_users } : {}),
+    ...(existing.quoted_max_products ? { maxProducts: existing.quoted_max_products } : {}),
+    ...(existing.quoted_max_storage_mb ? { maxStorageMb: existing.quoted_max_storage_mb } : {}),
+  };
+
+  const invoiceId = generateUuidV7();
+  const invoiceNumber = generateSubInvoiceNumber();
+  const dueDate = new Date(now.getTime() + 7 * 86_400_000).toISOString().slice(0, 10);
+
+  await trx.db
+    .insertInto('subscription_invoices')
+    .values({
+      id: invoiceId,
+      tenant_id: trx.tenantId,
+      subscription_id: ent.subscriptionId,
+      invoice_number: invoiceNumber,
+      currency_code: cur,
+      billing_cycle: billingCycle,
+      invoice_type: 'CUSTOM',
+      target_plan_id: enterprisePlan.id,
+      target_billing_cycle: billingCycle,
+      branch_addon_qty: 0,
+      plan_amount: grossStr,
+      discount_amount: discountStr,
+      addon_amount: zeroStr,
+      proration_amount: zeroStr,
+      credit_applied_amount: zeroStr,
+      notes: `Custom Enterprise Quote (${contractMonths} mo) — Enquiry ${enquiryId}`,
+      custom_monthly_price: monthlyMoney.toDecimalString(),
+      custom_limits_json: JSON.stringify(customLimits),
+      custom_features_json: existing.quoted_features_json
+        ? JSON.stringify(parseEnterpriseFeaturesJson(existing.quoted_features_json) ?? {})
+        : null,
+      enterprise_enquiry_id: enquiryId,
+      contract_months: contractMonths,
+      total_amount: totalStr,
+      amount_paid: zeroStr,
+      status: 'OPEN',
+      due_date: dueDate,
+      paid_at: null,
+    })
+    .execute();
+
+  const accepted = await trx.db
+    .updateTable('enterprise_enquiries')
+    .set({
+      customer_decision: 'ACCEPTED',
+      customer_decision_notes: input.notes?.trim() || null,
+      customer_decided_at: now,
+      customer_decided_by_user_id: trx.userId,
+      generated_invoice_id: invoiceId,
+      updated_at: now,
+    })
+    .where('tenant_id', '=', trx.tenantId)
+    .where('id', '=', enquiryId)
+    .returningAll()
+    .executeTakeFirstOrThrow();
+
+  await trx.db
+    .insertInto('subscription_plan_history')
+    .values({
+      id: generateUuidV7(),
+      tenant_id: trx.tenantId,
+      subscription_id: ent.subscriptionId,
+      change_type: 'ENTERPRISE_QUOTE_ACCEPTED',
+      from_plan_id: ent.planId,
+      to_plan_id: enterprisePlan.id,
+      from_status: ent.status,
+      to_status: ent.status,
+      billing_cycle: billingCycle,
+      effective_at: now,
+      actor_user_id: trx.userId,
+      notes: `Enterprise quote accepted; awaiting bank transfer verification for ${invoiceNumber}`,
+      metadata_json: JSON.stringify({ enquiryId, invoiceId, totalAmount: totalStr }),
+    })
+    .execute();
+
+  await insertSubscriptionNotification(trx, {
+    tenantId: trx.tenantId,
+    subscriptionId: ent.subscriptionId,
+    eventType: 'ENTERPRISE_QUOTE_ACCEPTED',
+    dedupeKey: `ENT_ACCEPTED:${enquiryId}:${invoiceId}`,
+    severity: 'INFO',
+    title: 'Enterprise Quote Accepted — Payment Pending',
+    message: `Invoice ${invoiceNumber} (${cur} ${totalStr}) generated. Complete bank transfer and upload proof for Platform Admin verification.`,
+  });
+
+  await appendAuditLog(trx, {
+    action: 'SUB_ENTERPRISE_QUOTE_ACCEPTED',
+    resourceType: 'ENTERPRISE_ENQUIRY',
+    resourceId: enquiryId,
+    metadata: { invoiceId, invoiceNumber, currency: cur, totalAmount: totalStr },
+  });
+
+  return {
+    enquiry: mapEnterpriseEnquiryRow(accepted),
+    invoice: {
+      id: invoiceId,
+      tenantId: trx.tenantId,
+      subscriptionId: ent.subscriptionId,
+      invoiceNumber,
+      invoiceType: 'CUSTOM',
+      targetPlanCode: 'ENTERPRISE',
+      targetPlanName: 'Enterprise',
+      billingCycle,
+      currencyCode: cur,
+      totalAmount: totalStr,
+      status: 'OPEN',
+      dueDate,
+    },
+  };
 }

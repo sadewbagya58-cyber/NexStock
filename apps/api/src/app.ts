@@ -282,8 +282,11 @@ import {
   SubscriptionPlanCodeSchema,
   CalculateSubscriptionPricingRequestSchema,
   CancelSubscriptionRequestSchema,
+  CreateEnterpriseQuoteRequestSchema,
+  RespondEnterpriseQuoteRequestSchema,
   StartFreeTrialRequestSchema,
   SubmitEnterpriseEnquiryRequestSchema,
+  UpdateEnterpriseEnquiryStatusRequestSchema,
   UpgradeCheckoutRequestSchema,
   ScheduleDowngradeRequestSchema,
   PurchaseBranchAddonRequestSchema,
@@ -654,6 +657,7 @@ import {
   cancelTenantSubscription,
   createBranchAddonCheckout,
   createOnlineGatewayPaymentSession,
+  createPlatformEnterpriseQuote,
   createRenewalInvoice,
   createSubscriptionCheckoutInvoice,
   defaultManualBillingAdapter,
@@ -678,6 +682,7 @@ import {
   listPlatformPlanConfigHistory,
   listPlatformSystemAlerts,
   listSubscriptionPlans,
+  listTenantEnterpriseEnquiries,
   listTenantPaymentSubmissions,
   listTenantPlanHistory,
   listTenantSubscriptionInvoices,
@@ -688,6 +693,7 @@ import {
   provisionPlatformAdminAccount,
   recordSystemAlertSafe,
   resolvePlatformSystemAlert,
+  respondToEnterpriseQuote,
   restorePlatformBusiness,
   runBackupAndIntegrityVerification,
   scheduleSubscriptionDowngrade,
@@ -700,6 +706,7 @@ import {
   reactivateTenantSubscriptionCancellation,
   updatePlatformAdminAccount,
   updatePlatformBankSettings,
+  updatePlatformEnterpriseEnquiryStatus,
   updatePlatformPlanConfig,
   updateSubscriptionLifecycleAndOverride,
   verifyManualPaymentSubmission,
@@ -3741,6 +3748,75 @@ export async function buildApp(
   );
 
   app.get(
+    '/v1/subscriptions/enterprise-enquiries',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      return withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        async (trx) => {
+          await assertAuthorized(trx, {
+            permission: 'sub:subscription:read',
+          });
+          return { items: await listTenantEnterpriseEnquiries(trx) };
+        },
+      );
+    },
+  );
+
+  app.post(
+    '/v1/subscriptions/enterprise-enquiries/:enquiryId/respond',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+        params: Type.Object(
+          { enquiryId: UuidSchema },
+          { additionalProperties: false },
+        ),
+        body: RespondEnterpriseQuoteRequestSchema,
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      return withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        async (trx) => {
+          await assertAuthorized(trx, {
+            permission: 'sub:subscription:manage',
+          });
+          return respondToEnterpriseQuote(
+            trx,
+            request.params.enquiryId,
+            request.body,
+          );
+        },
+      );
+    },
+  );
+
+  app.get(
     '/v1/subscriptions/invoices',
     {
       schema: {
@@ -4761,6 +4837,44 @@ export async function buildApp(
         options.db,
         { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN', 'SUPPORT_ADMIN'], jwtAal: principal.aal, jwtAmr: principal.amr },
         async (trx) => ({ items: await listPlatformEnterpriseEnquiries(trx) }),
+      );
+    },
+  );
+
+  app.post(
+    '/v1/platform/subscriptions/enterprise-enquiries/:enquiryId/quote',
+    {
+      schema: {
+        headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
+        params: Type.Object({ enquiryId: UuidSchema }, { additionalProperties: false }),
+        body: CreateEnterpriseQuoteRequestSchema,
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
+      return withPlatformAdminTransaction(
+        options.db,
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'], requireMfaStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        (trx) => createPlatformEnterpriseQuote(trx, request.params.enquiryId, request.body),
+      );
+    },
+  );
+
+  app.patch(
+    '/v1/platform/subscriptions/enterprise-enquiries/:enquiryId/status',
+    {
+      schema: {
+        headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
+        params: Type.Object({ enquiryId: UuidSchema }, { additionalProperties: false }),
+        body: UpdateEnterpriseEnquiryStatusRequestSchema,
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
+      return withPlatformAdminTransaction(
+        options.db,
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'], requireMfaStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        (trx) => updatePlatformEnterpriseEnquiryStatus(trx, request.params.enquiryId, request.body),
       );
     },
   );

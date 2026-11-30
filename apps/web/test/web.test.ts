@@ -3874,4 +3874,118 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(fullHtml).toContain('FULLY RETURNED');
     });
   });
+
+  // ===========================================================================
+  // 34. Global Print Architecture, Landing Accuracy, Enterprise Quotes, Settings & Country
+  // ===========================================================================
+  describe('34. Comprehensive QA Fixes: Global Print, Landing Page, Subscription Quotes, Settings UX & Country', () => {
+    it('verifies hardened global print engine eliminates 2500ms cleanup race and routes all documents cleanly', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // Ensure @media print comes AFTER mobile/responsive breakpoints and never before max-width: 768px
+      const mobileBpIdx = html.lastIndexOf('@media (max-width: 768px)');
+      const printRuleIdx = html.indexOf('@media print {');
+      expect(mobileBpIdx).toBeGreaterThan(-1);
+      expect(printRuleIdx).toBeGreaterThan(mobileBpIdx);
+
+      // No premature 2500ms cleanup timer destroying print artifacts while user previews
+      const printHelperStart = html.indexOf('function printHtmlDocument(');
+      const printHelperEnd = html.indexOf('function buildA4ReportPrintDocument(');
+      expect(printHelperStart).toBeGreaterThan(-1);
+      expect(printHelperEnd).toBeGreaterThan(printHelperStart);
+      const printHelperBody = html.slice(printHelperStart, printHelperEnd);
+      expect(printHelperBody).not.toContain('2500');
+      expect(printHelperBody).toContain('afterprint');
+      expect(printHelperBody).toContain('matchMedia');
+      expect(printHelperBody).toContain('__NEXSTOCK_SUPPRESS_PRINT_DIALOG__');
+      expect(printHelperBody).toContain('NEXSTOCK_PRINT_BASE_CSS');
+
+      // Verify all report & credit & sales print functions use dedicated print documents
+      expect(html).toContain('function printSalesHistoryReport()');
+      expect(html).toContain('function printCreditAccountsReport()');
+      expect(html).toContain('function printCustomerStatement(');
+      expect(html).toContain('function printCreditPaymentReceiptDocument(');
+      expect(html).toContain('function printCreditAgingReport()');
+      expect(html).toContain('function printBusinessReportDocument(');
+      expect(html).not.toMatch(/printReceiptInvoice[\s\S]{0,600}\* \{ page-break-inside: avoid/);
+    });
+
+    it('verifies landing page eliminates overstated claims, distinguishes PWA vs Desktop offline, and preserves responsive Sign In', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const welcomeStart = html.indexOf('function renderWelcomeView()');
+      const welcomeEnd = html.indexOf('function renderLoginView(');
+      expect(welcomeStart).toBeGreaterThan(-1);
+      expect(welcomeEnd).toBeGreaterThan(welcomeStart);
+      const welcomeCode = html.slice(welcomeStart, welcomeEnd);
+
+      // Eliminate overstated / unverified claims from landing page
+      expect(welcomeCode).not.toContain('Double-Entry Accounting');
+      expect(welcomeCode).not.toContain('QR, ');
+      expect(welcomeCode).not.toContain('ESC/POS Thermal Printing');
+      expect(welcomeCode).not.toContain('Automated Backups');
+      expect(welcomeCode).not.toContain('Live exchange rate synchronization');
+
+      // Accurate offline architecture distinction & toggles
+      expect(welcomeCode).toContain('IndexedDB');
+      expect(welcomeCode).toContain('Tauri Desktop');
+      expect(welcomeCode).toContain('setLandingPricingView');
+      expect(welcomeCode).toContain('15%');
+      expect(welcomeCode).toContain('openLandingLegalModal');
+
+      // Public header hides version/sync badges on AUTH_VIEWS & keeps Sign In visible on <= 360px
+      expect(html).toContain('topbarVersionBadge.style.display = isAuthView ? \'none\' : \'\'');
+      expect(html).toContain('topbarSyncStatus.style.display = isAuthView ? \'none\' : \'\'');
+      expect(html).toContain('#btnLandingSignIn');
+      const max360Match = html.match(/@media\s*\(max-width:\s*360px\)\s*\{[^}]*\}/g) || [];
+      expect(max360Match.join('\n')).not.toContain('#btnLandingSignIn');
+    });
+
+    it('verifies Enterprise Quotation lifecycle UI, Global Notification Bell, Invoice Pending state & Platform Admin updates', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // Notification Bell & modal
+      expect(html).toContain('id="btnTopbarSubNotif"');
+      expect(html).toContain('function openTopbarSubNotificationsModal()');
+      expect(html).toContain('function refreshTopbarSubNotifications(');
+
+      // Enterprise Quote UI (Customer + Platform Admin)
+      expect(html).toContain('/v1/subscriptions/enterprise-enquiries');
+      expect(html).toContain('function respondEnterpriseQuote(');
+      expect(html).toContain('Accept Quote &amp; Proceed to Pay');
+      expect(html).toContain('Pending Verification');
+      expect(html).toContain('id: \'enquiries\', label: \'Enterprise Quotes\'');
+      expect(html).toContain('function renderPaEnquiriesTab(');
+      expect(html).toContain('function openPaEnterpriseQuoteModal(');
+      expect(html).toContain('function submitPaEnterpriseQuote(');
+      expect(html).toContain('<option value="GROWTH"');
+      expect(html).toContain('<option value="SCALE"');
+      expect(html).toContain('id="paOvMaxProducts"');
+      expect(html).toContain('id="paOvMaxStorageMb"');
+      expect(html).toContain('id="paRejectReasonInput" class="form-input" required minlength="5"');
+    });
+
+    it('verifies Settings UX responsiveness, empty-catch fix, button decoupling & Default Country propagation', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // Default Country persistence in onboarding & active tenant selection & signout
+      const onboardStart = html.indexOf('async function handleOnboardSubmit(');
+      expect(onboardStart).toBeGreaterThan(-1);
+      const onboardFn = html.slice(onboardStart, onboardStart + 4500);
+      expect(onboardFn).toContain('state.countryCode = (data.tenant.countryCode || countryCode || \'US\').toUpperCase()');
+      expect(onboardFn).toContain('nexstock_active_country');
+
+      expect(html).toContain('function formatCountryDisplayLabel(code)');
+      expect(html).toContain('LK — Sri Lanka');
+
+      // Settings layout responsiveness, copy button, saveTenantBranding error toast, decoupled Payroll button
+      expect(html).toContain('id="settingsMobileSectionSelect"');
+      expect(html).toContain('id="btnCopyTenantId"');
+      expect(html).toContain('.settings-cards-2');
+      expect(html).toContain('.settings-grid-2');
+      expect(html).toContain('.settings-branches-mobile');
+      expect(html).toContain('showToast(err?.message || \'Failed to save branding settings\', \'error\')');
+      expect(html).toContain('.btn-save-settings:not(#btnSavePayrollSettings)');
+      expect(html).not.toContain('btnSavePayrollSettingsBottom');
+    });
+  });
 });

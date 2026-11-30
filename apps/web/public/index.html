@@ -1459,95 +1459,11 @@
       word-break: break-all;
     }
 
-    /* Print Styles (BUG-043: Enhanced Report & Receipt Printing) */
-    /* BUG-083: Customer Credit Accounts & Financial Report Print Layout */
-    @page {
-      size: auto;
-      margin: 12mm 15mm;
-    }
-    @media print {
-      body, html {
-        margin: 0 !important;
-        padding: 0 !important;
-        background: #ffffff !important;
-        color: #111827 !important;
-        height: auto !important;
-        min-height: auto !important;
-        overflow: visible !important;
-      }
-      aside.sidebar,
-      header.topbar,
-      #sidebarOverlay,
-      #mobileMenuToggle,
-      #topbarMobileSubbar,
-      .btn,
-      button,
-      .view-header button,
-      .toast-container,
-      .modal-backdrop,
-      .no-print,
-      .mobile-only {
-        display: none !important;
-      }
-      .desktop-only,
-      .desktop-table-container {
-        display: block !important;
-      }
-      .mobile-cards-container {
-        display: none !important;
-      }
-      main.main-content,
-      main.content {
-        margin: 0 !important;
-        padding: 0 !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        height: auto !important;
-        overflow: visible !important;
-      }
-      .card {
-        border: 1px solid #d1d5db !important;
-        box-shadow: none !important;
-        background: #ffffff !important;
-        page-break-inside: auto !important;
-      }
-      table {
-        width: 100% !important;
-        border-collapse: collapse !important;
-      }
-      thead {
-        display: table-header-group !important;
-      }
-      tr {
-        page-break-inside: avoid !important;
-      }
-      th, td, .data-table th, .data-table td {
-        border: 1px solid #e5e7eb !important;
-        color: #111827 !important;
-        padding: 6px 8px !important;
-      }
-      #printableReceipt, #printableBarcodeLabel, #payrollReportPrintArea, #payslipPrintArea, #printableExpenseReport {
-        page-break-inside: avoid !important;
-        page-break-after: avoid !important;
-      }
-      .payslip-details-grid {
-        display: grid !important;
-        grid-template-columns: 1fr 1fr !important;
-      }
-      .payslip-breakdown-grid {
-        display: grid !important;
-        grid-template-columns: 1fr 1fr !important;
-      }
-      .payslip-net-summary {
-        display: flex !important;
-        flex-direction: row !important;
-        justify-content: space-between !important;
-        align-items: center !important;
-      }
-      #payslipPrintArea {
-        padding: 20px !important;
-        max-width: 680px !important;
-      }
+    /* Utility badge pill fallback for neutral statuses */
+    .badge-gray {
+      background: rgba(100, 116, 139, 0.14);
+      color: var(--text-secondary);
+      border: 1px solid rgba(100, 116, 139, 0.25);
     }
 
     /* Responsive Display & Tab Helpers (BUG-079, BUG-082, BUG-085) */
@@ -1836,8 +1752,10 @@
       margin-top: 16px;
     }
     .settings-sidebar {
-      width: 240px;
+      width: 232px;
       flex-shrink: 0;
+      position: sticky;
+      top: 84px;
       background: var(--surface-card);
       border: 1px solid var(--border-subtle);
       border-radius: var(--radius);
@@ -1872,12 +1790,29 @@
       color: var(--accent-primary);
       font-weight: 600;
     }
+    .settings-mobile-select-wrap {
+      display: none;
+      width: 100%;
+    }
     .settings-content {
       flex: 1;
       min-width: 0;
       display: flex;
       flex-direction: column;
       gap: 16px;
+    }
+    .settings-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .settings-cards-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+      gap: 16px;
+    }
+    .settings-branches-mobile {
+      display: none;
     }
     .settings-save-banner {
       display: none;
@@ -1936,23 +1871,88 @@
       color: var(--text-primary);
     }
 
-    @media (max-width: 768px) {
+    @media (max-width: 1120px) {
       .settings-layout {
         flex-direction: column;
         gap: 16px;
       }
       .settings-sidebar {
+        position: static;
         width: 100%;
         flex-direction: row;
+        flex-wrap: wrap;
         overflow-x: auto;
         padding: 6px;
+        gap: 6px;
         box-sizing: border-box;
+        -webkit-overflow-scrolling: touch;
       }
       .settings-nav-item {
+        flex: 0 0 auto;
+        width: auto;
+        min-height: 40px;
         white-space: nowrap;
         padding: 8px 12px;
         font-size: 12px;
       }
+      .settings-content {
+        width: 100%;
+      }
+    }
+    @media (max-width: 768px) {
+      .settings-sidebar {
+        flex-wrap: nowrap;
+        scrollbar-width: none;
+      }
+      .settings-sidebar::-webkit-scrollbar {
+        display: none;
+      }
+      .settings-nav-item {
+        min-height: 44px;
+      }
+      .settings-mobile-select-wrap {
+        display: block;
+      }
+      .settings-grid-2 {
+        grid-template-columns: 1fr;
+      }
+      .settings-branches-desktop {
+        display: none;
+      }
+      .settings-branches-mobile {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+    }
+    .topbar-notif-badge {
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: var(--status-danger, #ef4444);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 800;
+      line-height: 16px;
+      text-align: center;
+      pointer-events: none;
+    }
+    .sub-quote-card {
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 14px;
+      background: var(--surface-card);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .sub-quote-card.quoted {
+      border-color: rgba(99, 102, 241, 0.45);
+      background: linear-gradient(135deg, rgba(99, 102, 241, 0.06), rgba(16, 185, 129, 0.03));
     }
 
     /* Phase 10 SaaS Subscription & Billing Responsive UI */
@@ -2530,14 +2530,15 @@
     /* ========================================================================= */
     .landing-wrapper {
       width: 100%;
-      max-width: 1140px;
+      max-width: 1240px;
       margin: 0 auto;
-      padding: 24px 16px 80px;
+      padding: 20px 16px 72px;
+      box-sizing: border-box;
     }
 
     .landing-hero {
       text-align: center;
-      padding: 48px 12px 40px;
+      padding: 40px 8px 36px;
     }
 
     .landing-pill {
@@ -2552,18 +2553,18 @@
       font-weight: 700;
       letter-spacing: 0.04em;
       text-transform: uppercase;
-      margin-bottom: 20px;
+      margin-bottom: 18px;
       border: 1px solid rgba(37, 99, 235, 0.25);
     }
 
     .landing-title {
-      font-size: clamp(28px, 5vw, 50px);
+      font-size: clamp(26px, 4.6vw, 48px);
       font-weight: 800;
       color: var(--text-primary);
       line-height: 1.15;
       letter-spacing: -0.02em;
-      max-width: 860px;
-      margin: 0 auto 20px;
+      max-width: 880px;
+      margin: 0 auto 18px;
     }
 
     .landing-title-accent {
@@ -2573,32 +2574,33 @@
     }
 
     .landing-subtitle {
-      font-size: clamp(15px, 2.2vw, 18px);
+      font-size: clamp(14.5px, 2vw, 17.5px);
       color: var(--text-secondary);
-      max-width: 700px;
-      margin: 0 auto 32px;
+      max-width: 720px;
+      margin: 0 auto 28px;
       line-height: 1.6;
     }
 
     .landing-cta-row {
       display: flex;
-      gap: 14px;
+      gap: 12px;
       justify-content: center;
       align-items: center;
       flex-wrap: wrap;
-      margin-bottom: 24px;
+      margin-bottom: 22px;
     }
 
     .landing-cta-row .btn {
-      padding: 12px 28px;
-      font-size: 15px;
+      padding: 12px 24px;
+      font-size: 14.5px;
       font-weight: 600;
       border-radius: 8px;
+      min-height: 44px;
     }
 
     .landing-trust-row {
       display: flex;
-      gap: 20px;
+      gap: 18px;
       justify-content: center;
       align-items: center;
       flex-wrap: wrap;
@@ -2616,9 +2618,9 @@
       background: var(--surface-card);
       border: 1px solid var(--border-subtle);
       border-radius: 16px;
-      box-shadow: 0 20px 40px -15px rgba(0, 0, 0, 0.1);
+      box-shadow: 0 20px 40px -15px rgba(0, 0, 0, 0.08);
       overflow: hidden;
-      margin: 40px 0 64px;
+      margin: 32px 0 56px;
     }
 
     .landing-preview-header {
@@ -2642,16 +2644,17 @@
 
     .landing-features-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-      gap: 24px;
-      margin-bottom: 64px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 20px;
+      margin-bottom: 48px;
     }
 
     .landing-feature-box {
       background: var(--surface-card);
       border: 1px solid var(--border-subtle);
       border-radius: 12px;
-      padding: 24px;
+      padding: 22px;
+      min-width: 0;
       transition: transform 0.2s ease, box-shadow 0.2s ease;
     }
 
@@ -2669,11 +2672,11 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
 
     .landing-feature-title {
-      font-size: 16px;
+      font-size: 15.5px;
       font-weight: 700;
       color: var(--text-primary);
       margin-bottom: 8px;
@@ -2682,15 +2685,22 @@
     .landing-feature-desc {
       font-size: 13px;
       color: var(--text-secondary);
-      line-height: 1.5;
+      line-height: 1.55;
+    }
+
+    .landing-offline-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 20px;
+      margin-bottom: 48px;
     }
 
     .landing-currencies-banner {
       background: var(--surface-card);
       border: 1px solid var(--border-subtle);
       border-radius: 12px;
-      padding: 24px 28px;
-      margin-bottom: 64px;
+      padding: 24px;
+      margin-bottom: 52px;
       text-align: center;
     }
 
@@ -2712,21 +2722,57 @@
       color: var(--text-primary);
     }
 
+    .landing-billing-controls {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin: 18px 0 28px;
+    }
+
+    .landing-toggle-group {
+      display: inline-flex;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 4px;
+      gap: 4px;
+    }
+
+    .landing-toggle-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 7px 14px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      min-height: 36px;
+    }
+
+    .landing-toggle-btn.active {
+      background: var(--accent-primary);
+      color: #ffffff;
+    }
+
     .landing-pricing-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 24px;
-      margin-bottom: 64px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 18px;
+      margin-bottom: 24px;
     }
 
     .landing-pricing-card {
       background: var(--surface-card);
       border: 1px solid var(--border-subtle);
       border-radius: 14px;
-      padding: 32px 24px;
+      padding: 26px 20px;
       display: flex;
       flex-direction: column;
       position: relative;
+      min-width: 0;
     }
 
     .landing-pricing-card.featured {
@@ -2737,7 +2783,7 @@
     .landing-pricing-badge {
       position: absolute;
       top: -12px;
-      right: 20px;
+      right: 16px;
       background: var(--accent-primary);
       color: #FFFFFF;
       font-size: 11px;
@@ -2749,41 +2795,45 @@
     }
 
     .landing-pricing-price {
-      font-size: 36px;
+      font-size: 28px;
       font-weight: 800;
       color: var(--text-primary);
-      margin: 16px 0 8px;
+      margin: 14px 0 4px;
+      line-height: 1.2;
     }
 
     .landing-pricing-price span {
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 500;
       color: var(--text-secondary);
     }
 
     .landing-pricing-features {
       list-style: none;
-      margin: 20px 0 28px;
+      margin: 16px 0 24px;
       flex: 1;
+      padding: 0;
     }
 
     .landing-pricing-features li {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       gap: 8px;
       font-size: 13px;
       color: var(--text-secondary);
-      margin-bottom: 10px;
+      margin-bottom: 9px;
+      line-height: 1.4;
     }
 
     .landing-pricing-features li svg {
       color: var(--status-success);
       flex-shrink: 0;
+      margin-top: 2px;
     }
 
     .landing-footer {
       border-top: 1px solid var(--border-subtle);
-      padding: 36px 0 16px;
+      padding: 32px 0 16px;
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -2791,6 +2841,51 @@
       gap: 16px;
       font-size: 13px;
       color: var(--text-secondary);
+    }
+
+    .landing-nav-anchor {
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 6px 10px;
+      border-radius: 6px;
+    }
+
+    .landing-nav-anchor:hover {
+      color: var(--text-primary);
+      background: var(--bg-surface);
+    }
+
+    @media (max-width: 1120px) {
+      .landing-pricing-grid,
+      .landing-features-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 768px) {
+      .landing-nav-anchor {
+        display: none;
+      }
+      .landing-offline-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    @media (max-width: 640px) {
+      .landing-wrapper {
+        padding: 12px 4px 56px;
+      }
+      .landing-hero {
+        padding: 24px 4px 24px;
+      }
+      .landing-pricing-grid,
+      .landing-features-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
     }
 
     /* Desktop vs Mobile Responsive Containers */
@@ -3288,8 +3383,11 @@
       .kpi-grid {
         grid-template-columns: 1fr !important;
       }
-      #btnLandingSignIn {
-        display: none;
+      #btnLandingSignIn,
+      #btnLandingGetStarted {
+        padding: 6px 10px !important;
+        font-size: 12px !important;
+        min-height: 36px;
       }
       .pos-product-grid {
         grid-template-columns: 1fr !important;
@@ -3613,6 +3711,124 @@
         min-height: 38px;
       }
     }
+
+    /* Print Styles (BUG-043: Enhanced Report & Receipt Printing) */
+    /* Placed AFTER all responsive @media queries to prevent mobile/tablet cascade overrides */
+    @page {
+      size: A4 portrait;
+      margin: 12mm 14mm;
+    }
+    @media print {
+      html, body {
+        display: block !important;
+        position: static !important;
+        width: 100% !important;
+        max-width: none !important;
+        height: auto !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+        color: #111827 !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .app-container,
+      main.main-content,
+      main.content,
+      .rep-shell,
+      .rep-table-section,
+      .rep-table-scroll {
+        display: block !important;
+        position: static !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        height: auto !important;
+        max-height: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: visible !important;
+      }
+      aside.sidebar,
+      header.topbar,
+      #globalSubscriptionBanner,
+      .sub-global-banner,
+      #sidebarOverlay,
+      #mobileMenuToggle,
+      #topbarMobileSubbar,
+      .btn,
+      button,
+      .view-header,
+      .view-header button,
+      .credit-filter-bar,
+      .credit-pagination-bar,
+      .rep-header-bar,
+      .rep-export-toolbar,
+      .rep-cat-tabs,
+      .rep-filter-card,
+      .pos-mobile-bottom-bar,
+      .toast-container,
+      .modal-backdrop,
+      .modal-overlay,
+      #nexDialogOverlay,
+      .nex-dialog-backdrop,
+      .no-print,
+      .mobile-only,
+      .mobile-cards-container,
+      .rep-mobile-cards {
+        display: none !important;
+      }
+      .desktop-only,
+      .desktop-table-container,
+      .rep-table-scroll.has-mobile-cards {
+        display: block !important;
+      }
+      .card {
+        border: 1px solid #cbd5e1 !important;
+        box-shadow: none !important;
+        background: #ffffff !important;
+        page-break-inside: auto !important;
+      }
+      table {
+        width: 100% !important;
+        border-collapse: collapse !important;
+      }
+      thead {
+        display: table-header-group !important;
+      }
+      tr {
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+      }
+      th, td, .data-table th, .data-table td {
+        border: 1px solid #cbd5e1 !important;
+        color: #111827 !important;
+        padding: 6px 8px !important;
+      }
+      #printableReceipt, #printableBarcodeLabel {
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+      }
+      .payslip-details-grid {
+        display: grid !important;
+        grid-template-columns: 1fr 1fr !important;
+      }
+      .payslip-breakdown-grid {
+        display: grid !important;
+        grid-template-columns: 1fr 1fr !important;
+      }
+      .payslip-net-summary {
+        display: flex !important;
+        flex-direction: row !important;
+        justify-content: space-between !important;
+        align-items: center !important;
+      }
+      #payslipPrintArea {
+        padding: 16px !important;
+        max-width: 100% !important;
+      }
+    }
   </style>
 </head>
 <body data-theme="light">
@@ -3653,6 +3869,11 @@
             Sign Out
           </button>
         </div>
+
+        <button class="btn-icon" id="btnTopbarSubNotif" onclick="openTopbarSubNotificationsModal()" title="Subscription & Billing Notifications" style="position: relative; display: none;" aria-label="Subscription notifications">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+          <span id="topbarSubNotifBadge" class="topbar-notif-badge" style="display: none;">0</span>
+        </button>
 
         <button class="btn-icon" id="btnThemeToggle" title="Toggle Dark/Light Mode">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
@@ -4125,7 +4346,7 @@
       pendingTargetView: null,
       tenantName: '',
       currency: (typeof localStorage !== 'undefined' && localStorage.getItem('nexstock_active_currency')) || 'USD',
-      countryCode: 'US',
+      countryCode: (typeof localStorage !== 'undefined' && localStorage.getItem('nexstock_active_country')) || 'US',
       timezone: (typeof localStorage !== 'undefined' && localStorage.getItem('nexstock_active_timezone')) || 'UTC',
       tokenExpiresAt: 0,
       plan: 'TRIAL',
@@ -5853,7 +6074,13 @@
       state.tenantName = membership.businessName || membership.tenantName || 'My Business';
       state.currency = membership.baseCurrency || membership.currency || 'USD';
       localStorage.setItem('nexstock_active_currency', state.currency);
-      state.countryCode = membership.countryCode || membership.country || 'US';
+      state.countryCode = (
+        membership.countryCode ||
+        membership.country ||
+        (membership.branches && membership.branches[0]?.countryCode) ||
+        'US'
+      ).toUpperCase();
+      localStorage.setItem('nexstock_active_country', state.countryCode);
       state.timezone = membership.timezone || (membership.branches && membership.branches[0]?.timezone) || 'UTC';
       localStorage.setItem('nexstock_active_timezone', state.timezone);
       state.plan = membership.status || membership.plan || 'TRIAL';
@@ -6247,10 +6474,12 @@
         localStorage.removeItem('nexstock_refresh_token');
         localStorage.removeItem('nexstock_active_tenant_id');
         localStorage.removeItem('nexstock_active_currency');
+        localStorage.removeItem('nexstock_active_country');
         localStorage.removeItem('nexstock_active_timezone');
         localStorage.removeItem('nexstock_active_membership');
         localStorage.removeItem('nexstock_user_profile');
       } catch {}
+      state.countryCode = 'US';
 
       // Cleanly stop any active camera scanner
       try {
@@ -7027,7 +7256,23 @@
       const topbarAuthActions = document.getElementById('topbarAuthActions');
       const mobileSubbar = document.getElementById('topbarMobileSubbar');
       const mobileMenuToggle = document.getElementById('mobileMenuToggle');
+      const topbarVersionBadge = document.getElementById('topbarVersionBadge');
+      const topbarSyncStatus = document.getElementById('topbarSyncStatus');
+      const topbarSubNotifBtn = document.getElementById('btnTopbarSubNotif');
 
+      if (topbarVersionBadge) {
+        topbarVersionBadge.style.display = isAuthView ? 'none' : '';
+      }
+      if (topbarSyncStatus) {
+        topbarSyncStatus.style.display = isAuthView ? 'none' : '';
+      }
+      if (topbarSubNotifBtn) {
+        const showBell = Boolean(!isAuthView && state.token && state.tenantId && viewName !== 'platform-admin');
+        topbarSubNotifBtn.style.display = showBell ? 'inline-flex' : 'none';
+        if (showBell && typeof refreshTopbarSubNotifications === 'function') {
+          refreshTopbarSubNotifications();
+        }
+      }
       if (mobileMenuToggle) {
         mobileMenuToggle.style.display = isAuthView ? 'none' : '';
       }
@@ -7051,6 +7296,9 @@
           if (topbarAuthActions) {
             topbarAuthActions.style.display = 'flex';
             topbarAuthActions.innerHTML = `
+              <button type="button" class="landing-nav-anchor" onclick="scrollLandingTo('landingCapabilitiesSection')">Capabilities</button>
+              <button type="button" class="landing-nav-anchor" onclick="scrollLandingTo('landingOfflineSection')">Offline</button>
+              <button type="button" class="landing-nav-anchor" onclick="scrollLandingTo('landingPricingSection')">Pricing</button>
               <button class="btn btn-secondary btn-sm" id="btnLandingSignIn" onclick="renderView('login')">Sign In</button>
               <button class="btn btn-primary btn-sm" id="btnLandingGetStarted" onclick="renderView('signup')">Get Started</button>
             `;
@@ -7189,20 +7437,82 @@
     // Auth & Onboarding View Renderers
     // =========================================================================
 
+    function scrollLandingTo(sectionId) {
+      const el = document.getElementById(sectionId);
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+
+    function setLandingPricingView(currency, cycle) {
+      if (currency) state.landingCurrency = currency;
+      if (cycle) state.landingCycle = cycle;
+      if (state.activeView === 'welcome') {
+        renderWelcomeView();
+      }
+    }
+
+    function openLandingLegalModal(kind) {
+      const titles = {
+        terms: 'Terms of Service (V1 Summary)',
+        privacy: 'Privacy & Tenant Isolation',
+        cancellation: 'Subscription Cancellation & Refund Policy'
+      };
+      const bodies = {
+        terms: '<p style="font-size:13px;line-height:1.6;color:var(--text-secondary);">NexStock V1 workspaces begin with a 30-day free trial. Paid plans (Starter, Growth, Scale) and custom Enterprise agreements are governed by active workspace subscription limits, role-based access rules, and verified bank transfer settlements.</p>',
+        privacy: '<p style="font-size:13px;line-height:1.6;color:var(--text-secondary);">Tenant operational data is isolated per workspace using PostgreSQL Row-Level Security (RLS) policies and scoped JWT session authentication. Payment transfer proofs uploaded by subscribers are stored privately and restricted to authorized workspace owners and billing reviewers.</p>',
+        cancellation: '<p style="font-size:13px;line-height:1.6;color:var(--text-secondary);">Active monthly or annual subscriptions may be scheduled for cancellation at period end from Settings &rarr; Subscription without immediate loss of current-period access. Downgrades apply cleanly on the next billing cycle when active usage fits target plan quotas.</p>'
+      };
+      openModal({
+        title: titles[kind] || 'NexStock Information',
+        bodyHtml: bodies[kind] || bodies.terms,
+        footerHtml: '<button class="btn btn-primary" onclick="closeModal()">Close</button>',
+        maxWidth: '520px'
+      });
+    }
+
     function renderWelcomeView() {
       const container = document.getElementById('mainContainer');
+      const cur = state.landingCurrency === 'USD' ? 'USD' : 'LKR';
+      const cyc = state.landingCycle === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY';
+      const fmtPlanPrice = (lkrMonthly, usdMonthly, isFrom = false) => {
+        const base = cur === 'USD' ? usdMonthly : lkrMonthly;
+        const effectiveMonthly = cyc === 'ANNUAL' ? +(base * 0.85).toFixed(cur === 'USD' ? 2 : 0) : base;
+        const usdSym = '$';
+        const sym = cur === 'USD' ? usdSym : 'LKR ';
+        const formatted = cur === 'USD'
+          ? (Number.isInteger(effectiveMonthly) ? String(effectiveMonthly) : effectiveMonthly.toFixed(2))
+          : Number(effectiveMonthly).toLocaleString();
+        const annualBilled = cyc === 'ANNUAL'
+          ? (cur === 'USD'
+              ? `${usdSym}${(base * 12 * 0.85).toFixed(2)} billed annually (15% off)`
+              : `LKR ${Math.round(base * 12 * 0.85).toLocaleString()} billed annually (15% off)`)
+          : (cur === 'LKR' ? `Intl: ${isFrom ? 'From ' : ''}${usdSym}${cyc === 'ANNUAL' ? (usdMonthly * 0.85).toFixed(2) : usdMonthly}/mo` : `Sri Lanka: ${isFrom ? 'From ' : ''}LKR ${lkrMonthly.toLocaleString()}/mo`);
+        return {
+          main: `${isFrom ? 'From ' : ''}${sym}${formatted}`,
+          sub: annualBilled
+        };
+      };
+      const pStarter = fmtPlanPrice(2490, 19);
+      const pGrowth = fmtPlanPrice(4990, 39);
+      const pScale = fmtPlanPrice(9990, 79);
+      const pEnterprise = fmtPlanPrice(19990, 199, true);
+      const addonCopy = cur === 'USD'
+        ? 'Starter $8/mo &bull; Growth $12/mo &bull; Scale $15/mo'
+        : 'Starter LKR 1,200/mo &bull; Growth LKR 1,750/mo &bull; Scale LKR 2,000/mo';
+
       container.innerHTML = `
         <div class="landing-wrapper">
           <!-- Hero Section -->
           <div class="landing-hero">
             <div class="landing-pill">
-              ⚡ Next-Generation Universal Inventory &amp; POS SaaS
+              ⚡ Retail, Wholesale &amp; Multi-Branch Operations
             </div>
             <h1 class="landing-title">
               Universal Real-Time Inventory &amp; Multi-Branch <span class="landing-title-accent">Point of Sale</span>
             </h1>
             <p class="landing-subtitle">
-              Enterprise-grade real-time inventory management, multi-warehouse double-entry stock ledger, ultra-fast touch POS checkout, batch &amp; serial traceability, and multi-currency billing — built with strict PostgreSQL Row-Level Security.
+              Real-time stock balances across warehouses, immutable append-only stock movement ledger with MAC/FIFO valuation, shift-gated touch POS checkout, and PostgreSQL Row-Level Security tenant isolation.
             </p>
             <div class="landing-cta-row">
               <button class="btn btn-primary" onclick="renderView('signup')">
@@ -7219,11 +7529,11 @@
               </div>
               <div class="landing-trust-item">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                Instant tenant onboarding
+                Instant tenant onboarding (30-day trial)
               </div>
               <div class="landing-trust-item">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                Bank-grade Row-Level Security
+                Bank-grade Row-Level Security (PostgreSQL)
               </div>
             </div>
           </div>
@@ -7241,24 +7551,24 @@
             <div class="landing-preview-body">
               <div class="kpi-grid" style="margin-bottom: 24px;">
                 <div class="kpi-card">
-                  <div class="kpi-label">Ledger Integrity</div>
-                  <div class="kpi-value" style="color: var(--accent-primary);">Double-Entry</div>
-                  <div class="kpi-trend" style="color: var(--status-success);">Strict debit/credit conservation</div>
+                  <div class="kpi-label">Stock Ledger</div>
+                  <div class="kpi-value" style="color: var(--accent-primary);">Append-Only</div>
+                  <div class="kpi-trend" style="color: var(--status-success);">Immutable stock trail &amp; reversals</div>
                 </div>
                 <div class="kpi-card">
-                  <div class="kpi-label">Multi-Branch Sync</div>
-                  <div class="kpi-value">Enterprise</div>
-                  <div class="kpi-trend">Partitioned warehouse routing</div>
+                  <div class="kpi-label">Cost Valuation</div>
+                  <div class="kpi-value">MAC &amp; FIFO</div>
+                  <div class="kpi-trend">Confirmed cost basis snapshots</div>
                 </div>
                 <div class="kpi-card">
                   <div class="kpi-label">POS Register Engine</div>
                   <div class="kpi-value">Shift-Gated</div>
-                  <div class="kpi-trend">Atomic cash variance tracking</div>
+                  <div class="kpi-trend">Opening floats &amp; blind close</div>
                 </div>
                 <div class="kpi-card">
                   <div class="kpi-label">Tenant Isolation</div>
                   <div class="kpi-value">PostgreSQL RLS</div>
-                  <div class="kpi-trend" style="color: var(--status-success);">Row-level security enforcement</div>
+                  <div class="kpi-trend" style="color: var(--status-success);">Row-level security &amp; 3D RBAC</div>
                 </div>
               </div>
 
@@ -7269,27 +7579,27 @@
                     <span class="badge-pill badge-blue">Shift &amp; Cash Managed</span>
                   </div>
                   <p style="font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin-bottom: 12px;">
-                    Registers operate with strict opening floats, multi-tender transactions (Cash, Card, QR), and blind cash drawer reconciliations to prevent till discrepancies.
+                    Registers operate with opening floats, Cash on Starter, and Card, Bank Transfer, Split Payments, and full Customer Credit on Growth+ — with 58mm/80mm thermal and A4 browser receipt printing.
                   </p>
                   <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                    <span class="badge-pill badge-gray">Auto Tax Computation</span>
+                    <span class="badge-pill badge-gray">Auto Tax Groups</span>
                     <span class="badge-pill badge-gray">Barcode Scanning</span>
-                    <span class="badge-pill badge-gray">Sequential Invoicing</span>
+                    <span class="badge-pill badge-gray">Sequential Invoices</span>
                   </div>
                 </div>
 
                 <div class="card" style="margin: 0;">
                   <div class="card-title">
-                    <span>Double-Entry Inventory Ledger</span>
+                    <span>Stock Movement &amp; Cost Ledger</span>
                     <span class="badge-pill badge-green">Real-Time Valuation</span>
                   </div>
                   <p style="font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin-bottom: 12px;">
-                    Stock movements balance across supplier inbound, transfer, wastage, and retail issue accounts with exact FIFO/Weighted-Average valuation.
+                    Every GRN receipt, POS checkout, customer return, manual waste log, adjustment, and inter-branch transfer writes an auditable ledger movement with FIFO and Moving Average Cost valuation.
                   </p>
                   <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                    <span class="badge-pill badge-gray">Batch &amp; Expiry Control</span>
-                    <span class="badge-pill badge-gray">Serial Number Registry</span>
-                    <span class="badge-pill badge-gray">Bin Location Tracking</span>
+                    <span class="badge-pill badge-gray">Batch &amp; FEFO (Growth+)</span>
+                    <span class="badge-pill badge-gray">Serial Tracking (Scale+)</span>
+                    <span class="badge-pill badge-gray">Waste &amp; Loss Log</span>
                   </div>
                 </div>
               </div>
@@ -7297,14 +7607,14 @@
           </div>
 
           <!-- 4 Core Capabilities Grid -->
-          <div class="landing-features-grid">
+          <div id="landingCapabilitiesSection" class="landing-features-grid">
             <div class="landing-feature-box">
               <div class="landing-feature-icon">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path></svg>
               </div>
               <h3 class="landing-feature-title">Multi-Branch &amp; Multi-Warehouse</h3>
               <p class="landing-feature-desc">
-                Coordinate central stockrooms, regional warehouses, and front-counter branch locations with atomic cross-location stock transfers and real-time ledger sync.
+                Manage single-shop stockrooms on Starter or scale to central warehouses, multiple outlets, and cross-location stock transfers on Growth and Scale plans.
               </p>
             </div>
 
@@ -7314,7 +7624,7 @@
               </div>
               <h3 class="landing-feature-title">High-Speed Touch POS</h3>
               <p class="landing-feature-desc">
-                Fast barcode scanning, cashier shifts, float management, multi-tender split payments (Cash, Card, QR), and instant 80mm ESC/POS thermal receipt printing.
+                USB/Bluetooth or camera barcode scanning, variable-qty UoM conversion, cashier shifts, split Cash/Card/Credit checkout, returns reconciliation, and 58mm/80mm/A4 browser receipt printing.
               </p>
             </div>
 
@@ -7324,7 +7634,7 @@
               </div>
               <h3 class="landing-feature-title">Batches, Serials &amp; Valuation</h3>
               <p class="landing-feature-desc">
-                Complete lot expiry tracking with FEFO picking, individual piece serialization, cycle counts, and real-time FIFO and Moving Average Cost (MAC) valuation.
+                Expiry alerts, FEFO lot allocation, MAC/FIFO inventory valuation, and Smart Pricing suggestions on Growth+, plus individual serial number tracking on Scale+.
               </p>
             </div>
 
@@ -7334,55 +7644,82 @@
               </div>
               <h3 class="landing-feature-title">Bank-Grade PostgreSQL RLS</h3>
               <p class="landing-feature-desc">
-                Supabase cryptographic JWTs, 3D granular RBAC (role, branch, warehouse scopes), and database-enforced Row-Level Security ensuring strict zero-cross-tenant leakage.
+                Scoped JWT sessions, built-in 3D role/branch/warehouse access controls (plus Custom RBAC Role Builder on Scale+), and database-enforced tenant isolation.
               </p>
             </div>
           </div>
 
-          <!-- Global Multi-Currency Banner -->
+          <!-- Accurate Offline Comparison -->
+          <div id="landingOfflineSection" class="landing-offline-grid">
+            <div class="landing-feature-box">
+              <span class="badge-pill badge-blue" style="margin-bottom: 10px;">Growth Plan &amp; Above</span>
+              <h3 class="landing-feature-title">PWA &amp; Mobile Browser Offline Mode</h3>
+              <p class="landing-feature-desc">
+                Powered by Service Worker caching and browser IndexedDB. Supports offline catalog lookups, offline <strong>Cash</strong> POS sales, offline stock movements, and draft waste logs while disconnected — queuing changes for server reconciliation when back online. <em>Card, Credit, and Split tenders require an active connection; subject to browser storage limits.</em>
+              </p>
+            </div>
+            <div class="landing-feature-box">
+              <span class="badge-pill badge-purple" style="margin-bottom: 10px;">Scale Plan &amp; Above</span>
+              <h3 class="landing-feature-title">Tauri Desktop Offline POS (Local SQLite)</h3>
+              <p class="landing-feature-desc">
+                Built for dedicated store counters running the NexStock Desktop app. Persists catalog, shift state, and queued sync commands in an embedded local <strong>SQLite</strong> database alongside IndexedDB for durable disk storage, crash-safe recovery, and controlled conflict quarantine on sync.
+              </p>
+            </div>
+          </div>
+
+          <!-- Global Localization Banner -->
           <div class="landing-currencies-banner">
             <h3 style="font-size: 18px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">
               Global Multi-Currency &amp; Localization Architecture
             </h3>
-            <p style="font-size: 14px; color: var(--text-secondary); max-width: 680px; margin: 0 auto;">
-              Operate seamlessly in any supported global jurisdiction with native rounding precision, timezone localization, and exchange rate synchronization.
+            <p style="font-size: 14px; color: var(--text-secondary); max-width: 720px; margin: 0 auto;">
+              Configure store base currency, cascading tax groups, and fixed-point decimal rounding per organization, with configurable tenant FX rates and multi-currency conversion on Scale &amp; Enterprise. Subscription billing operates in LKR and USD.
             </p>
             <div class="landing-currencies-tags">
+              <span class="landing-currency-tag">LKR &bull; Sri Lanka (Rs)</span>
               <span class="landing-currency-tag">USD &bull; United States ($)</span>
               <span class="landing-currency-tag">EUR &bull; Eurozone (€)</span>
               <span class="landing-currency-tag">GBP &bull; United Kingdom (£)</span>
-              <span class="landing-currency-tag">LKR &bull; Sri Lanka (Rs)</span>
               <span class="landing-currency-tag">INR &bull; India (₹)</span>
-              <span class="landing-currency-tag">AED &bull; United Arab Emirates</span>
+              <span class="landing-currency-tag">AED &bull; UAE</span>
               <span class="landing-currency-tag">SGD &bull; Singapore (S$)</span>
               <span class="landing-currency-tag">AUD &bull; Australia (A$)</span>
               <span class="landing-currency-tag">JPY &bull; Japan (¥)</span>
-              <span class="landing-currency-tag">KWD &bull; Kuwait (KD)</span>
-              <span class="landing-currency-tag">BHD &bull; Bahrain (BD)</span>
             </div>
           </div>
 
           <!-- Transparent Pricing Tiers -->
-          <div style="text-align: center; margin-bottom: 32px;">
+          <div id="landingPricingSection" style="text-align: center; margin-bottom: 24px;">
             <h2 style="font-size: 26px; font-weight: 800; color: var(--text-primary);">
               Simple, Transparent Plans Built to Scale
             </h2>
             <p style="font-size: 15px; color: var(--text-secondary); margin-top: 6px;">
-              Start free today with no obligations. Upgrade as your store network expands.
+              30-day free trial on all plans. Save 15% with annual billing or pay monthly via verified bank transfer.
             </p>
+            <div class="landing-billing-controls">
+              <div class="landing-toggle-group" role="group" aria-label="Pricing Currency">
+                <button type="button" class="landing-toggle-btn ${cur === 'LKR' ? 'active' : ''}" onclick="setLandingPricingView('LKR', null)">🇱🇰 Sri Lanka (LKR)</button>
+                <button type="button" class="landing-toggle-btn ${cur === 'USD' ? 'active' : ''}" onclick="setLandingPricingView('USD', null)">🌐 International (USD)</button>
+              </div>
+              <div class="landing-toggle-group" role="group" aria-label="Billing Cycle">
+                <button type="button" class="landing-toggle-btn ${cyc === 'MONTHLY' ? 'active' : ''}" onclick="setLandingPricingView(null, 'MONTHLY')">Monthly</button>
+                <button type="button" class="landing-toggle-btn ${cyc === 'ANNUAL' ? 'active' : ''}" onclick="setLandingPricingView(null, 'ANNUAL')">Annual (Save 15%)</button>
+              </div>
+            </div>
           </div>
 
           <div class="landing-pricing-grid">
             <div class="landing-pricing-card">
               <h3 style="font-size: 18px; font-weight: 700;">Starter</h3>
-              <p style="font-size: 13px; color: var(--text-secondary);">For single retail &amp; wholesale shops</p>
-              <div class="landing-pricing-price">$19 <span>/ month (LKR 2,490)</span></div>
+              <p style="font-size: 13px; color: var(--text-secondary);">For single retail &amp; wholesale counters</p>
+              <div class="landing-pricing-price">${pStarter.main} <span>/ mo</span></div>
+              <div style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px;">${pStarter.sub}</div>
               <ul class="landing-pricing-features">
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 1 Branch &amp; 2 POS Registers</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 3 Users &amp; 1,500 Active SKUs</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 2 GB Document &amp; Image Storage</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Double-Entry Ledger &amp; Waste Log</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 30-Day No-Card Free Trial</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 1 Branch, 1 Warehouse &amp; 2 POS Registers</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 3 Users, 1,500 SKUs &amp; 2 GB Storage</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Online Cash POS, Purchasing &amp; Expenses</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Stock Movement Ledger, Waste Log &amp; CSV/PDF</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Email Support (24h SLA, Mon–Sat)</li>
               </ul>
               <button class="btn btn-secondary" onclick="renderView('signup')" style="width: 100%; justify-content: center;">Start 30-Day Free Trial</button>
             </div>
@@ -7390,14 +7727,15 @@
             <div class="landing-pricing-card featured">
               <div class="landing-pricing-badge">Most Popular</div>
               <h3 style="font-size: 18px; font-weight: 700; color: var(--accent-primary);">Growth</h3>
-              <p style="font-size: 13px; color: var(--text-secondary);">For growing multi-register businesses</p>
-              <div class="landing-pricing-price">$39 <span>/ month (LKR 4,990)</span></div>
+              <p style="font-size: 13px; color: var(--text-secondary);">For multi-register stores &amp; teams</p>
+              <div class="landing-pricing-price">${pGrowth.main} <span>/ mo</span></div>
+              <div style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px;">${pGrowth.sub}</div>
               <ul class="landing-pricing-features">
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 2 Branches, 4 Warehouses, 6 Registers</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 2 Branches, 4 Warehouses &amp; 6 Registers</li>
                 <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 8 Users, 10,000 SKUs &amp; 10 GB Storage</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Batch/Expiry FEFO &amp; Smart Pricing</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> PWA Offline Mode &amp; Split Payments</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Inter-Branch Transfers &amp; Full Credit</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Card, Bank Transfer &amp; Split POS + Full Credit</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Batch/FEFO, Transfers &amp; Smart Pricing</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> PWA Offline Cash POS, Adv. Reports &amp; Excel</li>
               </ul>
               <button class="btn btn-primary" onclick="renderView('signup')" style="width: 100%; justify-content: center;">Start 30-Day Free Trial</button>
             </div>
@@ -7405,29 +7743,35 @@
             <div class="landing-pricing-card">
               <h3 style="font-size: 18px; font-weight: 700;">Scale</h3>
               <p style="font-size: 13px; color: var(--text-secondary);">For multi-branch chains &amp; wholesalers</p>
-              <div class="landing-pricing-price">$79 <span>/ month (LKR 9,990)</span></div>
+              <div class="landing-pricing-price">${pScale.main} <span>/ mo</span></div>
+              <div style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px;">${pScale.sub}</div>
               <ul class="landing-pricing-features">
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 5 Branches, 15 Warehouses, 25 Registers</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 5 Branches, 15 Warehouses &amp; 25 Registers</li>
                 <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 25 Users, 50,000 SKUs &amp; 50 GB Storage</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Desktop Offline POS &amp; Serial Registry</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Multi-Currency FX &amp; Branch P&amp;L</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Custom RBAC Roles &amp; Permissions</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Tauri Desktop Offline POS &amp; Serial Registry</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Multi-Currency FX, Late Fees &amp; Branch P&amp;L</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Custom RBAC Roles &amp; Priority Onboarding</li>
               </ul>
               <button class="btn btn-secondary" onclick="renderView('signup')" style="width: 100%; justify-content: center;">Start 30-Day Free Trial</button>
             </div>
 
             <div class="landing-pricing-card">
               <h3 style="font-size: 18px; font-weight: 700;">Enterprise</h3>
-              <p style="font-size: 13px; color: var(--text-secondary);">For high-volume multi-store networks</p>
-              <div class="landing-pricing-price">From $199 <span>/ month (LKR 19,990)</span></div>
+              <p style="font-size: 13px; color: var(--text-secondary);">Custom quote &amp; commercial agreements</p>
+              <div class="landing-pricing-price">${pEnterprise.main} <span>/ mo</span></div>
+              <div style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px;">${pEnterprise.sub}</div>
               <ul class="landing-pricing-features">
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 25+ Branches &amp; Custom Quota Limits</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Custom Storage &amp; Audit Retention</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Extended Access &amp; Security Policies</li>
-                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Automated Backups &amp; Dedicated SLA</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 25 Branches, 50 Warehouses, 100 Registers baseline</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> 100+ Users, 250k SKUs &amp; 200+ GB Custom Quotas</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Extended Audit Retention &amp; Access Policies</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Bespoke Quote Review &amp; 1h SLA (Mon–Sat)</li>
               </ul>
-              <button class="btn btn-secondary" onclick="renderView('signup')" style="width: 100%; justify-content: center;">Contact Enterprise Sales</button>
+              <button class="btn btn-secondary" onclick="renderView('signup')" style="width: 100%; justify-content: center;">Request Enterprise Quote</button>
             </div>
+          </div>
+
+          <div style="text-align: center; font-size: 13px; color: var(--text-secondary); margin-bottom: 48px; padding: 14px 18px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px;">
+            <strong>Need extra branches without changing feature tier?</strong> Additional Branch Add-On (+2 Warehouses &amp; +2 Registers per branch): ${addonCopy}. &bull; Payments accepted via bank transfer with manual verification.
           </div>
 
           <!-- Footer -->
@@ -7436,11 +7780,14 @@
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path></svg>
               <span>NexStock SaaS</span>
             </div>
+            <div style="display: flex; gap: 14px; flex-wrap: wrap; align-items: center;">
+              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="openLandingLegalModal('terms')">Terms</button>
+              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="openLandingLegalModal('privacy')">Privacy &amp; Security</button>
+              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="openLandingLegalModal('cancellation')">Cancellations</button>
+              <span>support@nexstock.app &bull; Mon–Sat 08:30–18:00 IST</span>
+            </div>
             <div>
               &copy; 2026 NexStock Universal Retail Technologies. All rights reserved.
-            </div>
-            <div class="badge-pill badge-green">
-              ● All Systems Operational
             </div>
           </footer>
         </div>
@@ -8037,6 +8384,10 @@
         state.tenantName = data.tenant.legalName || data.tenant.name;
         state.currency = data.tenant.baseCurrency || data.tenant.currency || currency || 'USD';
         localStorage.setItem('nexstock_active_currency', state.currency);
+        state.countryCode = (data.tenant.countryCode || countryCode || 'US').toUpperCase();
+        localStorage.setItem('nexstock_active_country', state.countryCode);
+        state.timezone = data.tenant.defaultTimezone || timezone || 'UTC';
+        localStorage.setItem('nexstock_active_timezone', state.timezone);
         state.plan = 'TRIAL';
         state.userRole = 'TENANT_OWNER';
         state.branchId = data.branch.id;
@@ -8052,8 +8403,8 @@
           tenantName: state.tenantName,
           baseCurrency: state.currency,
           currency: state.currency,
-          countryCode,
-          timezone,
+          countryCode: state.countryCode,
+          timezone: state.timezone,
           status: 'TRIAL',
           plan: 'TRIAL',
           role: 'TENANT_OWNER',
@@ -8062,8 +8413,9 @@
               id: data.branch.id,
               name: data.branch.name,
               code: data.branch.code || branchCode || 'MAIN-01',
+              countryCode: state.countryCode,
               defaultWarehouseId: data.warehouse.id,
-              timezone,
+              timezone: state.timezone,
               isHeadquarters: true
             }
           ]
@@ -15829,8 +16181,37 @@
     // In-flight operation guards for barcode mutations (BUG-024)
     const activeBarcodeOps = new Set();
 
-    // Isolated Print Engine for Labels & Receipts (BUG-022, BUG-028, BUG-097)
+    const NEXSTOCK_PRINT_BASE_CSS = `
+      :root {
+        --bg-primary: #ffffff;
+        --bg-surface: #f8fafc;
+        --bg-elevated: #f1f5f9;
+        --text-primary: #111827;
+        --text-secondary: #475569;
+        --text-muted: #64748b;
+        --border-color: #cbd5e1;
+        --border-subtle: #cbd5e1;
+        --accent-primary: #2563eb;
+        --status-success: #059669;
+        --status-warning: #d97706;
+        --status-danger: #dc2626;
+      }
+      * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .badge, .badge-pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; border: 1px solid #cbd5e1; color: #111827; background: #f8fafc; }
+      .badge-green, .badge-success { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+      .badge-yellow, .badge-warning { background: #fffbeb; color: #92400e; border-color: #fde68a; }
+      .badge-red, .badge-danger { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
+      .badge-blue { background: #eff6ff; color: #1e40af; border-color: #bfdbfe; }
+      .badge-secondary, .badge-gray { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+      .text-right { text-align: right; }
+    `;
+
+    // Isolated Print Engine for Labels, Receipts & Reports (Cross-Device Safe)
     function printHtmlDocument(printableHtml, pageStyles = '', pageDims = null) {
+      if (typeof window._activePrintCleanup === 'function') {
+        window._activePrintCleanup();
+      }
+
       let dynamicStyle = document.getElementById('nexstockDynamicPrintStyle');
       if (!dynamicStyle) {
         dynamicStyle = document.createElement('style');
@@ -15847,21 +16228,45 @@
         }
         @media print {
           html, body {
+            display: block !important;
+            position: static !important;
+            width: auto !important;
+            max-width: none !important;
+            height: auto !important;
+            min-height: 0 !important;
             margin: 0 !important;
             padding: 0 !important;
+            overflow: visible !important;
             background: #ffffff !important;
-            color: #000000 !important;
+            color: #111827 !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
-          body > *:not(#nexstockPrintMount):not(#nexstockPrintFrame) {
+          body > *:not(#nexstockPrintMount) {
             display: none !important;
           }
           #nexstockPrintMount {
             display: block !important;
+            position: static !important;
+            width: 100% !important;
             margin: 0 !important;
             padding: 0 !important;
+            background: #ffffff !important;
+            color: #111827 !important;
+            --bg-primary: #ffffff;
+            --bg-surface: #f8fafc;
+            --bg-elevated: #f1f5f9;
+            --text-primary: #111827;
+            --text-secondary: #475569;
+            --text-muted: #64748b;
+            --border-color: #cbd5e1;
+            --border-subtle: #cbd5e1;
+            --accent-primary: #2563eb;
+            --status-success: #059669;
+            --status-warning: #d97706;
+            --status-danger: #dc2626;
           }
+          ${NEXSTOCK_PRINT_BASE_CSS}
           ${scopedPrintRules}
         }
       `;
@@ -15891,35 +16296,161 @@
       printFrame.style.zIndex = '-1';
       document.body.appendChild(printFrame);
 
-      const doc = printFrame.contentWindow.document;
-      doc.open();
-      doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>NexStock Print</title><style>* { box-sizing: border-box; margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; } html, body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #000; background: #fff; } ${pageStyles}</style></head><body>${printableHtml}</body></html>`);
-      doc.close();
+      const doc = printFrame.contentWindow?.document;
+      if (doc) {
+        doc.open();
+        doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>NexStock Print</title><style>${NEXSTOCK_PRINT_BASE_CSS} * { margin: 0; padding: 0; } html, body { display: block; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #111827; background: #ffffff; } ${pageStyles}</style></head><body>${printableHtml}</body></html>`);
+        doc.close();
+      }
 
+      if (window.__NEXSTOCK_SUPPRESS_PRINT_DIALOG__) {
+        return;
+      }
+
+      let cleaned = false;
       const cleanupDynamicPrintArtifacts = () => {
+        if (cleaned) return;
+        cleaned = true;
         try {
           if (dynamicStyle) dynamicStyle.textContent = '';
           if (printMount) printMount.innerHTML = '';
         } catch {}
+        window._activePrintCleanup = null;
       };
+      window._activePrintCleanup = cleanupDynamicPrintArtifacts;
+
       window.addEventListener('afterprint', cleanupDynamicPrintArtifacts, { once: true });
+      if (typeof window.matchMedia === 'function') {
+        const printMql = window.matchMedia('print');
+        const onMqlChange = (e) => {
+          if (!e.matches) {
+            setTimeout(cleanupDynamicPrintArtifacts, 250);
+          }
+        };
+        if (typeof printMql.addEventListener === 'function') {
+          printMql.addEventListener('change', onMqlChange);
+        }
+      }
+
+      const waitForImages = (rootDoc) => {
+        const imgs = Array.from(rootDoc?.images || []);
+        if (imgs.length === 0) return Promise.resolve();
+        return Promise.race([
+          Promise.all(imgs.map((img) => img.complete
+            ? Promise.resolve()
+            : new Promise((res) => {
+                img.addEventListener('load', res, { once: true });
+                img.addEventListener('error', res, { once: true });
+              }))),
+          new Promise((res) => setTimeout(res, 1200)),
+        ]);
+      };
 
       const isAndroidMobile = /Android/i.test(navigator.userAgent || '');
-      setTimeout(() => {
-        try {
-          if (isAndroidMobile) {
-            window.focus();
-            window.print();
-          } else {
-            printFrame.contentWindow?.addEventListener?.('afterprint', cleanupDynamicPrintArtifacts, { once: true });
-            printFrame.contentWindow.focus();
-            printFrame.contentWindow.print();
+      const targetDoc = isAndroidMobile ? document : (printFrame.contentWindow?.document || document);
+      waitForImages(targetDoc).then(() => {
+        setTimeout(() => {
+          try {
+            if (isAndroidMobile) {
+              window.focus();
+              window.print();
+            } else if (printFrame.contentWindow) {
+              printFrame.contentWindow.addEventListener?.('afterprint', cleanupDynamicPrintArtifacts, { once: true });
+              printFrame.contentWindow.focus();
+              printFrame.contentWindow.print();
+            } else {
+              window.print();
+            }
+          } catch (_e) {
+            try { window.print(); } catch {}
           }
-        } catch (e) {
-          window.print();
-        }
-        setTimeout(cleanupDynamicPrintArtifacts, 2500);
-      }, 200);
+          // Clean up only after the user returns focus / interacts with the app post-dialog, never prematurely mid-preview
+          setTimeout(() => {
+            if (!cleaned) {
+              window.addEventListener('pointerdown', cleanupDynamicPrintArtifacts, { once: true });
+              window.addEventListener('keydown', cleanupDynamicPrintArtifacts, { once: true });
+            }
+          }, 1500);
+        }, 120);
+      });
+    }
+
+    // Shared A4 Report & Financial Document Print Builder
+    function buildA4ReportPrintDocument({
+      title,
+      subtitle = '',
+      metaPairs = [],
+      kpis = [],
+      bodyHtml = '',
+      orientation = 'portrait',
+      footerNote = 'NexStock Universal SaaS — Printed Report'
+    }) {
+      const shopName = state.tenantBranding?.shopDisplayName || state.tenantName || 'NexStock Business';
+      const activeBranch = (state.cachedBranches || []).find((b) => b.id === state.branchId);
+      const branchLabel = activeBranch ? `${activeBranch.name} (${activeBranch.code})` : (state.branchName || '');
+      const dims = orientation === 'landscape' ? { w: '297mm', h: '210mm' } : { w: '210mm', h: '297mm' };
+      const pageStyles = `
+        @page { size: A4 ${orientation === 'landscape' ? 'landscape' : 'portrait'}; margin: 12mm 14mm; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #111827; background: #ffffff; font-size: 11.5px; line-height: 1.45; margin: 0; }
+        .doc-shell { width: 100%; }
+        .doc-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 2px solid #111827; padding-bottom: 10px; margin-bottom: 14px; }
+        .doc-brand { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: #475569; margin-bottom: 2px; }
+        .doc-title { font-size: 18px; font-weight: 800; color: #111827; }
+        .doc-subtitle { font-size: 11.5px; color: #475569; margin-top: 2px; }
+        .doc-header-right { text-align: right; font-size: 11px; color: #475569; white-space: nowrap; }
+        .doc-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px 14px; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; margin-bottom: 14px; font-size: 11px; }
+        .doc-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px; margin-bottom: 14px; }
+        .doc-kpi-card { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; background: #f8fafc; break-inside: avoid; page-break-inside: avoid; }
+        .doc-kpi-label { font-size: 10px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-bottom: 2px; }
+        .doc-kpi-value { font-size: 14px; font-weight: 800; color: #111827; font-variant-numeric: tabular-nums; }
+        .doc-kpi-sub { font-size: 10px; color: #64748b; margin-top: 2px; }
+        .doc-section-title { font-size: 13px; font-weight: 800; color: #111827; margin: 14px 0 6px; padding-bottom: 4px; border-bottom: 1px solid #cbd5e1; page-break-after: avoid; break-after: avoid; }
+        .doc-table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 10.5px; }
+        .doc-table th { background: #f1f5f9; color: #111827; font-weight: 700; text-align: left; padding: 6px 7px; border: 1px solid #cbd5e1; }
+        .doc-table td { padding: 5px 7px; border: 1px solid #cbd5e1; color: #111827; vertical-align: top; }
+        .doc-table thead { display: table-header-group; }
+        .doc-table tr { break-inside: avoid; page-break-inside: avoid; }
+        .doc-footer { margin-top: 14px; padding-top: 8px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 10px; color: #64748b; break-inside: avoid; page-break-inside: avoid; }
+      `;
+      const metaHtml = metaPairs.length > 0 ? `
+        <div class="doc-meta-grid">
+          ${metaPairs.map((m) => `<div><strong>${escapeHtml(m.label)}:</strong> ${escapeHtml(String(m.value ?? '—'))}</div>`).join('')}
+        </div>
+      ` : '';
+      const kpisHtml = kpis.length > 0 ? `
+        <div class="doc-kpi-grid">
+          ${kpis.map((k) => `
+            <div class="doc-kpi-card">
+              <div class="doc-kpi-label">${escapeHtml(k.label)}</div>
+              <div class="doc-kpi-value">${escapeHtml(String(k.value ?? '0'))}</div>
+              ${k.sub ? `<div class="doc-kpi-sub">${escapeHtml(k.sub)}</div>` : ''}
+            </div>
+          `).join('')}
+        </div>
+      ` : '';
+      const html = `
+        <div class="doc-shell">
+          <div class="doc-header">
+            <div>
+              <div class="doc-brand">${escapeHtml(shopName)}${branchLabel ? ` &bull; ${escapeHtml(branchLabel)}` : ''}</div>
+              <div class="doc-title">${escapeHtml(title)}</div>
+              ${subtitle ? `<div class="doc-subtitle">${escapeHtml(subtitle)}</div>` : ''}
+            </div>
+            <div class="doc-header-right">
+              <div><strong>Generated:</strong> ${escapeHtml(new Date().toLocaleString())}</div>
+              <div><strong>Currency:</strong> ${escapeHtml(getTenantCurrency())}</div>
+            </div>
+          </div>
+          ${metaHtml}
+          ${kpisHtml}
+          ${bodyHtml}
+          <div class="doc-footer">
+            <span>${escapeHtml(footerNote)}</span>
+            <span>Prepared for ${escapeHtml(shopName)}</span>
+          </div>
+        </div>
+      `;
+      return { html, pageStyles, dims };
     }
 
     function getBarcodeLabelShopHeaderHtml(spec = null, forPrint = false) {
@@ -18704,7 +19235,7 @@
       const lineCount = (receipt.lines || []).length;
       const payCount = (receipt.payments || []).length;
       const contactExtraMm = (receipt.branchAddress ? 6 : 0) + (receipt.branchPhone ? 5 : 0);
-      const estThermalHeightMm = Math.max(115, 76 + contactExtraMm + lineCount * 10 + payCount * 7);
+      const estThermalHeightMm = Math.max(125, 86 + contactExtraMm + lineCount * 12 + payCount * 8);
 
       let pageStyles = '';
       let printableHtml = '';
@@ -18714,48 +19245,48 @@
         const pageH = `${estThermalHeightMm}mm`;
         pageDims = { w: '80mm', h: pageH };
         pageStyles = `
-          @page { size: 80mm ${pageH}; margin: 0mm; }
-          html, body { width: 80mm; max-width: 80mm; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace, sans-serif; font-size: 12px; line-height: 1.35; color: #000; background: #fff; }
-          .thermal-receipt-sheet { width: 74mm; margin: 0 auto; padding: 4mm 3mm; box-sizing: border-box; }
+          @page { size: 80mm ${pageH}; margin: 2mm; }
+          html, body { width: 76mm; max-width: 76mm; margin: 0 auto; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace, sans-serif; font-size: 12px; line-height: 1.35; color: #000; background: #fff; }
+          .thermal-receipt-sheet { width: 74mm; margin: 0 auto; padding: 3mm 2mm; box-sizing: border-box; }
           .receipt-center { text-align: center; }
           .receipt-bold { font-weight: 700; }
           .receipt-divider { border-top: 1px dashed #000; margin: 6px 0; }
-          .receipt-row { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
-          .receipt-footer { text-align: center; font-size: 11px; margin-top: 10px; }
-          * { page-break-inside: avoid; }
+          .receipt-row { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 3px; break-inside: avoid; page-break-inside: avoid; }
+          .receipt-footer { text-align: center; font-size: 11px; margin-top: 10px; break-inside: avoid; page-break-inside: avoid; }
         `;
       } else if (format === 'THERMAL_58') {
         const pageH = `${estThermalHeightMm}mm`;
         pageDims = { w: '58mm', h: pageH };
         pageStyles = `
-          @page { size: 58mm ${pageH}; margin: 0mm; }
-          html, body { width: 58mm; max-width: 58mm; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace, sans-serif; font-size: 10px; line-height: 1.3; color: #000; background: #fff; }
-          .thermal-receipt-sheet { width: 54mm; margin: 0 auto; padding: 3mm 2mm; box-sizing: border-box; }
+          @page { size: 58mm ${pageH}; margin: 2mm; }
+          html, body { width: 54mm; max-width: 54mm; margin: 0 auto; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace, sans-serif; font-size: 10px; line-height: 1.3; color: #000; background: #fff; }
+          .thermal-receipt-sheet { width: 52mm; margin: 0 auto; padding: 2mm 1.5mm; box-sizing: border-box; }
           .receipt-center { text-align: center; }
           .receipt-bold { font-weight: 700; }
           .receipt-divider { border-top: 1px dashed #000; margin: 4px 0; }
-          .receipt-row { display: flex; justify-content: space-between; gap: 4px; margin-bottom: 2px; }
-          .receipt-footer { text-align: center; font-size: 9px; margin-top: 8px; }
-          * { page-break-inside: avoid; }
+          .receipt-row { display: flex; justify-content: space-between; gap: 4px; margin-bottom: 2px; break-inside: avoid; page-break-inside: avoid; }
+          .receipt-footer { text-align: center; font-size: 9px; margin-top: 8px; break-inside: avoid; page-break-inside: avoid; }
         `;
       } else {
         // A4 Full Page Invoice
+        pageDims = { w: '210mm', h: '297mm' };
         pageStyles = `
-          @page { size: A4 portrait; margin: 15mm; }
-          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111; line-height: 1.5; font-size: 13px; margin: 0; }
-          .a4-invoice { max-width: 180mm; margin: 0 auto; }
-          .a4-header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #222; padding-bottom: 15px; margin-bottom: 20px; }
-          .a4-brand { font-size: 22px; font-weight: 800; }
-          .a4-title { font-size: 20px; font-weight: 700; color: #444; }
-          .a4-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 20px; font-size: 12px; }
-          .a4-table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
-          .a4-table th { text-align: left; padding: 8px 6px; border-bottom: 2px solid #ddd; font-weight: 700; font-size: 12px; }
-          .a4-table td { padding: 8px 6px; border-bottom: 1px solid #eee; font-size: 12px; }
-          .a4-totals { width: 100%; max-width: 280px; margin-left: auto; margin-bottom: 25px; }
+          @page { size: A4 portrait; margin: 14mm; }
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111; line-height: 1.45; font-size: 12.5px; margin: 0; }
+          .a4-invoice { max-width: 182mm; margin: 0 auto; }
+          .a4-header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #222; padding-bottom: 12px; margin-bottom: 16px; break-inside: avoid; page-break-inside: avoid; }
+          .a4-brand { font-size: 20px; font-weight: 800; }
+          .a4-title { font-size: 18px; font-weight: 700; color: #444; }
+          .a4-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; font-size: 12px; break-inside: avoid; page-break-inside: avoid; }
+          .a4-table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+          .a4-table thead { display: table-header-group; }
+          .a4-table tr { break-inside: avoid; page-break-inside: avoid; }
+          .a4-table th { text-align: left; padding: 7px 6px; border-bottom: 2px solid #ddd; font-weight: 700; font-size: 12px; }
+          .a4-table td { padding: 7px 6px; border-bottom: 1px solid #eee; font-size: 12px; }
+          .a4-totals { width: 100%; max-width: 280px; margin-left: auto; margin-bottom: 20px; break-inside: avoid; page-break-inside: avoid; }
           .a4-total-row { display: flex; justify-content: space-between; padding: 4px 0; font-size: 13px; }
-          .a4-total-grand { font-size: 16px; font-weight: 800; border-top: 2px solid #222; padding-top: 6px; margin-top: 4px; }
-          .a4-footer { text-align: center; font-size: 11px; color: #666; border-top: 1px solid #ddd; padding-top: 12px; }
-          * { page-break-inside: avoid; }
+          .a4-total-grand { font-size: 15px; font-weight: 800; border-top: 2px solid #222; padding-top: 6px; margin-top: 4px; }
+          .a4-footer { text-align: center; font-size: 11px; color: #666; border-top: 1px solid #ddd; padding-top: 10px; break-inside: avoid; page-break-inside: avoid; }
         `;
       }
 
@@ -20578,6 +21109,63 @@
       `;
     }
 
+    function printSalesHistoryReport() {
+      const sales = Array.isArray(state.cachedSales) ? state.cachedSales : [];
+      if (sales.length === 0) {
+        return showToast('No sales loaded to print.', 'warning');
+      }
+      const completed = sales.filter(s => s.status === 'COMPLETED');
+      const totalGross = completed.reduce((acc, s) => acc + (parseFloat(s.grandTotal || '0') || 0), 0);
+      const totalTax = completed.reduce((acc, s) => acc + (parseFloat(s.taxAmount || '0') || 0), 0);
+      const totalRet = completed.reduce((acc, s) => acc + (parseFloat(s.totalReturnedAmount || '0') || 0), 0);
+      const curr = getTenantCurrency();
+      const docSpec = buildA4ReportPrintDocument({
+        title: 'Sales History & Orders Report',
+        subtitle: `Latest ${sales.length} completed and voided POS transactions`,
+        metaPairs: [
+          { label: 'Records', value: sales.length },
+          { label: 'Completed', value: completed.length },
+          { label: 'Voided', value: sales.length - completed.length }
+        ],
+        kpis: [
+          { label: 'Completed Sales Total', value: formatTenantMoney(totalGross, curr) },
+          { label: 'Total Tax', value: formatTenantMoney(totalTax, curr) },
+          { label: 'Returned Value', value: formatTenantMoney(totalRet, curr) },
+          { label: 'Net Sales', value: formatTenantMoney(totalGross - totalRet, curr) }
+        ],
+        bodyHtml: `
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Invoice #</th>
+                <th>Branch / Reg</th>
+                <th>Date / Time</th>
+                <th>Customer</th>
+                <th>Payment</th>
+                <th>Status</th>
+                <th class="text-right">Grand Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${sales.map(s => `
+                <tr>
+                  <td><strong>${escapeHtml(s.invoiceNumber)}</strong></td>
+                  <td>${escapeHtml(s.branchName || s.branchCode || 'Branch')}${s.registerCode ? ` (${escapeHtml(s.registerCode)})` : ''}</td>
+                  <td>${(s.createdAt || s.soldAt) ? escapeHtml(new Date(s.createdAt || s.soldAt).toLocaleString()) : '—'}</td>
+                  <td>${escapeHtml(s.customerName || 'Walk-in Customer')}</td>
+                  <td>${escapeHtml((s.payments || []).map(p => p.paymentMethod).join(' + ') || 'CASH')}</td>
+                  <td>${escapeHtml(s.status)}${s.returnStatus && s.returnStatus !== 'NOT_RETURNED' ? ` (${escapeHtml(s.returnStatus)})` : ''}</td>
+                  <td class="text-right"><strong>${formatTenantMoney(s.grandTotal, s.currencyCode || curr)}</strong></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        `,
+        footerNote: 'NexStock Sales History Report'
+      });
+      printHtmlDocument(docSpec.html, docSpec.pageStyles, docSpec.dims);
+    }
+
     async function renderPosSalesView() {
       const container = document.getElementById('mainContainer');
       container.innerHTML = `
@@ -20615,14 +21203,15 @@
               <h1 class="view-title">Sales History &amp; Orders</h1>
               <div class="view-subtitle">Audit completed POS transactions, review receipts and execute authorized voids</div>
             </div>
-            ${branches.length > 1 ? `
-              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              ${branches.length > 1 ? `
                 <select class="form-select" id="salesBranchFilterSelect" aria-label="Filter sales by branch" style="min-width: 190px; padding: 6px 10px; font-size: 13px;" onchange="setSalesBranchFilter(this.value)">
                   <option value="" ${!effectiveBranchId ? 'selected' : ''}>🏢 ${state.allLocationsAccess ? 'All Branches' : 'All Authorized Branches'}</option>
                   ${branches.map(b => `<option value="${escapeHtml(b.id)}" ${effectiveBranchId === b.id ? 'selected' : ''}>${escapeHtml(b.name)} (${escapeHtml(b.code)})</option>`).join('')}
                 </select>
-              </div>
-            ` : ''}
+              ` : ''}
+              <button class="btn btn-secondary" id="btnPrintSalesHistory" onclick="printSalesHistoryReport()" ${sales.length === 0 ? 'disabled' : ''}>🖨️ Print / PDF</button>
+            </div>
           </div>
 
           <div class="card">
@@ -21503,9 +22092,29 @@
     // =========================================================================
     // 9. ORGANIZATION SETTINGS & ENTITLEMENTS VIEW
     // =========================================================================
+    function formatCountryDisplayLabel(code) {
+      const c = String(code || 'US').trim().toUpperCase();
+      const map = {
+        LK: 'LK — Sri Lanka',
+        US: 'US — United States',
+        GB: 'GB — United Kingdom',
+        IN: 'IN — India',
+        SG: 'SG — Singapore',
+        AE: 'AE — United Arab Emirates',
+        AU: 'AU — Australia',
+        CA: 'CA — Canada',
+        MY: 'MY — Malaysia',
+        DE: 'DE — Germany',
+        FR: 'FR — France',
+        JP: 'JP — Japan'
+      };
+      return map[c] || c;
+    }
+
     async function renderOrgSettingsView() {
       const container = document.getElementById('mainContainer');
       try {
+        let entitlementLoadFailed = false;
         const [
           entRes,
           barcodeSettings,
@@ -21519,23 +22128,31 @@
           subPaymentsRes,
           subHistoryRes,
           subNotifRes,
-          subSupportRes
+          subSupportRes,
+          subEnquiriesRes
         ] = await Promise.all([
-          apiFetch('/v1/subscriptions/entitlement').catch(() => ({
-            planCode: 'PROFESSIONAL',
-            planName: 'Pro',
-            status: 'TRIALING',
-            billingCycle: 'MONTHLY',
-            maxBranches: 5,
-            includedBranches: 5,
-            additionalBranchSlots: 0,
-            maxWarehouses: 20,
-            maxUsers: 15,
-            maxSkus: 25000,
-            maxStorageMb: 51200,
-            trialDaysRemaining: 30,
-            features: {}
-          })),
+          apiFetch('/v1/subscriptions/entitlement').catch(() => {
+            entitlementLoadFailed = true;
+            return {
+              planCode: 'STARTER',
+              planName: 'Starter',
+              status: 'TRIALING',
+              billingCycle: 'MONTHLY',
+              billingCurrencyCode: state.currency || 'LKR',
+              limits: {
+                maxBranches: 1,
+                includedBranches: 1,
+                maxWarehouses: 1,
+                maxRegisters: 2,
+                maxUsers: 3,
+                maxProducts: 1500,
+                maxStorageMb: 2048
+              },
+              additionalBranchSlots: 0,
+              features: {},
+              _entitlementFallback: true
+            };
+          }),
           apiFetch('/v1/settings/barcode').catch(() => ({
             barcodeManagementEnabled: true,
             internalGenerationEnabled: true,
@@ -21569,7 +22186,7 @@
             bankName: "People's Bank",
             bankBranch: 'Bingiriya Branch',
             bankAccountNumber: '172200270058302',
-            bankInstructions: 'Transfer exact invoice amount in LKR and upload your receipt.',
+            bankInstructions: 'Transfer the exact invoice amount in the invoice currency and upload your transfer receipt.',
             onlineGatewayEnabled: false,
             onlineGatewayProvider: 'PAYHERE_LK',
             gracePeriodDays: 7,
@@ -21579,11 +22196,13 @@
           apiFetch('/v1/subscriptions/payments', { silent: true }).catch(() => ({ items: [] })),
           apiFetch('/v1/subscriptions/history', { silent: true }).catch(() => ({ items: [] })),
           apiFetch('/v1/subscriptions/notifications', { silent: true }).catch(() => ({ items: [] })),
-          apiFetch('/v1/subscriptions/support', { silent: true }).catch(() => null)
+          apiFetch('/v1/subscriptions/support', { silent: true }).catch(() => null),
+          apiFetch('/v1/subscriptions/enterprise-enquiries', { silent: true }).catch(() => ({ items: [] }))
         ]);
 
         state.subCache = {
           entitlement: entRes,
+          entitlementLoadFailed,
           plans: Array.isArray(subPlansRes?.items) ? subPlansRes.items : [],
           usage: subUsageRes,
           bankSettings: subBankRes,
@@ -21592,7 +22211,11 @@
           history: Array.isArray(subHistoryRes?.items) ? subHistoryRes.items : [],
           notifications: Array.isArray(subNotifRes?.items) ? subNotifRes.items : [],
           support: subSupportRes,
+          enquiries: Array.isArray(subEnquiriesRes?.items) ? subEnquiriesRes.items : [],
         };
+        if (typeof syncTopbarSubNotifBadge === 'function') {
+          syncTopbarSubNotifBadge(state.subCache.notifications);
+        }
         if (entRes && entRes.status) {
           state.cachedSubscriptionEntitlement = entRes;
           if (typeof renderGlobalSubscriptionBanner === 'function') {
@@ -21634,7 +22257,18 @@
 
           <!-- Modern 2-Column Settings Layout (Linear/Stripe Style) -->
           <div class="settings-layout">
-            <!-- Left Sidebar Navigation (Desktop) / Segmented Strip (Mobile) -->
+            <div class="settings-mobile-select-wrap">
+              <label for="settingsMobileSectionSelect" class="form-label" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-secondary);">Settings Section</label>
+              <select id="settingsMobileSectionSelect" class="form-select" onchange="switchOrgSettingsTab(this.value)" style="min-height: 44px; font-weight: 600;">
+                <option value="org" ${activeTab === 'org' ? 'selected' : ''}>🏢 Organization</option>
+                <option value="sub" ${activeTab === 'sub' ? 'selected' : ''}>💳 Subscription &amp; Quotas</option>
+                <option value="hw" ${activeTab === 'hw' ? 'selected' : ''}>📟 Hardware Scanners</option>
+                <option value="pos" ${activeTab === 'pos' ? 'selected' : ''}>⚡ POS Automation</option>
+                <option value="pref" ${activeTab === 'pref' ? 'selected' : ''}>⚙️ Preferences &amp; Barcodes</option>
+                ${isModuleEnabled('hrm') ? `<option value="hrm" ${activeTab === 'hrm' ? 'selected' : ''}>👥 Attendance &amp; Payroll</option>` : ''}
+              </select>
+            </div>
+            <!-- Left Sidebar Navigation (Desktop) / Segmented Strip (Tablet & Mobile) -->
             <aside class="settings-sidebar" id="settingsSidebarNav">
               <button type="button" class="settings-nav-item ${activeTab === 'org' ? 'active' : ''}" data-tab="org" onclick="switchOrgSettingsTab('org')">
                 <span>🏢</span>
@@ -21669,7 +22303,7 @@
               <!-- Category 1: Organization -->
               <div class="settings-tab-panel" id="orgTab_org" data-tab="org" style="display: ${activeTab === 'org' ? 'block' : 'none'};">
                 <div class="card" style="margin-bottom: 16px;">
-                  <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
+                  <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                     <span>Business Profile</span>
                     <span class="badge-pill badge-blue">Tenant Configuration</span>
                   </div>
@@ -21679,16 +22313,19 @@
                   </div>
                   <div class="form-group">
                     <label class="form-label">Tenant ID</label>
-                    <input type="text" class="form-input" value="${escapeHtml(state.tenantId)}" readonly style="font-family: monospace; font-size: 12px;">
+                    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                      <input type="text" class="form-input" value="${escapeHtml(state.tenantId)}" readonly style="font-family: monospace; font-size: 12px; flex: 1; min-width: 180px;">
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnCopyTenantId" onclick="copyBankDetail('${escapeHtml(state.tenantId || '')}', 'Tenant ID')">Copy ID</button>
+                    </div>
                   </div>
-                  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                  <div class="settings-grid-2">
                     <div class="form-group" style="margin-bottom: 0;">
                       <label class="form-label">Base Currency</label>
                       <input type="text" class="form-input" value="${escapeHtml(state.currency || getTenantCurrency())}" readonly>
                     </div>
                     <div class="form-group" style="margin-bottom: 0;">
                       <label class="form-label">Default Country</label>
-                      <input type="text" class="form-input" value="${escapeHtml(state.countryCode || 'US')}" readonly>
+                      <input type="text" class="form-input" id="settingDefaultCountryDisplay" data-country-code="${escapeHtml(state.countryCode || 'US')}" value="${escapeHtml(formatCountryDisplayLabel(state.countryCode || 'US'))}" readonly>
                     </div>
                   </div>
                 </div>
@@ -21713,7 +22350,7 @@
                       ${shopBrand.logoUrl ? `<img class="shop-label-logo" src="${escapeHtml(resolveMediaUrl(shopBrand.logoUrl))}" alt="Logo">` : ''}
                       <span>${escapeHtml(shopBrand.shopDisplayName || state.tenantName || 'NEXSTOCK STORE')}</span>
                     </div>
-                    <div style="font-size: 11px; font-weight: 700;">SAMPLE ITEM • BATCH: LOT-01</div>
+                    <div style="font-size: 11px; font-weight: 700;">SAMPLE ITEM &bull; BATCH: LOT-01</div>
                     <div class="barcode-svg-container">${renderBarcodeSvg('NB-BSAMPLE01', 'CODE128', { height: 34, barWidth: 1.5 })}</div>
                     <div style="font-size: 13px; font-weight: 800;">${formatTenantMoney('150.0000')}</div>
                   </div>
@@ -21722,9 +22359,10 @@
                 <div class="card" style="margin-bottom: 0;">
                   <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                     <span>Branches (${branches.length})</span>
-                    <button class="btn btn-primary btn-sm" onclick="renderView('branches')">Manage Branches &amp; Locations →</button>
+                    <button class="btn btn-primary btn-sm" onclick="renderView('branches')">Manage Branches &amp; Locations &rarr;</button>
                   </div>
-                  <div class="table-responsive">
+                  ${branchesError ? `<div style="padding: 10px 12px; margin-bottom: 12px; border-radius: 8px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.30); color: var(--status-danger); font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;"><span>Unable to load branches: ${escapeHtml(branchesError)}</span><button type="button" class="btn btn-secondary btn-sm" onclick="renderOrgSettingsView()">Retry</button></div>` : ''}
+                  <div class="table-responsive settings-branches-desktop">
                     <table class="data-table">
                       <thead>
                         <tr>
@@ -21751,6 +22389,21 @@
                       </tbody>
                     </table>
                   </div>
+                  <div class="settings-branches-mobile">
+                    ${branches.length === 0 ? `
+                      <div style="font-size: 12px; color: var(--text-secondary); padding: 8px 0;">No branches configured.</div>
+                    ` : branches.map(b => `
+                      <div style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px 12px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                          <strong>${escapeHtml(b.name || 'Main Branch')}</strong>
+                          <span class="badge-pill ${b.isActive === false ? 'badge-yellow' : 'badge-green'}">${b.isActive === false ? 'Archived' : 'Active'}</span>
+                        </div>
+                        <div style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">
+                          Code: <code>${escapeHtml(b.code || 'MAIN')}</code> &bull; WH: ${escapeHtml(b.defaultWarehouseName || b.defaultWarehouseCode || 'Auto Default WH')}
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
                 </div>
               </div>
 
@@ -21762,7 +22415,7 @@
               <!-- Category 3: Hardware -->
               <div class="settings-tab-panel" id="orgTab_hw" data-tab="hw" style="display: ${activeTab === 'hw' ? 'block' : 'none'};">
                 <div class="card" style="margin-bottom: 0;">
-                  <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
+                  <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                     <div>
                       <span>Hardware Scanners &amp; Input Engines</span>
                       <div style="font-size: 12px; font-weight: normal; color: var(--text-secondary); margin-top: 2px;">Configure keystroke wedges, mobile cameras, and WebHID connections</div>
@@ -21813,7 +22466,7 @@
               <!-- Category 4: POS Automation -->
               <div class="settings-tab-panel" id="orgTab_pos" data-tab="pos" style="display: ${activeTab === 'pos' ? 'block' : 'none'};">
                 <div class="card" style="margin-bottom: 0;">
-                  <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
+                  <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                     <div>
                       <span>POS Checkout Behaviors</span>
                       <div style="font-size: 12px; font-weight: normal; color: var(--text-secondary); margin-top: 2px;">Control instant cart placement, quantity incrementing, and audio chime</div>
@@ -21865,11 +22518,11 @@
                 </div>
 
                 <div class="card" style="margin-bottom: 16px;">
-                  <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
+                  <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                     <span>Currency &amp; Numeric Precision</span>
                     <span class="badge-pill badge-blue">Formatting</span>
                   </div>
-                  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;">
+                  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px;">
                     <div>
                       <div style="font-size: 11px; color: var(--text-secondary); text-transform: uppercase; font-weight: 600;">Active Currency</div>
                       <div style="font-size: 16px; font-weight: 700; color: var(--text-primary); margin-top: 4px;">${escapeHtml(getTenantCurrency())}</div>
@@ -21885,10 +22538,10 @@
                   </div>
                 </div>
 
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px;">
+                <div class="settings-cards-2">
                   <!-- Internal Barcode Generator Card -->
                   <div class="card" style="margin: 0; display: flex; flex-direction: column;">
-                    <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
+                    <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                       <span>Internal SKU &amp; Barcode Generator</span>
                       <span class="badge-pill badge-blue">Generator</span>
                     </div>
@@ -21921,19 +22574,19 @@
 
                   <!-- Interactive Hardware Scanner Test Console Card -->
                   <div class="card" style="margin: 0; display: flex; flex-direction: column;" id="scannerTestConsoleCard">
-                    <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
+                    <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                       <span>Hardware Scanner Test Console</span>
                       <span class="badge-pill badge-blue" id="testScannerStatusPill">Ready for Scan</span>
                     </div>
                     <div style="flex: 1; display: flex; flex-direction: column; gap: 10px;">
                       <div class="form-group" style="margin-bottom: 0;">
-                        <div style="display: flex; gap: 6px;">
-                          <input type="text" class="form-input" id="hardwareScannerTestInput" placeholder="Click here and scan any barcode with physical scanner..." style="font-size: 12px;">
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                          <input type="text" class="form-input" id="hardwareScannerTestInput" placeholder="Click here and scan any barcode with physical scanner..." style="font-size: 12px; flex: 1; min-width: 160px;">
                           <button type="button" class="btn btn-secondary btn-sm" onclick="resetScannerTestConsole()">Clear</button>
                         </div>
                       </div>
 
-                      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                      <div class="settings-grid-2">
                         <div class="scanner-stat-card">
                           <div class="scanner-stat-label">Decoded Barcode</div>
                           <div class="scanner-stat-value" id="testScannerCodeVal">—</div>
@@ -21966,13 +22619,13 @@
                       Configure statutory salary proration rules (BUG-051), allowance policies, and GPS geofenced attendance verification.
                     </div>
                   </div>
-                  <button class="btn btn-primary btn-sm btn-save-settings" id="btnSavePayrollSettings" onclick="saveOrgPayrollSettings()">Save Payroll Settings</button>
+                  <button class="btn btn-primary btn-sm btn-save-payroll" id="btnSavePayrollSettings" onclick="saveOrgPayrollSettings()">Save Payroll Settings</button>
                 </div>
 
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px;">
+                <div class="settings-cards-2">
                   <!-- Proration & Allowances Policy Card -->
                   <div class="card" style="margin: 0;">
-                    <div class="card-title">
+                    <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                       <span>Salary Proration Rules (BUG-051)</span>
                       <span class="badge-pill badge-green">Proration Engine</span>
                     </div>
@@ -22004,7 +22657,7 @@
 
                   <!-- GPS Geofence Attendance Card -->
                   <div class="card" style="margin: 0;">
-                    <div class="card-title">
+                    <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                       <span>GPS Geofenced Timekeeping</span>
                       <span class="badge-pill badge-blue">Location Verification</span>
                     </div>
@@ -22022,7 +22675,7 @@
                       </div>
                     </div>
 
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                    <div class="settings-grid-2">
                       <div class="form-group">
                         <label class="form-label">Workplace Latitude</label>
                         <input type="number" step="0.000001" class="form-input" id="settingWorkplaceLat" value="${payrollSettings?.workplaceLatitude ?? ''}" placeholder="e.g. 6.927079">
@@ -22033,7 +22686,7 @@
                       </div>
                     </div>
 
-                    <div style="margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                    <div style="margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
                       <button type="button" class="btn btn-secondary btn-sm" id="btnUseCurrentLocation" onclick="captureWorkplaceCurrentLocation(this)">
                         📍 Use Current Location
                       </button>
@@ -22064,6 +22717,11 @@
       if (cleanTab === 'generator') cleanTab = 'pref';
       if (cleanTab === 'payroll') cleanTab = 'hrm';
       state.orgSettingsActiveTab = cleanTab;
+
+      const mobileSel = document.getElementById('settingsMobileSectionSelect');
+      if (mobileSel && mobileSel.value !== cleanTab) {
+        mobileSel.value = cleanTab;
+      }
 
       // Fast client-side tab switching without re-fetching network requests (< 2ms)
       const navItems = document.querySelectorAll('.settings-nav-item');
@@ -22118,6 +22776,78 @@
       return ['READ_ONLY', 'EXPIRED', 'SUSPENDED', 'CANCELLED'].includes(ent.status);
     }
 
+    function syncTopbarSubNotifBadge(notifications) {
+      const badgeEl = document.getElementById('topbarSubNotifBadge');
+      const btnEl = document.getElementById('btnTopbarSubNotif');
+      const list = Array.isArray(notifications) ? notifications : (state.subCache?.notifications || []);
+      const unread = list.filter(n => !n.isRead).length;
+      if (badgeEl) {
+        badgeEl.textContent = unread > 99 ? '99+' : String(unread);
+        badgeEl.style.display = unread > 0 ? 'inline-block' : 'none';
+      }
+      if (btnEl) {
+        btnEl.title = unread > 0
+          ? `Subscription & Billing Notifications (${unread} unread)`
+          : 'Subscription & Billing Notifications';
+      }
+    }
+
+    async function refreshTopbarSubNotifications(force = false) {
+      if (!state.token || !state.tenantId || state.activeView === 'platform-admin') return;
+      const now = Date.now();
+      if (!force && state._lastSubNotifFetchAt && now - state._lastSubNotifFetchAt < 45000) {
+        syncTopbarSubNotifBadge();
+        return;
+      }
+      state._lastSubNotifFetchAt = now;
+      try {
+        const res = await apiFetch('/v1/subscriptions/notifications', { silent: true });
+        const items = Array.isArray(res?.items) ? res.items : [];
+        if (!state.subCache) state.subCache = {};
+        state.subCache.notifications = items;
+        syncTopbarSubNotifBadge(items);
+      } catch {
+        // Non-blocking background badge check
+      }
+    }
+
+    async function openTopbarSubNotificationsModal() {
+      await refreshTopbarSubNotifications(true);
+      const list = Array.isArray(state.subCache?.notifications) ? state.subCache.notifications : [];
+      const unread = list.filter(n => !n.isRead).length;
+      openModal({
+        title: `Subscription & Billing Notifications${unread > 0 ? ` (${unread} unread)` : ''}`,
+        maxWidth: '620px',
+        bodyHtml: `
+          ${list.length === 0 ? `
+            <div style="font-size: 13px; color: var(--text-secondary); padding: 14px 0;">
+              No subscription notifications yet. Updates about bank slip approvals, rejections, renewals, and Enterprise quotes will appear here.
+            </div>
+          ` : `
+            <div style="display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto;">
+              ${list.slice(0, 20).map(n => `
+                <div class="sub-notif-item ${n.isRead ? '' : 'unread'}" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 8px;">
+                  <div style="min-width: 0; flex: 1;">
+                    <div style="font-size: 13px; font-weight: 700;">${escapeHtml(n.title)}</div>
+                    <div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">${escapeHtml(n.message)}</div>
+                    <div style="font-size: 11px; color: var(--text-secondary); margin-top: 4px;">${escapeHtml(new Date(n.createdAt).toLocaleString())}</div>
+                  </div>
+                  ${!n.isRead
+                    ? `<button type="button" class="btn btn-secondary btn-sm" onclick="markSubNotificationRead('${escapeHtml(n.id)}').then(() => openTopbarSubNotificationsModal())">Mark Read</button>`
+                    : `<span style="font-size: 11px; color: var(--text-secondary);">Read</span>`}
+                </div>
+              `).join('')}
+            </div>
+          `}
+        `,
+        footerHtml: `
+          ${unread > 0 ? `<button type="button" class="btn btn-secondary" onclick="markAllSubNotificationsRead().then(() => openTopbarSubNotificationsModal())">Mark All Read</button>` : ''}
+          <button type="button" class="btn btn-primary" onclick="closeModal(); openSubscriptionBillingTab();">Open Subscription Portal</button>
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
+        `
+      });
+    }
+
     function renderGlobalSubscriptionBanner() {
       const el = document.getElementById('globalSubscriptionBanner');
       if (!el) return;
@@ -22126,6 +22856,7 @@
         el.innerHTML = '';
         return;
       }
+      refreshTopbarSubNotifications();
       const ent = state.cachedSubscriptionEntitlement || state.subCache?.entitlement;
       if (!ent) {
         el.style.display = 'none';
@@ -22325,24 +23056,31 @@
       const userName = state.user?.fullName || state.fullName || '';
       openModal({
         title: 'Request Enterprise Plan Quote',
+        maxWidth: '620px',
         bodyHtml: `
           <form id="enterpriseEnquiryForm" onsubmit="submitEnterpriseEnquiry(event)">
             <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 12px;">
-              Enterprise tiers start from <strong>LKR 19,990/mo ($199/mo)</strong> and are tailored to your branch network, storage, and SLA needs. Submit this enquiry and our sales team will prepare a custom quote.
+              Enterprise tiers start from <strong>LKR 19,990/mo ($199/mo)</strong> and are tailored to your branch network, storage, and SLA needs. Submit your requirements and our team will issue a custom quote you can accept and pay right here.
             </div>
-            <div class="form-group">
-              <label class="form-label">Contact Name *</label>
-              <input type="text" id="entEnqName" class="form-input" value="${escapeHtml(userName)}" required minlength="2">
+            <div class="settings-grid-2">
+              <div class="form-group">
+                <label class="form-label">Contact Name *</label>
+                <input type="text" id="entEnqName" class="form-input" value="${escapeHtml(userName)}" required minlength="2">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Business Email *</label>
+                <input type="email" id="entEnqEmail" class="form-input" value="${escapeHtml(userEmail)}" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Phone / WhatsApp</label>
+                <input type="text" id="entEnqPhone" class="form-input" placeholder="+94 77 123 4567">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Business Type / Industry</label>
+                <input type="text" id="entEnqBizType" class="form-input" placeholder="e.g. Supermarket chain, Wholesale, Pharmacy">
+              </div>
             </div>
-            <div class="form-group">
-              <label class="form-label">Business Email *</label>
-              <input type="email" id="entEnqEmail" class="form-input" value="${escapeHtml(userEmail)}" required>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Phone / WhatsApp</label>
-              <input type="text" id="entEnqPhone" class="form-input" placeholder="+94 77 123 4567">
-            </div>
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+            <div class="settings-grid-2">
               <div class="form-group">
                 <label class="form-label">Expected Branches</label>
                 <input type="number" id="entEnqBranches" class="form-input" min="1" placeholder="e.g. 30">
@@ -22351,10 +23089,28 @@
                 <label class="form-label">Expected Users</label>
                 <input type="number" id="entEnqUsers" class="form-input" min="1" placeholder="e.g. 150">
               </div>
+              <div class="form-group">
+                <label class="form-label">Expected Warehouses</label>
+                <input type="number" id="entEnqWarehouses" class="form-input" min="1" placeholder="e.g. 20">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Expected POS Registers</label>
+                <input type="number" id="entEnqRegisters" class="form-input" min="1" placeholder="e.g. 60">
+              </div>
+            </div>
+            <div class="settings-grid-2">
+              <div class="form-group">
+                <label class="form-label">Expected Cloud Storage (GB)</label>
+                <input type="number" id="entEnqStorageGb" class="form-input" min="1" placeholder="e.g. 250">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Requested Features / Integrations</label>
+                <input type="text" id="entEnqReqFeatures" class="form-input" placeholder="API access, Desktop offline, custom SLA">
+              </div>
             </div>
             <div class="form-group">
               <label class="form-label">Requirements / Notes</label>
-              <textarea id="entEnqNotes" class="form-input" rows="3" placeholder="Tell us about your branch count, storage, or custom onboarding needs"></textarea>
+              <textarea id="entEnqNotes" class="form-input" rows="3" placeholder="Tell us about your branch count, onboarding timeline, or custom requirements"></textarea>
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
               <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -22373,14 +23129,22 @@
       try {
         const expBranches = document.getElementById('entEnqBranches')?.value;
         const expUsers = document.getElementById('entEnqUsers')?.value;
+        const expWh = document.getElementById('entEnqWarehouses')?.value;
+        const expReg = document.getElementById('entEnqRegisters')?.value;
+        const expGb = document.getElementById('entEnqStorageGb')?.value;
         await apiFetch('/v1/subscriptions/enterprise-enquiry', {
           method: 'POST',
           body: JSON.stringify({
             contactName: document.getElementById('entEnqName')?.value?.trim(),
             contactEmail: document.getElementById('entEnqEmail')?.value?.trim(),
             contactPhone: document.getElementById('entEnqPhone')?.value?.trim() || undefined,
+            businessType: document.getElementById('entEnqBizType')?.value?.trim() || undefined,
             expectedBranches: expBranches ? Number.parseInt(expBranches, 10) : undefined,
             expectedUsers: expUsers ? Number.parseInt(expUsers, 10) : undefined,
+            expectedWarehouses: expWh ? Number.parseInt(expWh, 10) : undefined,
+            expectedRegisters: expReg ? Number.parseInt(expReg, 10) : undefined,
+            expectedStorageGb: expGb ? Number.parseInt(expGb, 10) : undefined,
+            requestedFeaturesNotes: document.getElementById('entEnqReqFeatures')?.value?.trim() || undefined,
             notes: document.getElementById('entEnqNotes')?.value?.trim() || undefined,
           }),
         });
@@ -22389,6 +23153,43 @@
         await refreshSubscriptionTab();
       } catch (err) {
         showToast(err?.message || 'Failed to submit enterprise enquiry', 'error');
+      } finally {
+        state._subActionBusy = false;
+      }
+    }
+
+    async function respondEnterpriseQuote(enquiryId, decision) {
+      if (state._subActionBusy) return;
+      const normalized = decision === 'DECLINE' || decision === 'DECLINED' ? 'DECLINED' : 'ACCEPTED';
+      let notes = '';
+      if (normalized === 'DECLINED') {
+        const confirmed = typeof nexConfirm === 'function'
+          ? await nexConfirm('Decline Custom Enterprise Quote', 'Are you sure you want to decline this Enterprise quote?', { danger: true, confirmText: 'Decline Quote' })
+          : true;
+        if (!confirmed) return;
+        notes = 'Declined by tenant owner';
+      }
+      state._subActionBusy = true;
+      try {
+        const res = await apiFetch(`/v1/subscriptions/enterprise-enquiries/${encodeURIComponent(enquiryId)}/respond`, {
+          method: 'POST',
+          body: JSON.stringify({
+            decision: normalized,
+            ...(notes ? { notes } : {})
+          })
+        });
+        await refreshSubscriptionTab();
+        if (normalized === 'ACCEPTED') {
+          showToast('Enterprise quote accepted! Upload bank transfer proof to activate.', 'success');
+          const invId = res?.invoice?.id || res?.enquiry?.generatedInvoiceId;
+          if (invId) {
+            openSubscriptionPaymentModal(invId);
+          }
+        } else {
+          showToast('Enterprise quote declined.', 'info');
+        }
+      } catch (err) {
+        showToast(err?.message || 'Unable to respond to Enterprise quote', 'error');
       } finally {
         state._subActionBusy = false;
       }
@@ -22481,6 +23282,7 @@
       const invoices = Array.isArray(cache.invoices) ? cache.invoices : [];
       const payments = Array.isArray(cache.payments) ? cache.payments : [];
       const history = Array.isArray(cache.history) ? cache.history : [];
+      const enquiries = Array.isArray(cache.enquiries) ? cache.enquiries : [];
       const cycle = state.subBillingCycleView === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY';
       const displayCur = (state.subCurrencyView || ent.billingCurrencyCode || 'LKR').toUpperCase();
 
@@ -22517,6 +23319,12 @@
       const readOnly = typeof isTenantReadOnly === 'function' && isTenantReadOnly();
 
       return `
+        ${cache.entitlementLoadFailed ? `
+          <div style="margin-bottom: 14px; padding: 10px 14px; border-radius: 8px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.30); font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span><strong>Could not verify live subscription status</strong> from the server. Showing conservative offline defaults until refreshed.</span>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="refreshSubscriptionTab()">Retry</button>
+          </div>
+        ` : ''}
         <div class="sub-hero-card">
           <div class="sub-hero-top">
             <div>
@@ -22696,13 +23504,103 @@
           </div>
         </div>
 
+        <div class="card" style="margin-bottom: 16px;" id="subEnterpriseQuotesCard">
+          <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+            <span>Enterprise Enquiries &amp; Custom Quotations (${enquiries.length})</span>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="openEnterpriseEnquiryModal()">+ Request Custom Quote</button>
+          </div>
+          ${enquiries.length === 0 ? `
+            <div style="font-size: 12px; color: var(--text-secondary);">
+              Need custom branch limits, extended storage, dedicated onboarding SLA, or multi-region rollout? Submit an Enterprise quote request and receive an interactive quote right in this panel.
+            </div>
+          ` : `
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+              ${enquiries.map(enq => {
+                const eqStatus = String(enq.status || 'OPEN').toUpperCase();
+                const custDec = String(enq.customerDecision || '').toUpperCase();
+                const displayStatus = eqStatus === 'CONVERTED'
+                  ? 'CONVERTED'
+                  : (custDec === 'ACCEPTED' ? 'QUOTE_ACCEPTED' : (custDec === 'DECLINED' ? 'DECLINED' : eqStatus));
+                const isQuoted = eqStatus === 'QUOTED' && !custDec;
+                const isExpired = enq.quoteExpiresAt && new Date(enq.quoteExpiresAt).getTime() <= Date.now();
+                const quoteBadge = displayStatus === 'CONVERTED'
+                  ? 'badge-green'
+                  : (displayStatus === 'QUOTED' || displayStatus === 'QUOTE_ACCEPTED'
+                    ? 'badge-purple'
+                    : (displayStatus === 'DECLINED' || isExpired || displayStatus === 'CLOSED' ? 'badge-red' : 'badge-yellow'));
+                const qPrice = enq.quotedBillingCycle === 'ANNUAL' && enq.quotedTotalAmount
+                  ? `${formatSubMoney(enq.quotedTotalAmount, enq.quotedCurrencyCode || 'LKR')}/yr`
+                  : (enq.quotedMonthlyPrice ? `${formatSubMoney(enq.quotedMonthlyPrice, enq.quotedCurrencyCode || 'LKR')}/mo` : null);
+                return `
+                  <div class="sub-quote-card ${isQuoted ? 'quoted' : ''}">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      <div>
+                        <strong>Enterprise Request #${escapeHtml(String(enq.id || '').slice(0, 8))}</strong>
+                        ${enq.businessType ? `<span style="font-size: 12px; color: var(--text-secondary);"> &bull; ${escapeHtml(enq.businessType)}</span>` : ''}
+                      </div>
+                      <span class="badge-pill ${quoteBadge}">${escapeHtml(isExpired && isQuoted ? 'EXPIRED' : displayStatus)}</span>
+                    </div>
+                    <div style="font-size: 12px; color: var(--text-secondary); display: flex; gap: 12px; flex-wrap: wrap;">
+                      ${enq.expectedBranches ? `<span>Requested Branches: <strong>${enq.expectedBranches}</strong></span>` : ''}
+                      ${enq.expectedUsers ? `<span>Users: <strong>${enq.expectedUsers}</strong></span>` : ''}
+                      ${enq.expectedStorageGb ? `<span>Storage: <strong>${enq.expectedStorageGb} GB</strong></span>` : ''}
+                      <span>Submitted: ${escapeHtml(new Date(enq.createdAt).toLocaleDateString())}</span>
+                    </div>
+                    ${enq.notes ? `<div style="font-size: 12px;">Notes: ${escapeHtml(enq.notes)}</div>` : ''}
+                    ${qPrice ? `
+                      <div style="padding: 10px 12px; border-radius: 8px; background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(99, 102, 241, 0.22); font-size: 12px;">
+                        <div style="font-weight: 700; color: var(--accent-primary); margin-bottom: 4px;">
+                          Official Custom Quote: ${qPrice} (${escapeHtml(enq.quotedBillingCycle || 'MONTHLY')} &bull; ${escapeHtml(enq.quotedCurrencyCode || 'LKR')}${enq.contractMonths ? ` &bull; ${enq.contractMonths} mo` : ''})
+                        </div>
+                        <div style="display: flex; gap: 10px; flex-wrap: wrap; color: var(--text-primary);">
+                          ${enq.quotedMaxBranches ? `<span>Branches: <strong>${enq.quotedMaxBranches}</strong></span>` : ''}
+                          ${enq.quotedMaxWarehouses ? `<span>Warehouses: <strong>${enq.quotedMaxWarehouses}</strong></span>` : ''}
+                          ${enq.quotedMaxRegisters ? `<span>Registers: <strong>${enq.quotedMaxRegisters}</strong></span>` : ''}
+                          ${enq.quotedMaxUsers ? `<span>Users: <strong>${enq.quotedMaxUsers}</strong></span>` : ''}
+                          ${enq.quotedMaxProducts ? `<span>Products: <strong>${Number(enq.quotedMaxProducts).toLocaleString()}</strong></span>` : ''}
+                          ${enq.quotedMaxStorageMb ? `<span>Storage: <strong>${formatSubStorageMb(enq.quotedMaxStorageMb, false)}</strong></span>` : ''}
+                        </div>
+                        ${enq.quoteExpiresAt ? `<div style="margin-top: 4px; color: var(--text-secondary);">Valid Until: <strong>${escapeHtml(new Date(enq.quoteExpiresAt).toLocaleString())}</strong></div>` : ''}
+                        ${enq.quotedSupportTerms ? `<div style="margin-top: 4px;">SLA &amp; Terms: ${escapeHtml(enq.quotedSupportTerms)}</div>` : ''}
+                        ${enq.quotedNotes ? `<div style="margin-top: 4px; color: var(--text-secondary);">Admin Note: ${escapeHtml(enq.quotedNotes)}</div>` : ''}
+                      </div>
+                    ` : ''}
+                    ${isQuoted && !isExpired ? `
+                      <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" class="btn btn-primary btn-sm" onclick="respondEnterpriseQuote('${escapeHtml(enq.id)}', 'ACCEPTED')">Accept Quote &amp; Proceed to Pay</button>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="respondEnterpriseQuote('${escapeHtml(enq.id)}', 'DECLINED')">Decline Quote</button>
+                      </div>
+                    ` : (custDec === 'ACCEPTED' && eqStatus !== 'CONVERTED' && enq.generatedInvoiceId ? `
+                      <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                        <span style="font-size: 12px; color: var(--accent-primary); font-weight: 600;">Quote accepted — invoice generated.</span>
+                        ${(() => {
+                          const qInv = invoices.find(inv => inv.id === enq.generatedInvoiceId);
+                          const qSub = payments.find(p => p.invoiceId === enq.generatedInvoiceId);
+                          if (!qInv || qInv.status === 'PAID') return '';
+                          if (qSub && ['SUBMITTED', 'UNDER_REVIEW', 'PENDING'].includes(qSub.status)) {
+                            return `<span class="badge-pill badge-yellow">Pending Verification (Ref: ${escapeHtml(qSub.paymentReference || 'Submitted')})</span>`;
+                          }
+                          return `<button type="button" class="btn btn-primary btn-sm" onclick="openSubscriptionPaymentModal('${escapeHtml(qInv.id)}', '${qSub?.status === 'REJECTED' ? escapeHtml(qSub.id) : ''}')">${qSub?.status === 'REJECTED' ? 'Resubmit Payment Proof' : 'Upload Payment Proof'}</button>`;
+                        })()}
+                      </div>
+                    ` : '')}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+
         <div class="card" style="margin-bottom: 16px;">
           <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-            <span>Manual Bank Transfer Details (Sri Lanka LKR)</span>
+            <span>Manual Bank Transfer Details</span>
             <button type="button" class="btn btn-secondary btn-sm" onclick="copyAllSubBankDetails()">Copy All Bank Details</button>
           </div>
           <div class="sub-bank-box">
-            <div style="font-size: 12px; color: var(--text-secondary);">${escapeHtml(bank.bankInstructions || '')}</div>
+            <div style="font-size: 12px; color: var(--text-secondary);">
+              ${escapeHtml(bank.bankInstructions || 'Transfer the exact invoice amount in the invoice currency and upload your transfer receipt.')}
+              ${displayCur === 'USD' ? ' For USD billing outside Sri Lanka, use SWIFT / international wire or bank deposit and reference your invoice number.' : ''}
+            </div>
             <div class="sub-bank-grid">
               <div><div style="font-size: 11px; color: var(--text-secondary);">Account Name</div><strong>${escapeHtml(bank.bankAccountName)}</strong></div>
               <div><div style="font-size: 11px; color: var(--text-secondary);">Bank Name</div><strong>${escapeHtml(bank.bankName)}</strong></div>
@@ -22738,19 +23636,26 @@
                   ${invoices.map(inv => {
                     const relatedSubs = payments.filter(p => p.invoiceId === inv.id);
                     const latestSub = relatedSubs[0] || null;
-                    const needsPay = inv.status !== 'PAID' && inv.status !== 'VOID';
+                    const isPendingVerif = Boolean(latestSub && ['SUBMITTED', 'UNDER_REVIEW', 'PENDING'].includes(latestSub.status));
+                    const isRejected = latestSub?.status === 'REJECTED';
+                    const needsPay = inv.status !== 'PAID' && inv.status !== 'VOID' && !isPendingVerif;
                     return `
                       <tr>
                         <td><strong>${escapeHtml(inv.invoiceNumber)}</strong><div style="font-size: 11px; color: var(--text-secondary);">Due ${escapeHtml(inv.dueDate)}</div></td>
                         <td>${escapeHtml(inv.invoiceType)} (${escapeHtml(inv.billingCycle)})</td>
                         <td><strong>${formatSubMoney(inv.totalAmount, inv.currencyCode)}</strong></td>
                         <td>
-                          <span class="badge-pill ${inv.status === 'PAID' ? 'badge-green' : (inv.status === 'PAYMENT_VERIFICATION_REQUIRED' ? 'badge-yellow' : 'badge-blue')}">${escapeHtml(inv.status)}</span>
-                          ${latestSub?.status === 'REJECTED' ? `<div style="font-size: 11px; color: var(--status-danger); margin-top: 4px;">Rejected: ${escapeHtml(latestSub.rejectionReason || 'Verification rejected')}</div>` : ''}
+                          <span class="badge-pill ${inv.status === 'PAID' ? 'badge-green' : ((inv.status === 'PAYMENT_VERIFICATION_REQUIRED' || isPendingVerif) ? 'badge-yellow' : 'badge-blue')}">${escapeHtml(isPendingVerif ? 'Pending Verification' : inv.status)}</span>
+                          ${isPendingVerif ? `<div style="font-size: 11px; color: var(--text-secondary); margin-top: 4px;">Ref: <code>${escapeHtml(latestSub.paymentReference || '-')}</code> &bull; Under Admin Review</div>` : ''}
+                          ${isRejected ? `<div style="font-size: 11px; color: var(--status-danger); margin-top: 4px;">Rejected: ${escapeHtml(latestSub.rejectionReason || 'Verification rejected')}</div>` : ''}
                         </td>
                         <td>
                           <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                            ${needsPay && latestSub?.status === 'REJECTED' ? `<button type="button" class="btn btn-primary btn-sm" onclick="openSubscriptionPaymentModal('${escapeHtml(inv.id)}', '${escapeHtml(latestSub.id)}')">Resubmit Proof</button>` : needsPay ? `<button type="button" class="btn btn-primary btn-sm" onclick="openSubscriptionPaymentModal('${escapeHtml(inv.id)}')">Pay / Upload Proof</button>` : ''}
+                            ${isPendingVerif
+                              ? `<button type="button" class="btn btn-secondary btn-sm" disabled title="Receipt already submitted for Admin review">Verification Pending</button>`
+                              : (needsPay && isRejected
+                                ? `<button type="button" class="btn btn-primary btn-sm" onclick="openSubscriptionPaymentModal('${escapeHtml(inv.id)}', '${escapeHtml(latestSub.id)}')">Resubmit Proof</button>`
+                                : (needsPay ? `<button type="button" class="btn btn-primary btn-sm" onclick="openSubscriptionPaymentModal('${escapeHtml(inv.id)}')">Pay / Upload Proof</button>` : ''))}
                             ${latestSub?.proofFileName || latestSub?.proofFileSize ? `<button type="button" class="btn btn-secondary btn-sm" onclick="viewSubscriptionProofBlob('${escapeHtml(latestSub.id)}', '${escapeHtml(latestSub.proofFileName || 'receipt')}', '${escapeHtml(latestSub.proofMimeType || 'image/png')}')">View Proof</button>` : ''}
                           </div>
                         </td>
@@ -22763,17 +23668,22 @@
             <div class="sub-mobile-cards">
               ${invoices.map(inv => {
                 const latestSub = payments.find(p => p.invoiceId === inv.id) || null;
-                const needsPay = inv.status !== 'PAID' && inv.status !== 'VOID';
+                const isPendingVerif = Boolean(latestSub && ['SUBMITTED', 'UNDER_REVIEW', 'PENDING'].includes(latestSub.status));
+                const isRejected = latestSub?.status === 'REJECTED';
+                const needsPay = inv.status !== 'PAID' && inv.status !== 'VOID' && !isPendingVerif;
                 return `
                   <div style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 12px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
                       <strong>${escapeHtml(inv.invoiceNumber)}</strong>
-                      <span class="badge-pill ${inv.status === 'PAID' ? 'badge-green' : 'badge-yellow'}">${escapeHtml(inv.status)}</span>
+                      <span class="badge-pill ${inv.status === 'PAID' ? 'badge-green' : 'badge-yellow'}">${escapeHtml(isPendingVerif ? 'Pending Verification' : inv.status)}</span>
                     </div>
                     <div style="font-size: 13px; margin: 6px 0;"><strong>${formatSubMoney(inv.totalAmount, inv.currencyCode)}</strong> &bull; ${escapeHtml(inv.invoiceType)}</div>
-                    ${latestSub?.status === 'REJECTED' ? `<div style="font-size: 12px; color: var(--status-danger); margin-bottom: 6px;">Rejected: ${escapeHtml(latestSub.rejectionReason || '')}</div>` : ''}
+                    ${isPendingVerif ? `<div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 6px;">Ref: <code>${escapeHtml(latestSub.paymentReference || '-')}</code> &bull; Under Admin Review</div>` : ''}
+                    ${isRejected ? `<div style="font-size: 12px; color: var(--status-danger); margin-bottom: 6px;">Rejected: ${escapeHtml(latestSub.rejectionReason || '')}</div>` : ''}
                     <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                      ${needsPay ? `<button type="button" class="btn btn-primary btn-sm" onclick="openSubscriptionPaymentModal('${escapeHtml(inv.id)}', '${latestSub?.status === 'REJECTED' ? escapeHtml(latestSub.id) : ''}')">${latestSub?.status === 'REJECTED' ? 'Resubmit Proof' : 'Pay / Upload'}</button>` : ''}
+                      ${isPendingVerif
+                        ? `<button type="button" class="btn btn-secondary btn-sm" disabled>Verification Pending</button>`
+                        : (needsPay ? `<button type="button" class="btn btn-primary btn-sm" onclick="openSubscriptionPaymentModal('${escapeHtml(inv.id)}', '${isRejected ? escapeHtml(latestSub.id) : ''}')">${isRejected ? 'Resubmit Proof' : 'Pay / Upload'}</button>` : '')}
                       ${latestSub?.proofFileName || latestSub?.proofFileSize ? `<button type="button" class="btn btn-secondary btn-sm" onclick="viewSubscriptionProofBlob('${escapeHtml(latestSub.id)}', '${escapeHtml(latestSub.proofFileName || 'receipt')}', '${escapeHtml(latestSub.proofMimeType || 'image/png')}')">View Proof</button>` : ''}
                     </div>
                   </div>
@@ -22992,6 +23902,8 @@
           paymentFilters: { status: 'SUBMITTED', search: '' },
           plans: [],
           planHistory: [],
+          enquiries: [],
+          enquiryFilters: { status: '', search: '' },
           bankSettings: null,
           admins: [],
           auditLogs: [],
@@ -23006,14 +23918,19 @@
 
     function paStatusBadgeClass(status) {
       const s = String(status || '').toUpperCase();
-      if (['ACTIVE', 'VERIFIED', 'PAID', 'RESOLVED', 'LOW'].includes(s)) return 'badge-green';
-      if (['TRIALING', 'INFO'].includes(s)) return 'badge-blue';
-      if (['PAYMENT_VERIFICATION_REQUIRED', 'PENDING_PAYMENT', 'SUBMITTED', 'UNDER_REVIEW', 'RENEWAL_DUE', 'WARNING', 'MEDIUM'].includes(s)) return 'badge-yellow';
+      if (['ACTIVE', 'VERIFIED', 'PAID', 'RESOLVED', 'LOW', 'CONVERTED', 'QUOTE_ACCEPTED'].includes(s)) return 'badge-green';
+      if (['TRIALING', 'INFO', 'QUOTED'].includes(s)) return 'badge-blue';
+      if (['PAYMENT_VERIFICATION_REQUIRED', 'PENDING_PAYMENT', 'SUBMITTED', 'UNDER_REVIEW', 'RENEWAL_DUE', 'WARNING', 'MEDIUM', 'NEW', 'IN_REVIEW'].includes(s)) return 'badge-yellow';
       return 'badge-red';
     }
 
     function paFmtLkr(val) {
       return 'LKR ' + Number(val || 0).toLocaleString('en-LK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function paFmtMoney(val, currencyCode = 'LKR') {
+      const cur = String(currencyCode || 'LKR').trim().toUpperCase();
+      return formatSubMoney(val, cur);
     }
 
     async function renderPlatformAdminView() {
@@ -23070,6 +23987,9 @@
           if (f.search) qs.set('search', f.search);
           const res = await apiFetch('/v1/platform/subscriptions/payments?' + qs.toString());
           pa.payments = res?.items || [];
+        } else if (tabName === 'enquiries') {
+          const res = await apiFetch('/v1/platform/subscriptions/enterprise-enquiries?limit=100');
+          pa.enquiries = res?.items || [];
         } else if (tabName === 'plans') {
           const [plansRes, histRes] = await Promise.all([
             apiFetch('/v1/subscriptions/plans'),
@@ -23108,6 +24028,7 @@
         { id: 'overview', label: 'SaaS Overview & Analytics' },
         { id: 'businesses', label: 'Businesses Directory' },
         { id: 'payments', label: 'Payments Center' },
+        { id: 'enquiries', label: 'Enterprise Quotes' },
         { id: 'plans', label: 'Plans & Pricing' },
         { id: 'settings', label: 'Bank & Platform Settings' },
         { id: 'security', label: 'Audit & Security (2FA)' },
@@ -23146,6 +24067,7 @@
         case 'overview': return renderPaOverviewTab(pa);
         case 'businesses': return renderPaBusinessesTab(pa);
         case 'payments': return renderPaPaymentsTab(pa);
+        case 'enquiries': return renderPaEnquiriesTab(pa);
         case 'plans': return renderPaPlansTab(pa);
         case 'settings': return renderPaSettingsTab(pa);
         case 'security': return renderPaSecurityTab(pa);
@@ -23177,7 +24099,9 @@
             <select id="paFilterPlanCode" class="form-input" style="width: 160px;">
               <option value="">All Plans</option>
               <option value="STARTER" ${f.planCode === 'STARTER' ? 'selected' : ''}>Starter</option>
-              <option value="PROFESSIONAL" ${f.planCode === 'PROFESSIONAL' ? 'selected' : ''}>Pro</option>
+              <option value="GROWTH" ${f.planCode === 'GROWTH' ? 'selected' : ''}>Growth</option>
+              <option value="SCALE" ${f.planCode === 'SCALE' ? 'selected' : ''}>Scale</option>
+              <option value="PROFESSIONAL" ${f.planCode === 'PROFESSIONAL' ? 'selected' : ''}>Pro (Legacy)</option>
               <option value="ENTERPRISE" ${f.planCode === 'ENTERPRISE' ? 'selected' : ''}>Enterprise</option>
             </select>
             <select id="paFilterStatus" class="form-input" style="width: 180px;">
@@ -23298,7 +24222,9 @@
             <select id="paBizPlanSelect" class="form-input" style="width: 150px;">
               <option value="">All Plans</option>
               <option value="STARTER" ${f.planCode === 'STARTER' ? 'selected' : ''}>Starter</option>
-              <option value="PROFESSIONAL" ${f.planCode === 'PROFESSIONAL' ? 'selected' : ''}>Pro</option>
+              <option value="GROWTH" ${f.planCode === 'GROWTH' ? 'selected' : ''}>Growth</option>
+              <option value="SCALE" ${f.planCode === 'SCALE' ? 'selected' : ''}>Scale</option>
+              <option value="PROFESSIONAL" ${f.planCode === 'PROFESSIONAL' ? 'selected' : ''}>Pro (Legacy)</option>
               <option value="ENTERPRISE" ${f.planCode === 'ENTERPRISE' ? 'selected' : ''}>Enterprise</option>
             </select>
             <select id="paBizStatusSelect" class="form-input" style="width: 170px;">
@@ -23400,7 +24326,7 @@
             </div>
             <div style="font-size: 13px; font-weight: 700; margin: 10px 0 6px;">Recent Invoices (${(detail.invoices || []).length})</div>
             <div style="max-height: 180px; overflow-y: auto; border: 1px solid var(--border-subtle); border-radius: 8px; padding: 8px; font-size: 12px;">
-              ${(detail.invoices || []).map(i => `<div style="display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--border-subtle);"><span>${escapeHtml(i.invoiceNumber)} &bull; ${escapeHtml(i.invoiceType)}</span><span><strong>${paFmtLkr(i.totalAmount)}</strong> (${escapeHtml(i.status)})</span></div>`).join('') || 'No invoices'}
+              ${(detail.invoices || []).map(i => `<div style="display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--border-subtle);"><span>${escapeHtml(i.invoiceNumber)} &bull; ${escapeHtml(i.invoiceType)}</span><span><strong>${paFmtMoney(i.totalAmount, i.currencyCode || 'LKR')}</strong> (${escapeHtml(i.status)})</span></div>`).join('') || 'No invoices'}
             </div>
           `,
           footerHtml: `<button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>`
@@ -23454,14 +24380,16 @@
     function openPaOverrideModal(tenantId, name, curPlan, curStatus) {
       openModal({
         title: `Subscription Override — ${name}`,
-        maxWidth: '620px',
+        maxWidth: '640px',
         bodyHtml: `
           <form onsubmit="submitPaOverride(event, '${escapeHtml(tenantId)}')">
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px;">
               <div class="form-group"><label class="form-label">Plan</label>
                 <select id="paOvPlan" class="form-input">
                   <option value="STARTER" ${curPlan === 'STARTER' ? 'selected' : ''}>STARTER</option>
-                  <option value="PROFESSIONAL" ${curPlan === 'PROFESSIONAL' ? 'selected' : ''}>PROFESSIONAL</option>
+                  <option value="GROWTH" ${curPlan === 'GROWTH' ? 'selected' : ''}>GROWTH</option>
+                  <option value="SCALE" ${curPlan === 'SCALE' ? 'selected' : ''}>SCALE</option>
+                  <option value="PROFESSIONAL" ${curPlan === 'PROFESSIONAL' ? 'selected' : ''}>PROFESSIONAL (Legacy)</option>
                   <option value="ENTERPRISE" ${curPlan === 'ENTERPRISE' ? 'selected' : ''}>ENTERPRISE</option>
                 </select>
               </div>
@@ -23475,9 +24403,11 @@
                 </select>
               </div>
               <div class="form-group"><label class="form-label">Extend Period (Days)</label><input type="number" id="paOvExtendDays" class="form-input" min="0" max="1095" placeholder="e.g. 30"></div>
-              <div class="form-group"><label class="form-label">Custom Monthly Price (LKR)</label><input type="text" id="paOvCustomPrice" class="form-input" placeholder="Optional e.g. 15000.00"></div>
+              <div class="form-group"><label class="form-label">Custom Monthly Price</label><input type="text" id="paOvCustomPrice" class="form-input" placeholder="Optional e.g. 15000.00"></div>
               <div class="form-group"><label class="form-label">Custom Max Branches</label><input type="number" id="paOvMaxBranches" class="form-input" min="1" placeholder="Optional"></div>
               <div class="form-group"><label class="form-label">Custom Max Users</label><input type="number" id="paOvMaxUsers" class="form-input" min="1" placeholder="Optional"></div>
+              <div class="form-group"><label class="form-label">Custom Max Products</label><input type="number" id="paOvMaxProducts" class="form-input" min="1" placeholder="Optional"></div>
+              <div class="form-group"><label class="form-label">Custom Storage (MB)</label><input type="number" id="paOvMaxStorageMb" class="form-input" min="100" placeholder="Optional e.g. 102400"></div>
             </div>
             <div class="form-group"><label class="form-label">Audit Reason (Mandatory)</label><input type="text" id="paOvReason" class="form-input" required minlength="3" placeholder="Enterprise agreement / manual extension"></div>
             <div style="display: flex; justify-content: flex-end; gap: 8px;">
@@ -23502,6 +24432,8 @@
           : '';
         const maxBranchesVal = document.getElementById('paOvMaxBranches')?.value;
         const maxUsersVal = document.getElementById('paOvMaxUsers')?.value;
+        const maxProductsVal = document.getElementById('paOvMaxProducts')?.value;
+        const maxStorageMbVal = document.getElementById('paOvMaxStorageMb')?.value;
         await apiFetch(`/v1/platform/businesses/${encodeURIComponent(tenantId)}/subscription/override`, {
           method: 'POST',
           body: JSON.stringify({
@@ -23511,6 +24443,8 @@
             ...(customPriceVal ? { customMonthlyPrice: customPriceVal } : {}),
             ...(maxBranchesVal ? { customMaxBranches: Number(maxBranchesVal) } : {}),
             ...(maxUsersVal ? { customMaxUsers: Number(maxUsersVal) } : {}),
+            ...(maxProductsVal ? { customMaxProducts: Number(maxProductsVal) } : {}),
+            ...(maxStorageMbVal ? { customMaxStorageMb: Number(maxStorageMbVal) } : {}),
             reason: document.getElementById('paOvReason')?.value?.trim()
           })
         });
@@ -23546,7 +24480,7 @@
                 <tr>
                   <th>Business / Invoice</th>
                   <th>Plan</th>
-                  <th>Expected LKR</th>
+                  <th>Expected Amount</th>
                   <th>Bank Ref</th>
                   <th>Status</th>
                   <th>Actions</th>
@@ -23557,7 +24491,7 @@
                   <tr>
                     <td><strong>${escapeHtml(s.businessName || s.tenantId)}</strong><div style="font-size: 11px; color: var(--text-secondary);">${escapeHtml(s.invoiceNumber || s.invoiceId)}</div></td>
                     <td>${escapeHtml(s.targetPlanCode || '-')}</td>
-                    <td><strong>${paFmtLkr(s.expectedAmount)}</strong></td>
+                    <td><strong>${paFmtMoney(s.expectedAmount, s.currencyCode || 'LKR')}</strong></td>
                     <td><code>${escapeHtml(s.paymentReference || '—')}</code></td>
                     <td><span class="badge-pill ${paStatusBadgeClass(s.status)}">${escapeHtml(s.status)}</span></td>
                     <td>
@@ -23582,7 +24516,7 @@
                   <strong>${escapeHtml(s.businessName || s.tenantId)}</strong>
                   <span class="badge-pill ${paStatusBadgeClass(s.status)}">${escapeHtml(s.status)}</span>
                 </div>
-                <div style="font-size: 12px; margin: 6px 0;">${escapeHtml(s.invoiceNumber || s.invoiceId)} &bull; <strong>${paFmtLkr(s.expectedAmount)}</strong> &bull; Ref: <code>${escapeHtml(s.paymentReference || '-')}</code></div>
+                <div style="font-size: 12px; margin: 6px 0;">${escapeHtml(s.invoiceNumber || s.invoiceId)} &bull; <strong>${paFmtMoney(s.expectedAmount, s.currencyCode || 'LKR')}</strong> &bull; Ref: <code>${escapeHtml(s.paymentReference || '-')}</code></div>
                 <div style="display: flex; gap: 6px; flex-wrap: wrap;">
                   ${s.proofFileName ? `<button type="button" class="btn btn-secondary btn-sm" onclick="openPaProofModal('${escapeHtml(s.id)}', '${escapeHtml(s.proofFileName)}', '${escapeHtml(s.proofMimeType || 'image/png')}')">Preview Proof</button>` : ''}
                   ${['SUBMITTED', 'UNDER_REVIEW', 'PENDING'].includes(s.status) ? `
@@ -23662,8 +24596,8 @@
         bodyHtml: `
           <form onsubmit="event.preventDefault(); verifyPaPayment('${escapeHtml(submissionId)}', 'REJECT', document.getElementById('paRejectReasonInput').value.trim())">
             <div class="form-group">
-              <label class="form-label">Rejection Reason (visible to business)</label>
-              <input type="text" id="paRejectReasonInput" class="form-input" required minlength="3" placeholder="e.g. Slip unreadable or amount mismatch">
+              <label class="form-label">Rejection Reason (visible to business, min 5 characters)</label>
+              <input type="text" id="paRejectReasonInput" class="form-input" required minlength="5" placeholder="e.g. Slip unreadable or amount mismatch">
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 8px;">
               <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -23673,6 +24607,230 @@
         `,
         footerHtml: ''
       });
+    }
+
+    function renderPaEnquiriesTab(pa) {
+      const f = pa.enquiryFilters || {};
+      const statusFilter = String(f.status || '').toUpperCase();
+      const searchFilter = String(f.search || '').trim().toLowerCase();
+      const allItems = Array.isArray(pa.enquiries) ? pa.enquiries : [];
+      const items = allItems.filter(e => {
+        if (statusFilter && String(e.status || '').toUpperCase() !== statusFilter) return false;
+        if (searchFilter) {
+          const blob = `${e.businessName || ''} ${e.contactName || ''} ${e.contactEmail || ''} ${e.businessType || ''} ${e.notes || ''}`.toLowerCase();
+          if (!blob.includes(searchFilter)) return false;
+        }
+        return true;
+      });
+      return `
+        <div class="card" style="margin-bottom: 16px;">
+          <div class="pa-filter-bar">
+            <select id="paEnqStatusSelect" class="form-input" style="width: 185px;">
+              <option value="" ${!statusFilter ? 'selected' : ''}>All Enquiries</option>
+              <option value="OPEN" ${statusFilter === 'OPEN' ? 'selected' : ''}>OPEN</option>
+              <option value="IN_REVIEW" ${statusFilter === 'IN_REVIEW' ? 'selected' : ''}>IN_REVIEW</option>
+              <option value="QUOTED" ${statusFilter === 'QUOTED' ? 'selected' : ''}>QUOTED</option>
+              <option value="CONVERTED" ${statusFilter === 'CONVERTED' ? 'selected' : ''}>CONVERTED</option>
+              <option value="CLOSED" ${statusFilter === 'CLOSED' ? 'selected' : ''}>CLOSED</option>
+            </select>
+            <input type="text" id="paEnqSearchInput" class="form-input" placeholder="Filter by business, contact name, or email..." value="${escapeHtml(f.search || '')}" style="flex: 1; min-width: 180px;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="filterPaEnquiries()">Filter Quotes</button>
+          </div>
+
+          ${items.length === 0 ? `
+            <div style="padding: 16px; text-align: center; font-size: 13px; color: var(--text-secondary);">
+              No matching Enterprise enquiries found.
+            </div>
+          ` : `
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+              ${items.map(enq => `
+                <div class="sub-quote-card ${enq.status === 'QUOTED' ? 'quoted' : ''}">
+                  <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap;">
+                    <div>
+                      <strong>${escapeHtml(enq.businessName || enq.tenantId)}</strong>
+                      <div style="font-size: 12px; color: var(--text-secondary);">
+                        ${escapeHtml(enq.contactName)} &bull; ${escapeHtml(enq.contactEmail)}
+                        ${enq.contactPhone ? ` &bull; ${escapeHtml(enq.contactPhone)}` : ''}
+                        ${enq.businessType ? ` &bull; ${escapeHtml(enq.businessType)}` : ''}
+                      </div>
+                    </div>
+                    <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                      <span class="badge-pill ${paStatusBadgeClass(enq.status)}">${escapeHtml(enq.status)}</span>
+                      ${enq.customerDecision ? `<span class="badge-pill ${enq.customerDecision === 'ACCEPTED' ? 'badge-green' : 'badge-red'}">Customer: ${escapeHtml(enq.customerDecision)}</span>` : ''}
+                    </div>
+                  </div>
+                  <div style="font-size: 12px; color: var(--text-secondary); display: flex; gap: 12px; flex-wrap: wrap;">
+                    <span>Branches: <strong>${enq.expectedBranches ?? '-'}</strong></span>
+                    <span>Warehouses: <strong>${enq.expectedWarehouses ?? '-'}</strong></span>
+                    <span>Registers: <strong>${enq.expectedRegisters ?? '-'}</strong></span>
+                    <span>Users: <strong>${enq.expectedUsers ?? '-'}</strong></span>
+                    <span>Storage: <strong>${enq.expectedStorageGb ? enq.expectedStorageGb + ' GB' : '-'}</strong></span>
+                    <span>Submitted: ${escapeHtml(new Date(enq.createdAt).toLocaleString())}</span>
+                  </div>
+                  ${enq.requestedFeaturesNotes ? `<div style="font-size: 12px;">Requested Features: ${escapeHtml(enq.requestedFeaturesNotes)}</div>` : ''}
+                  ${enq.notes ? `<div style="font-size: 12px;">Customer Notes: ${escapeHtml(enq.notes)}</div>` : ''}
+                  ${enq.quotedMonthlyPrice ? `
+                    <div style="padding: 8px 10px; border-radius: 8px; background: rgba(99, 102, 241, 0.08); font-size: 12px;">
+                      Quoted: <strong>${paFmtMoney(enq.quotedMonthlyPrice, enq.quotedCurrencyCode || 'LKR')}/mo</strong> (${escapeHtml(enq.quotedBillingCycle || 'MONTHLY')} &bull; Total: <strong>${paFmtMoney(enq.quotedTotalAmount || enq.quotedMonthlyPrice, enq.quotedCurrencyCode || 'LKR')}</strong>)
+                      &bull; Limits: <strong>${enq.quotedMaxBranches}</strong> Br / <strong>${enq.quotedMaxUsers}</strong> Usr / <strong>${Number(enq.quotedMaxProducts || 0).toLocaleString()}</strong> SKUs / <strong>${formatSubStorageMb(enq.quotedMaxStorageMb || 0, false)}</strong>
+                    </div>
+                  ` : ''}
+                  <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    ${enq.status !== 'CONVERTED' ? `<button type="button" class="btn btn-primary btn-sm" onclick="openPaEnterpriseQuoteModal('${escapeHtml(enq.id)}')">${enq.status === 'QUOTED' ? 'Revise Custom Quote' : 'Create Custom Quote'}</button>` : ''}
+                    ${['OPEN'].includes(enq.status) ? `<button type="button" class="btn btn-secondary btn-sm" onclick="updatePaEnquiryStatus('${escapeHtml(enq.id)}', 'IN_REVIEW')">Mark In Review</button>` : ''}
+                    ${!['CONVERTED', 'CLOSED'].includes(enq.status) ? `<button type="button" class="btn btn-secondary btn-sm" onclick="updatePaEnquiryStatus('${escapeHtml(enq.id)}', 'CLOSED')">Close Enquiry</button>` : ''}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function filterPaEnquiries() {
+      const pa = ensurePlatformAdminState();
+      pa.enquiryFilters = {
+        status: document.getElementById('paEnqStatusSelect')?.value || '',
+        search: document.getElementById('paEnqSearchInput')?.value || ''
+      };
+      drawPlatformAdminConsole();
+    }
+
+    async function updatePaEnquiryStatus(enquiryId, status) {
+      try {
+        await apiFetch(`/v1/platform/subscriptions/enterprise-enquiries/${encodeURIComponent(enquiryId)}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status })
+        });
+        showToast(`Enquiry marked as ${status}.`, 'success');
+        await loadPlatformAdminTabData('enquiries');
+        drawPlatformAdminConsole();
+      } catch (err) {
+        showToast(err?.message || 'Failed to update enquiry status', 'error');
+      }
+    }
+
+    function openPaEnterpriseQuoteModal(enquiryId) {
+      const pa = ensurePlatformAdminState();
+      const enq = (pa.enquiries || []).find(e => e.id === enquiryId) || {};
+      const br = enq.quotedMaxBranches || enq.expectedBranches || 25;
+      const wh = enq.quotedMaxWarehouses || enq.expectedWarehouses || Math.max(br * 2, 50);
+      const reg = enq.quotedMaxRegisters || enq.expectedRegisters || Math.max(br * 4, 100);
+      const usr = enq.quotedMaxUsers || enq.expectedUsers || 100;
+      const prd = enq.quotedMaxProducts || 250000;
+      const stMb = enq.quotedMaxStorageMb || (enq.expectedStorageGb ? enq.expectedStorageGb * 1024 : 204800);
+      const cur = enq.quotedCurrencyCode || 'LKR';
+      const cyc = enq.quotedBillingCycle || 'ANNUAL';
+      const price = enq.quotedMonthlyPrice || (cur === 'USD' ? '299.0000' : '29990.0000');
+
+      openModal({
+        title: `Custom Enterprise Quote — ${enq.businessName || enq.contactName || 'Customer'}`,
+        maxWidth: '660px',
+        bodyHtml: `
+          <form onsubmit="submitPaEnterpriseQuote(event, '${escapeHtml(enquiryId)}')">
+            <div class="settings-grid-2">
+              <div class="form-group">
+                <label class="form-label">Currency *</label>
+                <select id="paQuoteCur" class="form-input">
+                  <option value="LKR" ${cur === 'LKR' ? 'selected' : ''}>LKR</option>
+                  <option value="USD" ${cur === 'USD' ? 'selected' : ''}>USD</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Billing Cycle *</label>
+                <select id="paQuoteCycle" class="form-input">
+                  <option value="MONTHLY" ${cyc === 'MONTHLY' ? 'selected' : ''}>MONTHLY</option>
+                  <option value="ANNUAL" ${cyc === 'ANNUAL' ? 'selected' : ''}>ANNUAL (15% off)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Monthly Base Price *</label>
+                <input type="text" id="paQuotePrice" class="form-input" value="${escapeHtml(String(price))}" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Valid For (Days)</label>
+                <input type="number" id="paQuoteExpiresDays" class="form-input" value="14" min="1" max="180">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Max Branches *</label>
+                <input type="number" id="paQuoteBranches" class="form-input" value="${escapeHtml(String(br))}" min="1" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Max Warehouses *</label>
+                <input type="number" id="paQuoteWarehouses" class="form-input" value="${escapeHtml(String(wh))}" min="1" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Max POS Registers *</label>
+                <input type="number" id="paQuoteRegisters" class="form-input" value="${escapeHtml(String(reg))}" min="1" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Max Users *</label>
+                <input type="number" id="paQuoteUsers" class="form-input" value="${escapeHtml(String(usr))}" min="1" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Max Products *</label>
+                <input type="number" id="paQuoteProducts" class="form-input" value="${escapeHtml(String(prd))}" min="100" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Max Storage (MB) *</label>
+                <input type="number" id="paQuoteStorageMb" class="form-input" value="${escapeHtml(String(stMb))}" min="512" required>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Support &amp; SLA Terms</label>
+              <input type="text" id="paQuoteSla" class="form-input" value="${escapeHtml(enq.quotedSupportTerms || 'Dedicated Account Manager + Priority Hotline + Custom Onboarding')}" placeholder="SLA terms visible on quote">
+            </div>
+            <div class="form-group">
+              <label class="form-label">Quote Notes (Visible to Customer)</label>
+              <textarea id="paQuoteNotes" class="form-input" rows="2" placeholder="Contract scope or custom onboarding remarks">${escapeHtml(enq.quotedNotes || '')}</textarea>
+            </div>
+            <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
+              <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+              <button type="submit" id="btnPaQuoteSubmit" class="btn btn-primary">Send Official Quote</button>
+            </div>
+          </form>
+        `,
+        footerHtml: ''
+      });
+    }
+
+    async function submitPaEnterpriseQuote(event, enquiryId) {
+      event.preventDefault();
+      const btn = document.getElementById('btnPaQuoteSubmit');
+      if (btn) { btn.disabled = true; btn.textContent = 'Sending Quote...'; }
+      try {
+        const rawPrice = Number(document.getElementById('paQuotePrice')?.value || 0);
+        if (!Number.isFinite(rawPrice) || rawPrice <= 0) {
+          throw new Error('Monthly price must be a positive number');
+        }
+        const billingCycle = document.getElementById('paQuoteCycle')?.value || 'MONTHLY';
+        await apiFetch(`/v1/platform/subscriptions/enterprise-enquiries/${encodeURIComponent(enquiryId)}/quote`, {
+          method: 'POST',
+          body: JSON.stringify({
+            currencyCode: document.getElementById('paQuoteCur')?.value || 'LKR',
+            monthlyPrice: rawPrice.toFixed(4),
+            billingCycle,
+            contractMonths: billingCycle === 'ANNUAL' ? 12 : 1,
+            maxBranches: Number(document.getElementById('paQuoteBranches')?.value || 25),
+            maxWarehouses: Number(document.getElementById('paQuoteWarehouses')?.value || 50),
+            maxRegisters: Number(document.getElementById('paQuoteRegisters')?.value || 100),
+            maxUsers: Number(document.getElementById('paQuoteUsers')?.value || 100),
+            maxProducts: Number(document.getElementById('paQuoteProducts')?.value || 250000),
+            maxStorageMb: Number(document.getElementById('paQuoteStorageMb')?.value || 204800),
+            supportTerms: document.getElementById('paQuoteSla')?.value?.trim() || undefined,
+            notes: document.getElementById('paQuoteNotes')?.value?.trim() || undefined,
+            expiresInDays: Number(document.getElementById('paQuoteExpiresDays')?.value || 14)
+          })
+        });
+        closeModal();
+        showToast('Custom Enterprise quote issued to customer!', 'success');
+        await loadPlatformAdminTabData('enquiries');
+        drawPlatformAdminConsole();
+      } catch (err) {
+        showToast(err?.message || 'Failed to issue quote (check 2FA verification if prompted)', 'error');
+        if (btn) { btn.disabled = false; btn.textContent = 'Send Official Quote'; }
+      }
     }
 
     function renderPaPlansTab(pa) {
@@ -23962,7 +25120,7 @@
 
     async function refreshSubscriptionTab() {
       try {
-        const [entitlement, plansRes, usage, bankSettings, invRes, payRes, histRes, notifRes, supportRes] = await Promise.all([
+        const [entitlement, plansRes, usage, bankSettings, invRes, payRes, histRes, notifRes, supportRes, enqRes] = await Promise.all([
           apiFetch('/v1/subscriptions/entitlement'),
           apiFetch('/v1/subscriptions/plans', { silent: true }).catch(() => ({ items: [] })),
           apiFetch('/v1/subscriptions/usage', { silent: true }).catch(() => null),
@@ -23971,10 +25129,12 @@
           apiFetch('/v1/subscriptions/payments', { silent: true }).catch(() => ({ items: [] })),
           apiFetch('/v1/subscriptions/history', { silent: true }).catch(() => ({ items: [] })),
           apiFetch('/v1/subscriptions/notifications', { silent: true }).catch(() => ({ items: [] })),
-          apiFetch('/v1/subscriptions/support', { silent: true }).catch(() => null)
+          apiFetch('/v1/subscriptions/support', { silent: true }).catch(() => null),
+          apiFetch('/v1/subscriptions/enterprise-enquiries', { silent: true }).catch(() => ({ items: state.subCache?.enquiries || [] }))
         ]);
         state.subCache = {
           entitlement,
+          entitlementLoadFailed: false,
           plans: plansRes?.items || [],
           usage,
           bankSettings,
@@ -23982,8 +25142,12 @@
           payments: payRes?.items || [],
           history: histRes?.items || [],
           notifications: notifRes?.items || [],
-          support: supportRes
+          support: supportRes,
+          enquiries: enqRes?.items || []
         };
+        if (typeof syncTopbarSubNotifBadge === 'function') {
+          syncTopbarSubNotifBadge(state.subCache.notifications);
+        }
         state.cachedSubscriptionEntitlement = entitlement;
         state.subscription = entitlement;
         state.features = entitlement?.features || state.features;
@@ -24291,6 +25455,7 @@
         updateBrandingPreviewLabel();
         showToast('Shop & thermal label branding saved', 'success');
       } catch (err) {
+        showToast(err?.message || 'Failed to save branding settings', 'error');
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Save Branding'; }
       }
@@ -24311,7 +25476,7 @@
         banner.className = 'settings-save-banner info';
         banner.innerHTML = '<strong>Saving...</strong> Updating operational parameters...';
       }
-      const saveBtns = document.querySelectorAll('.btn-save-settings');
+      const saveBtns = document.querySelectorAll('.btn-save-settings:not(#btnSavePayrollSettings)');
       saveBtns.forEach(b => {
         b.disabled = true;
         b.textContent = 'Saving...';
@@ -24440,13 +25605,10 @@
         banner.innerHTML = '<strong>Saving...</strong> Updating payroll and attendance configuration...';
       }
       const btn1 = document.getElementById('btnSavePayrollSettings');
-      const btn2 = document.getElementById('btnSavePayrollSettingsBottom');
-      [btn1, btn2].forEach(b => {
-        if (b) {
-          b.disabled = true;
-          b.innerText = 'Saving...';
-        }
-      });
+      if (btn1) {
+        btn1.disabled = true;
+        btn1.innerText = 'Saving...';
+      }
 
       const prorationRule = document.getElementById('settingProrationMode')?.value;
       const allowancePolicy = document.getElementById('settingAllowancePolicy')?.value;
@@ -24491,12 +25653,10 @@
           banner.innerHTML = `<strong>Save Failed:</strong> ${escapeHtml(err.message)}`;
         }
       } finally {
-        [btn1, btn2].forEach(b => {
-          if (b) {
-            b.disabled = false;
-            b.innerText = 'Save Payroll Settings';
-          }
-        });
+        if (btn1) {
+          btn1.disabled = false;
+          btn1.innerText = 'Save Payroll Settings';
+        }
       }
     }
 
@@ -31408,7 +32568,7 @@
         </div>
       `;
 
-      printHtmlDocument(printableHtml, printCss);
+      printHtmlDocument(printableHtml, printCss, { w: '297mm', h: '210mm' });
     }
 
     // ============================================================================
@@ -32558,18 +33718,18 @@
       }
       const pageStyles = `
         @page { size: A4 portrait; margin: 12mm; }
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111; font-size: 12px; line-height: 1.4; padding: 0; margin: 0; }
-        #printableExpenseReport { page-break-after: avoid !important; page-break-inside: avoid !important; width: 100%; max-width: 100%; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111827; font-size: 12px; line-height: 1.4; padding: 0; margin: 0; }
+        #printableExpenseReport { width: 100%; max-width: 100%; }
         .expense-kpi-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px; }
         .table { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 11px; }
         .table th { border-bottom: 2px solid #333; text-align: left; padding: 6px 4px; font-weight: 700; }
         .table td { border-bottom: 1px solid #ddd; padding: 6px 4px; }
         .text-right { text-align: right; }
         thead { display: table-header-group; }
-        tr { page-break-inside: avoid; }
+        tr { page-break-inside: avoid; break-inside: avoid; }
         * { box-sizing: border-box; }
       `;
-      printHtmlDocument(reportEl.outerHTML, pageStyles);
+      printHtmlDocument(reportEl.outerHTML, pageStyles, { w: '210mm', h: '297mm' });
     }
 
     // --- Expense Summary Report Modal & Printable View ---
@@ -33205,7 +34365,7 @@
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
               <button class="btn btn-secondary" onclick="renderView('credit-dashboard')">&larr; Dashboard</button>
               <button class="btn btn-secondary" onclick="renderView('customers')">👥 Customers</button>
-              <button class="btn btn-secondary" onclick="window.print()" title="Print Credit Accounts Report">🖨️ Print / PDF</button>
+              <button class="btn btn-secondary" id="btnPrintCreditAccounts" onclick="printCreditAccountsReport()" title="Print Credit Accounts Report">🖨️ Print / PDF</button>
               <button class="btn btn-primary" onclick="openCreateCreditAccountModal()">+ Open Credit Account</button>
             </div>
           </div>
@@ -34701,6 +35861,7 @@
         if (end) q += `${q ? '&' : '?'}endDate=${encodeURIComponent(end)}`;
 
         const stmt = await apiFetch(`/v1/credit/reports/statement/${customerId}${q}`);
+        state.lastCreditStatement = { customerId, start: start || '', end: end || '', stmt };
 
         container.innerHTML = `
           <div style="background: var(--bg-surface); padding: 12px; border-radius: 6px; margin-bottom: 12px; font-size: 12px;">
@@ -34742,13 +35903,188 @@
       }
     }
 
-    function printCustomerStatement(customerId) {
-      window.print();
+    function printCreditAccountsReport() {
+      const accounts = Array.isArray(state.cachedCreditAccounts) ? state.cachedCreditAccounts : [];
+      if (accounts.length === 0) {
+        return showToast('No credit accounts loaded to print.', 'warning');
+      }
+      const totalLimit = accounts.reduce((acc, a) => acc + (parseFloat(a.creditLimit || '0') || 0), 0);
+      const totalBal = accounts.reduce((acc, a) => acc + (parseFloat(a.currentBalance || '0') || 0), 0);
+      const totalAvail = accounts.reduce((acc, a) => acc + (parseFloat(a.availableCredit || '0') || 0), 0);
+      const docSpec = buildA4ReportPrintDocument({
+        title: 'Customer Credit Accounts Directory',
+        subtitle: 'Approved credit limits, outstanding balances, risk ratings, and account status',
+        metaPairs: [
+          { label: 'Accounts Listed', value: accounts.length },
+          { label: 'Status Filter', value: state.creditFilters?.status || 'All' },
+          { label: 'Risk Filter', value: state.creditFilters?.risk || 'All' }
+        ],
+        kpis: [
+          { label: 'Total Credit Limit', value: formatTenantMoney(totalLimit, 'LKR') },
+          { label: 'Total Outstanding', value: formatTenantMoney(totalBal, 'LKR') },
+          { label: 'Total Available Credit', value: formatTenantMoney(totalAvail, 'LKR') }
+        ],
+        bodyHtml: `
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Account #</th>
+                <th>Customer</th>
+                <th>Terms</th>
+                <th>Risk</th>
+                <th>Status</th>
+                <th class="text-right">Credit Limit</th>
+                <th class="text-right">Balance</th>
+                <th class="text-right">Available</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${accounts.map(acc => `
+                <tr>
+                  <td><strong>${escapeHtml(acc.accountNumber)}</strong></td>
+                  <td>${escapeHtml(acc.customerName)}<div style="font-size:10px;color:#64748b;">${escapeHtml(acc.customerNumber)}</div></td>
+                  <td>${escapeHtml(acc.creditTerms)}</td>
+                  <td>${escapeHtml(acc.riskClassification)}</td>
+                  <td>${escapeHtml(acc.status)}</td>
+                  <td class="text-right">${formatTenantMoney(acc.creditLimit, 'LKR')}</td>
+                  <td class="text-right"><strong>${formatTenantMoney(acc.currentBalance, 'LKR')}</strong></td>
+                  <td class="text-right">${formatTenantMoney(acc.availableCredit, 'LKR')}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        `,
+        footerNote: 'NexStock Customer Credit Ledger Report'
+      });
+      printHtmlDocument(docSpec.html, docSpec.pageStyles, docSpec.dims);
+    }
+
+    async function printCustomerStatement(customerId) {
+      let cached = state.lastCreditStatement;
+      if (!cached || cached.customerId !== customerId || !cached.stmt) {
+        const start = document.getElementById('stmtStartDate')?.value;
+        const end = document.getElementById('stmtEndDate')?.value;
+        try {
+          let q = '';
+          if (start) q += `?startDate=${encodeURIComponent(start)}`;
+          if (end) q += `${q ? '&' : '?'}endDate=${encodeURIComponent(end)}`;
+          const stmt = await apiFetch(`/v1/credit/reports/statement/${customerId}${q}`);
+          cached = { customerId, start: start || '', end: end || '', stmt };
+          state.lastCreditStatement = cached;
+        } catch (err) {
+          showToast(`Unable to compile statement for print: ${err.message}`, 'error');
+          return;
+        }
+      }
+      const stmt = cached.stmt;
+      const txs = Array.isArray(stmt.transactions) ? stmt.transactions : [];
+      const docSpec = buildA4ReportPrintDocument({
+        title: 'Customer Credit Statement',
+        subtitle: `${stmt.customerName || 'Customer'} (${stmt.accountNumber || customerId})`,
+        metaPairs: [
+          { label: 'Account #', value: stmt.accountNumber || '—' },
+          { label: 'Customer', value: stmt.customerName || '—' },
+          { label: 'Period', value: `${cached.start || 'Start'} to ${cached.end || 'Today'}` }
+        ],
+        kpis: [
+          { label: 'Opening Balance', value: formatTenantMoney(stmt.openingBalance, 'LKR') },
+          { label: 'Total Debits (+)', value: formatTenantMoney(stmt.totalDebits, 'LKR') },
+          { label: 'Total Credits (-)', value: formatTenantMoney(stmt.totalCredits, 'LKR') },
+          { label: 'Closing Balance', value: formatTenantMoney(stmt.closingBalance, 'LKR') }
+        ],
+        bodyHtml: `
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Reference</th>
+                <th>Description</th>
+                <th class="text-right">Debit</th>
+                <th class="text-right">Credit</th>
+                <th class="text-right">Balance</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${txs.length === 0 ? '<tr><td colspan="6" style="text-align:center;">No transactions in the selected date range.</td></tr>' : txs.map(tx => `
+                <tr>
+                  <td>${new Date(tx.createdAt).toLocaleDateString()}</td>
+                  <td>${escapeHtml(tx.transactionReference)}</td>
+                  <td>${escapeHtml(tx.description || tx.transactionType)}</td>
+                  <td class="text-right">${parseFloat(tx.debitAmount) > 0 ? formatTenantMoney(tx.debitAmount, 'LKR') : '—'}</td>
+                  <td class="text-right">${parseFloat(tx.creditAmount) > 0 ? formatTenantMoney(tx.creditAmount, 'LKR') : '—'}</td>
+                  <td class="text-right"><strong>${formatTenantMoney(tx.runningBalance, 'LKR')}</strong></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        `,
+        footerNote: 'NexStock Official Customer Account Statement'
+      });
+      printHtmlDocument(docSpec.html, docSpec.pageStyles, docSpec.dims);
+    }
+
+    function printCreditPaymentReceiptDocument(paymentId) {
+      const receipt = window._cachedCreditReceipts?.get(paymentId);
+      if (!receipt) {
+        const el = document.getElementById('printableCreditReceipt');
+        if (el) {
+          printHtmlDocument(el.outerHTML, '@page { size: A5 portrait; margin: 10mm; } body { font-family: monospace; color: #111827; padding: 8px; }', { w: '148mm', h: '210mm' });
+        } else {
+          showToast('Receipt details not loaded.', 'error');
+        }
+        return;
+      }
+      const pageStyles = `
+        @page { size: A5 portrait; margin: 10mm; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace, sans-serif; color: #111827; font-size: 11.5px; line-height: 1.5; margin: 0; }
+        .rcpt-sheet { width: 100%; max-width: 128mm; margin: 0 auto; border: 1px solid #cbd5e1; padding: 14px; border-radius: 6px; }
+        .rcpt-hdr { text-align: center; border-bottom: 2px dashed #475569; padding-bottom: 10px; margin-bottom: 10px; }
+        .rcpt-amount { border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; padding: 8px 0; margin: 10px 0; display: flex; justify-content: space-between; font-weight: 800; font-size: 14px; }
+        .rcpt-row { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 3px; }
+      `;
+      const html = `
+        <div class="rcpt-sheet">
+          <div class="rcpt-hdr">
+            <div style="font-size: 16px; font-weight: 800;">${escapeHtml(state.tenantBranding?.shopDisplayName || state.tenantName || 'NEXSTOCK')}</div>
+            <div style="font-size: 11px; color: #475569;">OFFICIAL CREDIT PAYMENT RECEIPT</div>
+            <div style="font-weight: 800; font-size: 13px; margin-top: 3px;">${escapeHtml(receipt.receiptNumber)}</div>
+          </div>
+          <div style="margin-bottom: 10px;">
+            <div>Payment Ref: <strong>${escapeHtml(receipt.paymentReference)}</strong></div>
+            ${receipt.externalReference ? `<div>Bank / External Ref: <strong>${escapeHtml(receipt.externalReference)}</strong></div>` : ''}
+            <div>Date: <strong>${escapeHtml(String(receipt.paymentDate))}</strong></div>
+            <div>Customer: <strong>${escapeHtml(receipt.customerName)}</strong></div>
+            <div>Account #: <strong>${escapeHtml(receipt.accountNumber)}</strong></div>
+            <div>Payment Method: <strong>${escapeHtml(receipt.paymentMethod)}</strong></div>
+          </div>
+          <div class="rcpt-amount">
+            <span>AMOUNT RECEIVED:</span>
+            <span>${formatTenantMoney(receipt.amount, 'LKR')}</span>
+          </div>
+          ${Array.isArray(receipt.allocations) && receipt.allocations.length > 0 ? `
+            <div style="margin-bottom: 10px; font-size: 11px;">
+              <div style="font-weight: 700; margin-bottom: 4px;">ALLOCATED INVOICES:</div>
+              ${receipt.allocations.map(a => `<div class="rcpt-row"><span>${escapeHtml(a.transactionReference)} (${escapeHtml(String(a.transactionDate))})</span><span>${formatTenantMoney(a.allocatedAmount, 'LKR')}</span></div>`).join('')}
+            </div>
+          ` : ''}
+          <div style="font-size: 11px; color: #334155; border-top: 1px dashed #cbd5e1; padding-top: 8px;">
+            <div>Unallocated Balance Carried Forward: <strong>${formatTenantMoney(receipt.unallocatedAmount, 'LKR')}</strong></div>
+            <div>Remaining Account Balance: <strong>${formatTenantMoney(receipt.currentBalance ?? receipt.remainingAccountBalance ?? '0', 'LKR')}</strong></div>
+            <div>Available Credit: <strong>${formatTenantMoney(receipt.availableCredit ?? '0', 'LKR')}</strong></div>
+          </div>
+          <div style="text-align: center; margin-top: 16px; font-size: 10.5px; color: #475569; border-top: 2px dashed #475569; padding-top: 8px;">
+            Thank you for your prompt settlement!
+          </div>
+        </div>
+      `;
+      printHtmlDocument(html, pageStyles, { w: '148mm', h: '210mm' });
     }
 
     async function printCreditPaymentReceipt(paymentId) {
       try {
         const receipt = await apiFetch(`/v1/credit/payments/${paymentId}/receipt`);
+        if (!window._cachedCreditReceipts) window._cachedCreditReceipts = new Map();
+        window._cachedCreditReceipts.set(paymentId, receipt);
         openModal({
           title: 'Official Credit Payment Receipt',
           bodyHtml: `
@@ -34800,13 +36136,51 @@
           `,
           footerHtml: `
             <button class="btn btn-secondary" onclick="closeModal()">Close</button>
-            <button class="btn btn-primary" onclick="window.print()">🖨️ Print Receipt</button>
+            <button class="btn btn-primary" onclick="printCreditPaymentReceiptDocument('${paymentId}')">🖨️ Print Receipt</button>
           `,
           maxWidth: '460px'
         });
       } catch (err) {
         showToast(err.message, 'error');
       }
+    }
+
+    function printCreditAgingReport() {
+      const buckets = state.lastCreditAgingReport || {};
+      const docSpec = buildA4ReportPrintDocument({
+        title: 'Customer Accounts Receivable Aging Analysis',
+        subtitle: `As of ${new Date().toLocaleDateString()}`,
+        metaPairs: [
+          { label: 'Currency', value: 'LKR' },
+          { label: 'Report Date', value: new Date().toLocaleDateString() }
+        ],
+        kpis: [
+          { label: 'Current (0–30 Days)', value: formatTenantMoney(buckets.current || '0', 'LKR') },
+          { label: '31–60 Days', value: formatTenantMoney(buckets.days31To60 || '0', 'LKR') },
+          { label: '61–90 Days', value: formatTenantMoney(buckets.days61To90 || '0', 'LKR') },
+          { label: '90+ Days Overdue', value: formatTenantMoney(buckets.days90Plus || '0', 'LKR') },
+          { label: 'Total Receivables', value: formatTenantMoney(buckets.total || '0', 'LKR') }
+        ],
+        bodyHtml: `
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Aging Bucket</th>
+                <th class="text-right">Amount Receivable (LKR)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Current (0–30 Days)</td><td class="text-right">${formatTenantMoney(buckets.current || '0', 'LKR')}</td></tr>
+              <tr><td>31–60 Days</td><td class="text-right">${formatTenantMoney(buckets.days31To60 || '0', 'LKR')}</td></tr>
+              <tr><td>61–90 Days</td><td class="text-right">${formatTenantMoney(buckets.days61To90 || '0', 'LKR')}</td></tr>
+              <tr><td>90+ Days Overdue</td><td class="text-right"><strong>${formatTenantMoney(buckets.days90Plus || '0', 'LKR')}</strong></td></tr>
+              <tr><td><strong>Total Accounts Receivable</strong></td><td class="text-right"><strong>${formatTenantMoney(buckets.total || '0', 'LKR')}</strong></td></tr>
+            </tbody>
+          </table>
+        `,
+        footerNote: 'NexStock Accounts Receivable Aging Summary'
+      });
+      printHtmlDocument(docSpec.html, docSpec.pageStyles, docSpec.dims);
     }
 
     async function openAgingReportModal() {
@@ -34819,6 +36193,7 @@
       try {
         const aging = await apiFetch('/v1/credit/reports/aging');
         const buckets = aging?.buckets || { current: '0.00', days31To60: '0.00', days61To90: '0.00', days90Plus: '0.00', total: '0.00' };
+        state.lastCreditAgingReport = buckets;
 
         const bodyHtml = `
           <div style="margin-bottom: 16px;">
@@ -34856,7 +36231,7 @@
           bodyHtml,
           footerHtml: `
             <button class="btn btn-secondary" onclick="closeModal()">Close</button>
-            <button class="btn btn-primary" onclick="window.print()">Print Aging Report</button>
+            <button class="btn btn-primary" onclick="printCreditAgingReport()">🖨️ Print Aging Report</button>
           `,
           maxWidth: '820px'
         });
@@ -37109,12 +38484,16 @@
         if (!hasCachedMembership) {
           const savedTenantId = localStorage.getItem('nexstock_active_tenant_id');
           const savedCurrency = localStorage.getItem('nexstock_active_currency');
+          const savedCountry = localStorage.getItem('nexstock_active_country');
+          const savedTimezone = localStorage.getItem('nexstock_active_timezone');
           const locRoute = getRouteFromLocation();
           const targetRoute = state.pendingTargetView || (locRoute && canAccessView(locRoute) ? locRoute : resolveDefaultLandingView());
           state.pendingTargetView = null;
           if (savedTenantId) {
             state.tenantId = savedTenantId;
             state.currency = savedCurrency || 'USD';
+            if (savedCountry) state.countryCode = savedCountry;
+            if (savedTimezone) state.timezone = savedTimezone;
             updateTopbarContext();
             if (!AUTH_VIEWS.includes(targetRoute)) {
               setAppInitPhase(APP_INIT_STATES.LOADING_DASHBOARD, targetRoute === 'dashboard' ? 'Loading dashboard...' : 'Loading NexStock...');
@@ -37144,12 +38523,16 @@
         if (!hasCachedMembership) {
           const savedTenantId = localStorage.getItem('nexstock_active_tenant_id');
           const savedCurrency = localStorage.getItem('nexstock_active_currency');
+          const savedCountry = localStorage.getItem('nexstock_active_country');
+          const savedTimezone = localStorage.getItem('nexstock_active_timezone');
           const locRoute = getRouteFromLocation();
           const targetRoute = state.pendingTargetView || (locRoute && canAccessView(locRoute) ? locRoute : resolveDefaultLandingView());
           state.pendingTargetView = null;
           if (savedTenantId) {
             state.tenantId = savedTenantId;
             state.currency = savedCurrency || 'USD';
+            if (savedCountry) state.countryCode = savedCountry;
+            if (savedTimezone) state.timezone = savedTimezone;
             updateTopbarContext();
             if (!AUTH_VIEWS.includes(targetRoute)) {
               setAppInitPhase(APP_INIT_STATES.LOADING_DASHBOARD, targetRoute === 'dashboard' ? 'Loading dashboard...' : 'Loading NexStock...');
@@ -39231,6 +40614,55 @@
       return window._lastReportExport;
     }
 
+    function printBusinessReportDocument(rep) {
+      const f = state.reportFilters || {};
+      const activeCat = BUSINESS_REPORT_CATEGORIES.find(c => c.id === (rep.category || f.category)) || BUSINESS_REPORT_CATEGORIES[0];
+      const startDate = rep.filters?.startDate || f.startDate || '';
+      const endDate = rep.filters?.endDate || f.endDate || '';
+      const kpis = (rep.kpis || []).map(k => ({
+        label: k.label,
+        value: formatReportCellValue(k.value, k.formattedType || 'number'),
+        sub: f.comparePrevious && k.previousValue !== null && k.previousValue !== undefined
+          ? `Prev: ${formatReportCellValue(k.previousValue, k.formattedType || 'number')}${k.changePct !== null && k.changePct !== undefined ? ` (${Number(k.changePct) > 0 ? '+' : ''}${Number(k.changePct).toFixed(1)}%)` : ''}`
+          : (k.subtitle || '')
+      }));
+      const costNoteHtml = rep.costBasisNote ? `
+        <div style="padding: 8px 10px; border: 1px solid ${rep.costConfirmationStatus === 'PARTIAL_UNCOSTED' ? '#f59e0b' : '#10b981'}; background: ${rep.costConfirmationStatus === 'PARTIAL_UNCOSTED' ? '#fffbeb' : '#ecfdf5'}; border-radius: 6px; margin-bottom: 12px; font-size: 11px;">
+          <strong>${escapeHtml(rep.costConfirmationStatus || 'CONFIRMED_ACTUAL')}:</strong> ${escapeHtml(rep.costBasisNote)}
+        </div>
+      ` : '';
+      const tablesHtml = (rep.tables || []).map(tbl => {
+        const cols = Array.isArray(tbl.columns) ? tbl.columns : [];
+        const rows = Array.isArray(tbl.rows) ? tbl.rows : [];
+        return `
+          <div class="doc-section-title">${escapeHtml(tbl.title || tbl.key)} (${rows.length})</div>
+          <table class="doc-table">
+            <thead>
+              <tr>${cols.map(c => `<th style="text-align:${c.align || 'left'};">${escapeHtml(c.label)}</th>`).join('')}</tr>
+            </thead>
+            <tbody>
+              ${rows.length === 0
+                ? `<tr><td colspan="${Math.max(1, cols.length)}" style="text-align:center;">No records matched selected filters.</td></tr>`
+                : rows.map(r => `<tr>${cols.map(c => `<td style="text-align:${c.align || 'left'};">${formatReportCellValue(r[c.key], c.format)}</td>`).join('')}</tr>`).join('')}
+            </tbody>
+          </table>
+        `;
+      }).join('');
+      const docSpec = buildA4ReportPrintDocument({
+        title: `Business Report — ${activeCat.label}`,
+        subtitle: activeCat.desc || '',
+        metaPairs: [
+          { label: 'Category', value: activeCat.label },
+          { label: 'Period', value: `${startDate || 'Start'} to ${endDate || 'Today'}` },
+          { label: 'Granularity', value: f.granularity || 'DAILY' }
+        ],
+        kpis,
+        bodyHtml: `${costNoteHtml}${tablesHtml}`,
+        footerNote: `NexStock Business Analytics — ${activeCat.label}`
+      });
+      printHtmlDocument(docSpec.html, docSpec.pageStyles, docSpec.dims);
+    }
+
     function exportBusinessReportPdf() {
       const rep = state.currentBusinessReport || buildOfflineFallbackBusinessReport(state.reportFilters || {});
       const filename = `nexstock-report-${(rep.category || 'sales').toLowerCase()}-${rep.filters?.startDate || 'export'}.pdf`;
@@ -39244,8 +40676,8 @@
         timestamp: Date.now()
       };
       showToast(`Prepared PDF report (${filename})`, 'success');
-      if (typeof window.print === 'function' && !window.__NEXSTOCK_SUPPRESS_PRINT_DIALOG__) {
-        try { window.print(); } catch (_e) {}
+      if (!window.__NEXSTOCK_SUPPRESS_PRINT_DIALOG__) {
+        try { printBusinessReportDocument(rep); } catch (_e) {}
       }
       return window._lastReportExport;
     }
@@ -39258,8 +40690,8 @@
         period: `${rep.filters?.startDate || ''} to ${rep.filters?.endDate || ''}`,
         timestamp: Date.now()
       };
-      if (typeof window.print === 'function' && !window.__NEXSTOCK_SUPPRESS_PRINT_DIALOG__) {
-        try { window.print(); } catch (_e) {}
+      if (!window.__NEXSTOCK_SUPPRESS_PRINT_DIALOG__) {
+        try { printBusinessReportDocument(rep); } catch (_e) {}
       }
       return window._lastReportExport;
     }

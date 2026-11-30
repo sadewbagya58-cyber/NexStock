@@ -720,4 +720,389 @@ describe('Subscription Redesign, Security Hardening, Concurrency Quotas & Grandf
     expect(gfEnt.json().features.serialTracking).toBe(true);
     expect(tenantLkBranchId).toBeTruthy();
   });
+
+  it('persists tenant Default Country (LK / US / GB) across onboarding, login, and /v1/auth/me without defaulting to US', async () => {
+    const email = `lk_country_${generateUuidV7()}@nexstock.test`;
+    const password = 'StrongPassword123!';
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/signup',
+      payload: {
+        email,
+        password,
+        fullName: 'Kandy Retail Owner',
+      },
+    });
+    expect(signup.statusCode).toBe(201);
+    const token = signup.json().token as string;
+
+    const onboard = await app.inject({
+      method: 'POST',
+      url: '/v1/org/onboard',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        businessName: 'Kandy Traders (Pvt) Ltd',
+        businessType: 'RETAIL',
+        currency: 'LKR',
+        countryCode: 'LK',
+        timezone: 'Asia/Colombo',
+        firstBranchName: 'Kandy City Branch',
+        firstBranchCode: 'KDY-01',
+      },
+    });
+    expect(onboard.statusCode).toBe(201);
+    expect(onboard.json().tenant.baseCurrency).toBe('LKR');
+    expect(onboard.json().tenant.countryCode).toBe('LK');
+    expect(onboard.json().tenant.defaultTimezone).toBe('Asia/Colombo');
+
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/v1/auth/me',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(meRes.statusCode).toBe(200);
+    expect(meRes.json().memberships[0].baseCurrency).toBe('LKR');
+    expect(meRes.json().memberships[0].countryCode).toBe('LK');
+    expect(meRes.json().memberships[0].branches[0].countryCode).toBe('LK');
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/login',
+      payload: { email, password },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    expect(loginRes.json().memberships[0].countryCode).toBe('LK');
+    expect(loginRes.json().memberships[0].branches[0].countryCode).toBe('LK');
+
+    // Verify USD / US tenant retains 'US'
+    const usdMe = await app.inject({
+      method: 'GET',
+      url: '/v1/auth/me',
+      headers: { authorization: `Bearer ${ownerUsdToken}` },
+    });
+    expect(usdMe.statusCode).toBe(200);
+    expect(usdMe.json().memberships[0].countryCode).toBe('US');
+  });
+
+  it('enforces duplicate slip guard (409), BRANCH_ADDON non-bypass on trial, plan price sync, scoped audit, and full Enterprise quote lifecycle', async () => {
+    const email = `ent_flow_${generateUuidV7()}@nexstock.test`;
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/signup',
+      payload: {
+        email,
+        password: 'StrongPassword123!',
+        fullName: 'Enterprise Prospect',
+      },
+    });
+    expect(signup.statusCode).toBe(201);
+    const token = signup.json().token as string;
+
+    const onboard = await app.inject({
+      method: 'POST',
+      url: '/v1/org/onboard',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        businessName: 'Lanka Enterprise Chain',
+        businessType: 'WHOLESALE',
+        currency: 'LKR',
+        countryCode: 'LK',
+        timezone: 'Asia/Colombo',
+        firstBranchName: 'HQ Showroom',
+        firstBranchCode: 'HQ-01',
+      },
+    });
+    expect(onboard.statusCode).toBe(201);
+    const tenantId = onboard.json().tenant.id as string;
+
+    // 1. Branch Add-On checkout while TRIALING -> duplicate slip 409 -> verify stays TRIALING & writes tenant audit log
+    const addonCheckout = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/branch-addons/checkout',
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+      payload: { additionalBranches: 1 },
+    });
+    expect(addonCheckout.statusCode).toBe(201);
+    const addonInvId = addonCheckout.json().invoiceId as string;
+
+    const slip1 = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/payments/bank-transfer',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-tenant-id': tenantId,
+        'idempotency-key': generateUuidV7(),
+      },
+      payload: {
+        invoiceId: addonInvId,
+        paymentReference: 'PB-ADDON-001',
+        proofFileName: 'slip1.png',
+        proofMimeType: 'image/png',
+        proofDataBase64: TINY_PNG_BYTES.toString('base64'),
+      },
+    });
+    expect(slip1.statusCode).toBe(201);
+    const slip1Id = slip1.json().id as string;
+
+    // Duplicate slip on same pending invoice MUST be rejected with 409 SUB_PAYMENT_ALREADY_PENDING
+    const slipDup = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/payments/bank-transfer',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-tenant-id': tenantId,
+        'idempotency-key': generateUuidV7(),
+      },
+      payload: {
+        invoiceId: addonInvId,
+        paymentReference: 'PB-ADDON-DUP',
+        proofFileName: 'slip2.png',
+        proofMimeType: 'image/png',
+        proofDataBase64: TINY_PNG_BYTES.toString('base64'),
+      },
+    });
+    expect(slipDup.statusCode).toBe(409);
+    expect(slipDup.json().errorCode).toBe('SUB_PAYMENT_ALREADY_PENDING');
+
+    // Approve branch add-on: slots +1, status remains TRIALING (not bypassed to ACTIVE!)
+    const approveAddon = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/subscriptions/payments/${slip1Id}/verify`,
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: { decision: 'APPROVE' },
+    });
+    expect(approveAddon.statusCode).toBe(200);
+
+    const entAfterAddon = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/entitlement',
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+    });
+    expect(entAfterAddon.statusCode).toBe(200);
+    expect(entAfterAddon.json().status).toBe('TRIALING');
+    expect(entAfterAddon.json().additionalBranchSlots).toBe(1);
+
+    const scopedAudit = await harness.db
+      .selectFrom('audit_logs')
+      .select(['action', 'tenant_id'])
+      .where('tenant_id', '=', tenantId)
+      .where('action', '=', 'SUB_PAYMENT_VERIFIED_AND_SETTLED')
+      .executeTakeFirst();
+    expect(scopedAudit).toBeTruthy();
+
+    // 2. Plan Config edit syncs to subscription_plan_prices & public catalog
+    const patchPlan = await app.inject({
+      method: 'PATCH',
+      url: '/v1/platform/subscriptions/plans/GROWTH',
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: {
+        monthlyPriceAmount: '5250.0000',
+        changeReason: 'Test sync to subscription_plan_prices',
+      },
+    });
+    expect(patchPlan.statusCode).toBe(200);
+
+    const catalogAfterPatch = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/plans',
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+    });
+    expect(catalogAfterPatch.statusCode).toBe(200);
+    const growthPlan = catalogAfterPatch
+      .json()
+      .items.find((p: { code: string }) => p.code === 'GROWTH');
+    expect(growthPlan.monthlyPriceAmount).toBe('5250.0000');
+
+    // Restore original GROWTH price
+    await app.inject({
+      method: 'PATCH',
+      url: '/v1/platform/subscriptions/plans/GROWTH',
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: { monthlyPriceAmount: '4990.0000', changeReason: 'Restore Growth base price' },
+    });
+
+    // 3. Enterprise Quote Lifecycle
+    const enqRes = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/enterprise-enquiry',
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+      payload: {
+        contactName: 'Enterprise Prospect',
+        contactEmail: email,
+        contactPhone: '+94770001122',
+        businessType: 'WHOLESALE_DISTRIBUTION',
+        expectedBranches: 30,
+        expectedWarehouses: 40,
+        expectedRegisters: 80,
+        expectedUsers: 120,
+        expectedStorageGb: 150,
+        requestedFeaturesNotes: 'Dedicated onboarding + API access',
+        notes: 'Rolling out nationwide',
+      },
+    });
+    expect(enqRes.statusCode).toBe(201);
+    const enquiryId = enqRes.json().id as string;
+    expect(enqRes.json().status).toBe('OPEN');
+
+    // Security: regular tenant cannot quote its own enquiry
+    const forbiddenQuote = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/subscriptions/enterprise-enquiries/${enquiryId}/quote`,
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+      payload: {
+        currencyCode: 'LKR',
+        monthlyPrice: '28500.0000',
+        billingCycle: 'MONTHLY',
+        maxBranches: 30,
+        maxWarehouses: 40,
+        maxRegisters: 80,
+        maxUsers: 120,
+        maxProducts: 300000,
+        maxStorageMb: 153600,
+      },
+    });
+    expect(forbiddenQuote.statusCode).toBe(403);
+
+    // Admin issues official custom quote
+    const quoteRes = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/subscriptions/enterprise-enquiries/${enquiryId}/quote`,
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: {
+        currencyCode: 'LKR',
+        monthlyPrice: '28500.0000',
+        billingCycle: 'MONTHLY',
+        contractMonths: 1,
+        maxBranches: 30,
+        maxWarehouses: 40,
+        maxRegisters: 80,
+        maxUsers: 120,
+        maxProducts: 300000,
+        maxStorageMb: 153600,
+        supportTerms: '24/7 Hotline & Dedicated Onboarding',
+        notes: 'Valid 14 days',
+        expiresInDays: 14,
+      },
+    });
+    expect(quoteRes.statusCode).toBe(200);
+    expect(quoteRes.json().status).toBe('QUOTED');
+    expect(quoteRes.json().quotedMonthlyPrice).toBe('28500.0000');
+
+    // Customer sees quote & accepts it -> creates CUSTOM invoice, Enterprise not active yet
+    const listEnq = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/enterprise-enquiries',
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+    });
+    expect(listEnq.statusCode).toBe(200);
+    expect(listEnq.json().items[0].status).toBe('QUOTED');
+
+    const acceptRes = await app.inject({
+      method: 'POST',
+      url: `/v1/subscriptions/enterprise-enquiries/${enquiryId}/respond`,
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+      payload: { decision: 'ACCEPTED', notes: 'Agreed to terms' },
+    });
+    expect(acceptRes.statusCode).toBe(200);
+    const customInvId = acceptRes.json().invoice.id as string;
+    expect(acceptRes.json().invoice.invoiceType).toBe('CUSTOM');
+    expect(acceptRes.json().invoice.totalAmount).toBe('28500.0000');
+
+    const entBeforePay = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/entitlement',
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+    });
+    expect(entBeforePay.json().planCode).not.toBe('ENTERPRISE');
+
+    // Upload bank transfer slip & Admin approves -> Enterprise Activated!
+    const custSlip = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/payments/bank-transfer',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-tenant-id': tenantId,
+        'idempotency-key': generateUuidV7(),
+      },
+      payload: {
+        invoiceId: customInvId,
+        paymentReference: 'ENT-SLIP-2026',
+        proofFileName: 'ent-slip.png',
+        proofMimeType: 'image/png',
+        proofDataBase64: TINY_PNG_BYTES.toString('base64'),
+      },
+    });
+    expect(custSlip.statusCode).toBe(201);
+
+    const verifyCust = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/subscriptions/payments/${custSlip.json().id}/verify`,
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: { decision: 'APPROVE' },
+    });
+    expect(verifyCust.statusCode).toBe(200);
+
+    const entAfterEnterprise = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/entitlement',
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+    });
+    expect(entAfterEnterprise.statusCode).toBe(200);
+    expect(entAfterEnterprise.json().planCode).toBe('ENTERPRISE');
+    expect(entAfterEnterprise.json().status).toBe('ACTIVE');
+    expect(entAfterEnterprise.json().limits.includedBranches).toBe(30);
+    expect(entAfterEnterprise.json().limits.maxBranches).toBe(31);
+    expect(entAfterEnterprise.json().limits.maxStorageMb).toBe(153600);
+    const subCustomRow = await harness.db
+      .selectFrom('tenant_subscriptions')
+      .select(['custom_monthly_price'])
+      .where('tenant_id', '=', tenantId)
+      .executeTakeFirstOrThrow();
+    expect(subCustomRow.custom_monthly_price).toBe('28500.0000');
+
+    const listEnqConverted = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/enterprise-enquiries',
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+    });
+    expect(listEnqConverted.json().items[0].status).toBe('CONVERTED');
+
+    // Second enquiry decline test
+    const enqDecline = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/enterprise-enquiry',
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+      payload: {
+        contactName: 'Enterprise Prospect',
+        contactEmail: email,
+        expectedBranches: 50,
+      },
+    });
+    const enq2Id = enqDecline.json().id as string;
+    await app.inject({
+      method: 'POST',
+      url: `/v1/platform/subscriptions/enterprise-enquiries/${enq2Id}/quote`,
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: {
+        currencyCode: 'LKR',
+        monthlyPrice: '45000.0000',
+        billingCycle: 'MONTHLY',
+        maxBranches: 50,
+        maxWarehouses: 80,
+        maxRegisters: 150,
+        maxUsers: 250,
+        maxProducts: 500000,
+        maxStorageMb: 204800,
+      },
+    });
+    const declRes = await app.inject({
+      method: 'POST',
+      url: `/v1/subscriptions/enterprise-enquiries/${enq2Id}/respond`,
+      headers: { authorization: `Bearer ${token}`, 'x-tenant-id': tenantId },
+      payload: { decision: 'DECLINED', notes: 'Budget deferred' },
+    });
+    expect(declRes.statusCode).toBe(200);
+    expect(declRes.json().enquiry.customerDecision).toBe('DECLINED');
+    expect(declRes.json().invoice).toBeNull();
+  });
 });

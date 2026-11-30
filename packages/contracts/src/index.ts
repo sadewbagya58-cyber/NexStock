@@ -74,6 +74,7 @@ export const ErrorCodeSchema = Type.Union([
   Type.Literal('SUB_INVALID_LIFECYCLE_TRANSITION'),
   Type.Literal('SUB_TRIAL_ALREADY_USED'),
   Type.Literal('SUB_PAYMENT_ALREADY_VERIFIED'),
+  Type.Literal('SUB_PAYMENT_ALREADY_PENDING'),
   Type.Literal('SUB_PAYMENT_AMOUNT_MISMATCH'),
   Type.Literal('SUB_WEBHOOK_SIGNATURE_INVALID'),
   Type.Literal('SUB_PLATFORM_ADMIN_REQUIRED'),
@@ -2681,6 +2682,7 @@ export const BranchSummarySchema = Type.Object({
   name: Type.String(),
   defaultWarehouseId: Type.Union([UuidSchema, Type.Null()]),
   timezone: Type.Optional(Type.String()),
+  countryCode: Type.Optional(Type.String()),
 });
 export type BranchSummary = Static<typeof BranchSummarySchema>;
 
@@ -2689,6 +2691,7 @@ export const TenantMembershipSummarySchema = Type.Object({
   businessName: Type.String(),
   slug: Type.String(),
   baseCurrency: CurrencyCodeSchema,
+  countryCode: Type.Optional(Type.String()),
   status: Type.String(),
   membershipStatus: Type.Optional(Type.String()),
   role: Type.String(),
@@ -2807,6 +2810,8 @@ export const OnboardBusinessResponseSchema = Type.Object({
     slug: Type.String(),
     legalName: Type.String(),
     baseCurrency: CurrencyCodeSchema,
+    countryCode: Type.Optional(Type.String()),
+    defaultTimezone: Type.Optional(Type.String()),
     status: Type.String(),
   }),
   branch: Type.Object({
@@ -6892,8 +6897,13 @@ export const SubmitEnterpriseEnquiryRequestSchema = Type.Object(
     contactName: Type.String({ minLength: 2, maxLength: 160 }),
     contactEmail: Type.String({ minLength: 3, maxLength: 200 }),
     contactPhone: Type.Optional(Type.String({ maxLength: 64 })),
+    businessType: Type.Optional(Type.String({ maxLength: 80 })),
     expectedBranches: Type.Optional(Type.Integer({ minimum: 1, maximum: 10000 })),
+    expectedWarehouses: Type.Optional(Type.Integer({ minimum: 1, maximum: 10000 })),
+    expectedRegisters: Type.Optional(Type.Integer({ minimum: 1, maximum: 10000 })),
     expectedUsers: Type.Optional(Type.Integer({ minimum: 1, maximum: 100000 })),
+    expectedStorageGb: Type.Optional(Type.Integer({ minimum: 1, maximum: 100000 })),
+    requestedFeaturesNotes: Type.Optional(Type.String({ maxLength: 1000 })),
     notes: Type.Optional(Type.String({ maxLength: 1500 })),
   },
   { additionalProperties: false },
@@ -6905,16 +6915,95 @@ export type SubmitEnterpriseEnquiryRequest = Static<
 export const EnterpriseEnquiryResponseSchema = Type.Object({
   id: UuidSchema,
   tenantId: UuidSchema,
+  businessName: Type.Optional(Type.String()),
   contactName: Type.String(),
   contactEmail: Type.String(),
   contactPhone: Type.Union([Type.String(), Type.Null()]),
+  businessType: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   expectedBranches: Type.Union([Type.Integer(), Type.Null()]),
+  expectedWarehouses: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  expectedRegisters: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
   expectedUsers: Type.Union([Type.Integer(), Type.Null()]),
+  expectedStorageGb: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  requestedFeaturesNotes: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   notes: Type.Union([Type.String(), Type.Null()]),
   status: Type.String(),
+  quotedCurrencyCode: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  quotedMonthlyPrice: Type.Optional(Type.Union([DecimalMoneyStringSchema, Type.Null()])),
+  quotedBillingCycle: Type.Optional(
+    Type.Union([SubscriptionBillingCycleSchema, Type.Null()]),
+  ),
+  contractMonths: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  quotedTotalAmount: Type.Optional(Type.Union([DecimalMoneyStringSchema, Type.Null()])),
+  quotedMaxBranches: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  quotedMaxWarehouses: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  quotedMaxRegisters: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  quotedMaxUsers: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  quotedMaxProducts: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  quotedMaxStorageMb: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  quotedFeatures: Type.Optional(
+    Type.Union([Type.Record(Type.String(), Type.Boolean()), Type.Null()]),
+  ),
+  quotedSupportTerms: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  quotedNotes: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  quoteExpiresAt: Type.Optional(Type.Union([IsoTimestampSchema, Type.Null()])),
+  quotedAt: Type.Optional(Type.Union([IsoTimestampSchema, Type.Null()])),
+  customerDecision: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  customerDecisionNotes: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  customerDecidedAt: Type.Optional(Type.Union([IsoTimestampSchema, Type.Null()])),
+  generatedInvoiceId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
   createdAt: IsoTimestampSchema,
 });
 export type EnterpriseEnquiryResponse = Static<typeof EnterpriseEnquiryResponseSchema>;
+
+export const CreateEnterpriseQuoteRequestSchema = Type.Object(
+  {
+    currencyCode: Type.Union([Type.Literal('LKR'), Type.Literal('USD')]),
+    monthlyPrice: DecimalMoneyStringSchema,
+    billingCycle: SubscriptionBillingCycleSchema,
+    contractMonths: Type.Optional(Type.Integer({ minimum: 1, maximum: 60 })),
+    maxBranches: Type.Integer({ minimum: 1, maximum: 5000 }),
+    maxWarehouses: Type.Integer({ minimum: 1, maximum: 10000 }),
+    maxRegisters: Type.Integer({ minimum: 1, maximum: 20000 }),
+    maxUsers: Type.Integer({ minimum: 1, maximum: 50000 }),
+    maxProducts: Type.Integer({ minimum: 100, maximum: 5000000 }),
+    maxStorageMb: Type.Integer({ minimum: 512, maximum: 10485760 }),
+    features: Type.Optional(Type.Record(Type.String(), Type.Boolean())),
+    supportTerms: Type.Optional(Type.String({ maxLength: 500 })),
+    notes: Type.Optional(Type.String({ maxLength: 1500 })),
+    expiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 180 })),
+  },
+  { additionalProperties: false },
+);
+export type CreateEnterpriseQuoteRequest = Static<
+  typeof CreateEnterpriseQuoteRequestSchema
+>;
+
+export const RespondEnterpriseQuoteRequestSchema = Type.Object(
+  {
+    decision: Type.Union([Type.Literal('ACCEPTED'), Type.Literal('DECLINED')]),
+    notes: Type.Optional(Type.String({ maxLength: 1000 })),
+  },
+  { additionalProperties: false },
+);
+export type RespondEnterpriseQuoteRequest = Static<
+  typeof RespondEnterpriseQuoteRequestSchema
+>;
+
+export const UpdateEnterpriseEnquiryStatusRequestSchema = Type.Object(
+  {
+    status: Type.Union([
+      Type.Literal('OPEN'),
+      Type.Literal('IN_REVIEW'),
+      Type.Literal('CLOSED'),
+    ]),
+    notes: Type.Optional(Type.String({ maxLength: 1000 })),
+  },
+  { additionalProperties: false },
+);
+export type UpdateEnterpriseEnquiryStatusRequest = Static<
+  typeof UpdateEnterpriseEnquiryStatusRequestSchema
+>;
 
 export const SubscriptionBankSettingsResponseSchema = Type.Object({
   manualBankTransferEnabled: Type.Boolean(),

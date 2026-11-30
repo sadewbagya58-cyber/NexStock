@@ -683,6 +683,13 @@ export function loadSubscriptionRedesignSecurityAndPricingMigrationSql(): string
   return sqlText;
 }
 
+export function loadQaFixesSubscriptionQuotesAndCountryMigrationSql(): string {
+  const filename = '0037_qa_fixes_subscription_quotes_and_country.sql';
+  const sqlText = readFileSync(resolve(migrationsDir, filename), 'utf-8');
+  assertPostgresMigrationSqlCompatible(sqlText, filename);
+  return sqlText;
+}
+
 export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[] {
   return [
     {
@@ -936,6 +943,13 @@ export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[]
       name: '0036_subscription_redesign_security_and_pricing',
       filename: '0036_subscription_redesign_security_and_pricing.sql',
       sql: loadSubscriptionRedesignSecurityAndPricingMigrationSql(),
+    },
+    {
+      dialect: 'postgres',
+      version: 37,
+      name: '0037_qa_fixes_subscription_quotes_and_country',
+      filename: '0037_qa_fixes_subscription_quotes_and_country.sql',
+      sql: loadQaFixesSubscriptionQuotesAndCountryMigrationSql(),
     },
   ];
 }
