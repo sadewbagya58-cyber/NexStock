@@ -1765,7 +1765,7 @@ export async function getTenantBranding(
 
   const tenant = await trx.db
     .selectFrom('tenants')
-    .select(['id', 'legal_name', 'shop_display_name', 'logo_url'])
+    .select(['id', 'legal_name', 'shop_display_name', 'logo_url', 'country_code', 'base_currency'])
     .where('id', '=', trx.tenantId)
     .executeTakeFirst();
 
@@ -1783,6 +1783,8 @@ export async function getTenantBranding(
     name: tenant.legal_name,
     shopDisplayName: tenant.shop_display_name ?? null,
     logoUrl: tenant.logo_url ?? null,
+    countryCode: (tenant.country_code || 'US').trim().toUpperCase(),
+    baseCurrency: (tenant.base_currency || 'USD').trim().toUpperCase(),
   };
 }
 
@@ -1795,7 +1797,7 @@ export async function updateTenantBranding(
 
   const existing = await trx.db
     .selectFrom('tenants')
-    .select(['id', 'legal_name', 'shop_display_name', 'logo_url'])
+    .select(['id', 'legal_name', 'shop_display_name', 'logo_url', 'country_code', 'base_currency'])
     .where('id', '=', trx.tenantId)
     .forUpdate()
     .executeTakeFirst();
@@ -1845,5 +1847,7 @@ export async function updateTenantBranding(
     name: existing.legal_name,
     shopDisplayName: nextDisplayName,
     logoUrl: nextLogoUrl,
+    countryCode: (existing.country_code || 'US').trim().toUpperCase(),
+    baseCurrency: (existing.base_currency || 'USD').trim().toUpperCase(),
   };
 }

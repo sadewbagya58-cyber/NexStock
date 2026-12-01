@@ -2311,19 +2311,19 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('function clearTenantViewCache()');
       expect(html).toContain('inFlightGetRequests.clear();');
 
-      // Request timeout via AbortController (15000ms default)
+      // Request timeout via AbortController (22000ms default)
       const apiFetchBody = html.substring(
         html.indexOf('async function apiFetch(endpoint, options = {})'),
         html.indexOf('function openModal(optionsOrHtml)'),
       );
-      expect(apiFetchBody).toContain('const timeoutMs = options.timeoutMs || 15000;');
+      expect(apiFetchBody).toContain('const timeoutMs = options.timeoutMs || 22000;');
       expect(apiFetchBody).toContain('const controller = !options.signal ? new AbortController() : null;');
       expect(apiFetchBody).toContain('setTimeout(() => controller.abort(), timeoutMs)');
       expect(apiFetchBody).toContain("new Error('Request timed out. The server is taking longer than expected to respond.');");
 
-      // Automatic view cache invalidation on write mutations (POST, PUT, PATCH, DELETE)
+      // Scoped view cache invalidation on write mutations (POST, PUT, PATCH, DELETE)
       expect(apiFetchBody).toContain("if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {");
-      expect(apiFetchBody).toContain('clearTenantViewCache();');
+      expect(apiFetchBody).toContain('invalidateTenantViewCacheForMutation(normalizedEndpoint);');
     });
 
     it('BUG-048: verifies tenant-isolated Stale-While-Revalidate (SWR) view cache and navigation race-condition guard', () => {
@@ -2334,7 +2334,7 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('const tenantViewCache = new Map();');
       expect(html).toContain('function getTenantCacheScopeKey()');
       expect(html).toContain("`${state.tenantId || 'none'}:${state.branchId || 'none'}:${state.warehouseId || 'none'}:${state.userRole || 'none'}`");
-      expect(html).toContain('function getViewCache(viewKey, maxAgeMs = 60000)');
+      expect(html).toContain('function getViewCache(viewKey, maxAgeMs = 120000)');
       expect(html).toContain('function setViewCache(viewKey, data)');
 
       // Navigation race-condition guard
@@ -3986,6 +3986,99 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('showToast(err?.message || \'Failed to save branding settings\', \'error\')');
       expect(html).toContain('.btn-save-settings:not(#btnSavePayrollSettings)');
       expect(html).not.toContain('btnSavePayrollSettingsBottom');
+    });
+  });
+
+  describe('25. QA Remediation & Reliability Hardening (Workstreams A–H)', () => {
+    it('Workstream A: enforces Android host-mount synchronous print, thermal CSS cascade & Chrome desktop-site detection', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const printFnStart = html.indexOf('function printHtmlDocument(');
+      expect(printFnStart).toBeGreaterThan(-1);
+      const printFn = html.slice(printFnStart, printFnStart + 9000);
+
+      // Chrome Android Desktop site mode uses X11; Linux x86_64 with maxTouchPoints > 0
+      expect(printFn).toContain('(navigator.maxTouchPoints || 0) > 0 && /Linux/i.test(ua)');
+      expect(printFn).toContain('const useHostPrintMount =');
+      expect(printFn).toContain('document.head.appendChild(dynamicStyle);');
+      expect(printFn).toContain('executeNativePrint();');
+      expect(printFn).toContain('if (pendingImages.length === 0)');
+
+      // Never attach desktop afterprint / matchMedia / 1500ms pointerdown wipe when using Android host mount
+      expect(printFn).toContain('if (useHostPrintMount)');
+      expect(html).toContain('cleanupActiveHostPrintMount');
+
+      // Thermal width enforcement & dynamic currency on Credit reports
+      expect(html).toContain('width: 76mm !important; max-width: 76mm !important;');
+      expect(html).toContain('width: 54mm !important; max-width: 54mm !important;');
+      expect(html).toContain("showToast('Payroll summary report is not loaded yet.', 'warning')");
+      expect(html).toContain("showToast('Expense summary report is not open yet.', 'warning')");
+      expect(html).not.toContain("formatTenantMoney(totalLimit, 'LKR')");
+    });
+
+    it('Workstream B & C: bounds refreshAccessToken, retries idempotent GETs, recovers on visibilitychange & avoids nuking warm caches', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // Bounded refreshAccessToken
+      const refreshStart = html.indexOf('async function refreshAccessToken()');
+      const refreshFn = html.slice(refreshStart, refreshStart + 2500);
+      expect(refreshFn).toContain('setTimeout(() => controller.abort(), 12000)');
+
+      // Safe GET retry & expired token fail-fast
+      const apiFetchBody = html.slice(
+        html.indexOf('async function apiFetch(endpoint, options = {})'),
+        html.indexOf('function openModal('),
+      );
+      expect(apiFetchBody).toContain('Unable to refresh session while connecting to server. Please retry.');
+      expect(apiFetchBody).toContain("method === 'GET' && !options._netRetried && !options.noRetry");
+      expect(apiFetchBody).toContain('invalidateTenantViewCacheForMutation(normalizedEndpoint)');
+
+      // Visibility / focus / pageshow wakeup recovery & SSE token refresh + ?since=
+      expect(html).toContain('async function resumeFromInactivityIfNeeded(');
+      expect(html).toContain('/v1/health/live');
+      expect(html).toContain('document.addEventListener(\'visibilitychange\'');
+      expect(html).toContain('&since=${encodeURIComponent(lastRealtimeEventId)}');
+
+      // Scoped view cache helpers & non-destructive refresh
+      expect(html).toContain('function paintCachedHtmlIfPresent(');
+      expect(html).toContain('function saveRenderedViewHtml(');
+      expect(html).toContain('function handleViewLoadFailure(');
+      expect(html).toContain("getViewCache('org-settings:bundle', 60000)");
+    });
+
+    it('Workstream D, E, F, G, H: verifies checkout summary modal, quote features, Settings UX, country propagation & landing accuracy', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // Workstream D: Enhanced Checkout Summary & Platform Admin Payment review
+      expect(html).toContain('Plan Checkout Summary &amp; Bank Transfer');
+      expect(html).toContain('id="subPayInlineError"');
+      expect(html).toContain('Back to Plan Selection');
+      expect(html).toContain('function validateSubPayProofFile(');
+      expect(html).toContain('Preparing Checkout...');
+      expect(html).toContain('Preparing Add-On...');
+      expect(html).toContain('MARK_UNDER_REVIEW');
+      expect(html).toContain('function confirmApprovePaPayment(');
+
+      // Workstream E: Enterprise quote duration & custom feature toggles
+      expect(html).toContain('PA_QUOTE_FEATURE_OPTIONS');
+      expect(html).toContain('id="paQuoteContractMonths"');
+      expect(html).toContain('pa-quote-feat-cb');
+
+      // Workstream F & G: Clean Settings mobile nav, sub-portal tabs, no Phase/BUG headings, country boot fix
+      expect(html).toContain('.settings-sidebar {\n        display: none;');
+      expect(html).toContain('.sub-portal-tabs');
+      expect(html).toContain('function switchSubPortalSection(');
+      expect(html).not.toContain('Proration Policy (Phase 7.1)');
+      expect(html).not.toContain('Salary Proration Rules (BUG-051)');
+      expect(html).toContain('Shop &amp; thermal label branding updated successfully.');
+      expect(html).toContain('state.countryCode = (\n            cachedM.countryCode');
+      expect(html).toContain('${state.countryCode || \'\'}:${state.currency || \'\'}');
+
+      // Workstream H: Landing page accuracy & 320px responsive fixes
+      expect(html).not.toContain('Card, Bank Transfer, Split Payments, and full Customer Credit on Growth+');
+      expect(html).not.toContain('automated backups & dedicated engineering SLA');
+      expect(html).toContain('KWD &bull; Kuwait');
+      expect(html).toContain('BHD &bull; Bahrain');
+      expect(html).toContain('clamp(23px, 6.5vw, 28px)');
     });
   });
 });

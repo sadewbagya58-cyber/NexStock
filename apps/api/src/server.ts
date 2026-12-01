@@ -617,6 +617,10 @@ export async function startServer(): Promise<void> {
       ssl,
       connectionTimeoutMillis: 10000,
       idleTimeoutMillis: 30000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000,
+      statement_timeout: 25000,
+      query_timeout: 25000,
       max: 10,
     });
     pool.on('error', (err) => {

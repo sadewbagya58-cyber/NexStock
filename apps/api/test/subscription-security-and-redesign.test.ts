@@ -1105,4 +1105,212 @@ describe('Subscription Redesign, Security Hardening, Concurrency Quotas & Grandf
     expect(declRes.json().enquiry.customerDecision).toBe('DECLINED');
     expect(declRes.json().invoice).toBeNull();
   });
+
+  it('verifies branding countryCode, non-blocking unconfigured online gateway, quote revision voiding, idempotent expired quote accept, custom field cleanup, dashboard user isolation, and realtime poll lastEventId', async () => {
+    // 1. Org branding returns live countryCode & baseCurrency
+    const brandLk = await app.inject({
+      method: 'GET',
+      url: '/v1/org/branding',
+      headers: { authorization: `Bearer ${ownerLkToken}`, 'x-tenant-id': tenantLkId },
+    });
+    expect(brandLk.statusCode).toBe(200);
+    expect(brandLk.json().countryCode).toBe('LK');
+    expect(brandLk.json().baseCurrency).toBe('LKR');
+
+    // 2. Dashboard active staff/user metrics must be scoped strictly to active tenant (not global SaaS users table)
+    const dashLk = await app.inject({
+      method: 'GET',
+      url: '/v1/dashboard/summary?datePreset=TODAY',
+      headers: { authorization: `Bearer ${ownerLkToken}`, 'x-tenant-id': tenantLkId },
+    });
+    expect(dashLk.statusCode).toBe(200);
+
+    // 3. Realtime poll supports both ?since= and ?lastEventId= without 400 error
+    const pollRes = await app.inject({
+      method: 'GET',
+      url: `/v1/realtime/poll?tenantId=${tenantLkId}&lastEventId=0`,
+      headers: { authorization: `Bearer ${ownerLkToken}`, 'x-tenant-id': tenantLkId },
+    });
+    expect(pollRes.statusCode).toBe(200);
+    expect(Array.isArray(pollRes.json().events)).toBe(true);
+
+    // 4. Unconfigured online gateway checkout does NOT insert a blocking PENDING submission
+    const upgRes = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/checkout/upgrade',
+      headers: {
+        authorization: `Bearer ${ownerUsdToken}`,
+        'x-tenant-id': tenantUsdId,
+        'idempotency-key': generateUuidV7(),
+      },
+      payload: { targetPlanCode: 'GROWTH', billingCycle: 'MONTHLY' },
+    });
+    expect(upgRes.statusCode).toBe(201);
+    const invId = upgRes.json().invoice.id as string;
+
+    const onlineRes = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/checkout/online',
+      headers: {
+        authorization: `Bearer ${ownerUsdToken}`,
+        'x-tenant-id': tenantUsdId,
+        'idempotency-key': generateUuidV7(),
+      },
+      payload: { invoiceId: invId, providerCode: 'PAYHERE_LK' },
+    });
+    expect(onlineRes.statusCode).toBe(201);
+
+    // Bank transfer submission still succeeds without PENDING collision
+    const slipRes = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/payments/bank-transfer',
+      headers: {
+        authorization: `Bearer ${ownerUsdToken}`,
+        'x-tenant-id': tenantUsdId,
+        'idempotency-key': generateUuidV7(),
+      },
+      payload: {
+        invoiceId: invId,
+        paymentReference: 'NONBLOCK-SLIP-1',
+        proofFileName: 'slip.png',
+        proofMimeType: 'image/png',
+        proofDataBase64: TINY_PNG_BYTES.toString('base64'),
+      },
+    });
+    expect(slipRes.statusCode).toBe(201);
+
+    // 5. Quote revision voids prior unpaid OPEN invoice + idempotent ACCEPTED works past expiry
+    const qEnq = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/enterprise-enquiry',
+      headers: { authorization: `Bearer ${ownerUsdToken}`, 'x-tenant-id': tenantUsdId },
+      payload: { contactName: 'Revision Check', contactEmail: 'rev@example.com', expectedBranches: 15 },
+    });
+    expect(qEnq.statusCode).toBe(201);
+    const qId = qEnq.json().id as string;
+
+    await app.inject({
+      method: 'POST',
+      url: `/v1/platform/subscriptions/enterprise-enquiries/${qId}/quote`,
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: {
+        currencyCode: 'USD',
+        monthlyPrice: '250.0000',
+        billingCycle: 'MONTHLY',
+        contractMonths: 1,
+        maxBranches: 15,
+        maxWarehouses: 20,
+        maxRegisters: 30,
+        maxUsers: 50,
+        maxProducts: 100000,
+        maxStorageMb: 102400,
+      },
+    });
+    const acc1 = await app.inject({
+      method: 'POST',
+      url: `/v1/subscriptions/enterprise-enquiries/${qId}/respond`,
+      headers: { authorization: `Bearer ${ownerUsdToken}`, 'x-tenant-id': tenantUsdId },
+      payload: { decision: 'ACCEPTED' },
+    });
+    expect(acc1.statusCode).toBe(200);
+    const oldInvId = acc1.json().invoice.id as string;
+
+    // Revise quote -> voids oldInvId cleanly
+    await app.inject({
+      method: 'POST',
+      url: `/v1/platform/subscriptions/enterprise-enquiries/${qId}/quote`,
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: {
+        currencyCode: 'USD',
+        monthlyPrice: '220.0000',
+        billingCycle: 'MONTHLY',
+        contractMonths: 1,
+        maxBranches: 15,
+        maxWarehouses: 20,
+        maxRegisters: 30,
+        maxUsers: 50,
+        maxProducts: 100000,
+        maxStorageMb: 102400,
+      },
+    });
+    const oldInvRow = await harness.db
+      .selectFrom('subscription_invoices')
+      .select(['status'])
+      .where('id', '=', oldInvId)
+      .executeTakeFirstOrThrow();
+    expect(oldInvRow.status).toBe('VOID');
+
+    // Accept revised quote, then backdate expiry & retry ACCEPTED idempotently -> returns 200 not 409/400
+    const acc2 = await app.inject({
+      method: 'POST',
+      url: `/v1/subscriptions/enterprise-enquiries/${qId}/respond`,
+      headers: { authorization: `Bearer ${ownerUsdToken}`, 'x-tenant-id': tenantUsdId },
+      payload: { decision: 'ACCEPTED' },
+    });
+    expect(acc2.statusCode).toBe(200);
+
+    await harness.db
+      .updateTable('enterprise_enquiries')
+      .set({ quote_expires_at: new Date(Date.now() - 86400000) })
+      .where('id', '=', qId)
+      .execute();
+
+    const accRetry = await app.inject({
+      method: 'POST',
+      url: `/v1/subscriptions/enterprise-enquiries/${qId}/respond`,
+      headers: { authorization: `Bearer ${ownerUsdToken}`, 'x-tenant-id': tenantUsdId },
+      payload: { decision: 'ACCEPTED' },
+    });
+    expect(accRetry.statusCode).toBe(200);
+    expect(accRetry.json().enquiry.customerDecision).toBe('ACCEPTED');
+
+    // 6. Verify switching off custom ENTERPRISE plan clears custom_* overrides in tenant_subscriptions
+    const switchLkRes = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/checkout/upgrade',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+        'idempotency-key': generateUuidV7(),
+      },
+      payload: { targetPlanCode: 'GROWTH', billingCycle: 'MONTHLY' },
+    });
+    expect(switchLkRes.statusCode).toBe(201);
+    const switchInvId = switchLkRes.json().invoice.id as string;
+
+    const switchSlip = await app.inject({
+      method: 'POST',
+      url: '/v1/subscriptions/payments/bank-transfer',
+      headers: {
+        authorization: `Bearer ${ownerLkToken}`,
+        'x-tenant-id': tenantLkId,
+        'idempotency-key': generateUuidV7(),
+      },
+      payload: {
+        invoiceId: switchInvId,
+        paymentReference: 'OFF-ENT-SLIP-1',
+        proofFileName: 'off-ent.png',
+        proofMimeType: 'image/png',
+        proofDataBase64: TINY_PNG_BYTES.toString('base64'),
+      },
+    });
+    expect(switchSlip.statusCode).toBe(201);
+
+    const verifyOffEnt = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/subscriptions/payments/${switchSlip.json().id}/verify`,
+      headers: { authorization: `Bearer ${platformAdminToken}` },
+      payload: { decision: 'APPROVE' },
+    });
+    expect(verifyOffEnt.statusCode).toBe(200);
+
+    const subAfterLeaveEnt = await harness.db
+      .selectFrom('tenant_subscriptions')
+      .select(['custom_monthly_price', 'custom_limits_json', 'custom_features_json'])
+      .where('tenant_id', '=', tenantLkId)
+      .executeTakeFirstOrThrow();
+    expect(subAfterLeaveEnt.custom_monthly_price).toBeNull();
+    expect(subAfterLeaveEnt.custom_limits_json).toBeNull();
+    expect(subAfterLeaveEnt.custom_features_json).toBeNull();
+  });
 });

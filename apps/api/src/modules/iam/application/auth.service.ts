@@ -207,6 +207,7 @@ export async function handleSignUp(
           apikey: anonKey,
           Authorization: `Bearer ${anonKey}`,
         },
+        signal: AbortSignal.timeout(12000),
         body: JSON.stringify({
           email: normalizedEmail,
           password: input.password,
@@ -396,6 +397,7 @@ export async function handleLogin(
           apikey: anonKey,
           Authorization: `Bearer ${anonKey}`,
         },
+        signal: AbortSignal.timeout(12000),
         body: JSON.stringify({
           email: normalizedEmail,
           password: input.password,
@@ -555,6 +557,7 @@ export async function handleRefreshToken(
           apikey: anonKey,
           Authorization: `Bearer ${anonKey}`,
         },
+        signal: AbortSignal.timeout(12000),
         body: JSON.stringify({
           refresh_token: input.refreshToken,
         }),

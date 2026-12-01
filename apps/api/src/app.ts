@@ -13509,6 +13509,7 @@ export async function buildApp(
         headers: AuthenticatedTenantHeadersSchema,
         querystring: Type.Object({
           since: Type.Optional(Type.Integer({ minimum: 0 })),
+          lastEventId: Type.Optional(Type.Integer({ minimum: 0 })),
           branchId: Type.Optional(UuidSchema),
         }),
       },
@@ -13516,8 +13517,9 @@ export async function buildApp(
     async (request) => {
       await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       const tenantId = request.headers['x-tenant-id'];
-      const sinceEpoch = (request.query as { since?: number })?.since || 0;
-      const branchId = (request.query as { branchId?: string })?.branchId || null;
+      const q = request.query as { since?: number; lastEventId?: number; branchId?: string };
+      const sinceEpoch = q?.since ?? q?.lastEventId ?? 0;
+      const branchId = q?.branchId || null;
       const events = realtimeEventHub.getEventsSince(tenantId, sinceEpoch, branchId);
       return { events, currentEpoch: Date.now() };
     },

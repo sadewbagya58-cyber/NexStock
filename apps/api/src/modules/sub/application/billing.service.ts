@@ -2153,6 +2153,12 @@ export async function listTenantSubscriptionInvoices(trx: TenantTransactionConte
       'subscription_invoices.invoice_type',
       'subscription_invoices.currency_code',
       'subscription_invoices.billing_cycle',
+      'subscription_invoices.branch_addon_qty',
+      'subscription_invoices.plan_amount',
+      'subscription_invoices.discount_amount',
+      'subscription_invoices.addon_amount',
+      'subscription_invoices.proration_amount',
+      'subscription_invoices.credit_applied_amount',
       'subscription_invoices.total_amount',
       'subscription_invoices.amount_paid',
       'subscription_invoices.status',
@@ -2174,6 +2180,12 @@ export async function listTenantSubscriptionInvoices(trx: TenantTransactionConte
     invoiceType: r.invoice_type,
     currencyCode: r.currency_code,
     billingCycle: r.billing_cycle,
+    branchAddonQty: r.branch_addon_qty ?? 0,
+    planAmount: r.plan_amount,
+    discountAmount: r.discount_amount,
+    addonAmount: r.addon_amount,
+    prorationAmount: r.proration_amount,
+    creditAppliedAmount: r.credit_applied_amount,
     targetPlanCode: r.target_plan_code ?? null,
     targetPlanName: r.target_plan_name ?? null,
     totalAmount: r.total_amount,
@@ -2902,7 +2914,13 @@ async function settleVerifiedSubmissionAtomically(params: {
             custom_features_json: invoice.custom_features_json,
             override_reason: `Activated from verified Enterprise quote invoice ${invoice.invoice_number}`,
           }
-        : {}),
+        : invoice.invoice_type !== 'BRANCH_ADDON'
+          ? {
+              custom_monthly_price: null,
+              custom_limits_json: null,
+              custom_features_json: null,
+            }
+          : {}),
       current_period_start: nextPeriodStart,
       current_period_end: nextPeriodEnd,
       grace_period_ends_at: null,
@@ -3221,6 +3239,13 @@ export async function createOnlineGatewayPaymentSession(
     returnUrl: input.returnUrl,
     cancelUrl: input.cancelUrl,
   });
+
+  if (!session.configured) {
+    return {
+      submissionId: null,
+      ...session,
+    };
+  }
 
   await trx.db
     .insertInto('subscription_payment_submissions')
@@ -3636,6 +3661,19 @@ export async function createPlatformEnterpriseQuote(
     currency,
   ).toDecimalString();
 
+  if (existing.generated_invoice_id) {
+    await trx.db
+      .updateTable('subscription_invoices')
+      .set({
+        status: 'VOID',
+        notes: `Voided because Enterprise quotation ${enquiryId} was revised.`,
+      })
+      .where('tenant_id', '=', existing.tenant_id)
+      .where('id', '=', existing.generated_invoice_id)
+      .where('status', '=', 'OPEN')
+      .execute();
+  }
+
   const updated = await trx.db
     .updateTable('enterprise_enquiries')
     .set({
@@ -3768,6 +3806,19 @@ export async function updatePlatformEnterpriseEnquiryStatus(
   }
 
   const now = new Date();
+  if (input.status === 'CLOSED' && existing.generated_invoice_id) {
+    await trx.db
+      .updateTable('subscription_invoices')
+      .set({
+        status: 'VOID',
+        notes: `Voided because Enterprise enquiry ${enquiryId} was closed.`,
+      })
+      .where('tenant_id', '=', existing.tenant_id)
+      .where('id', '=', existing.generated_invoice_id)
+      .where('status', '=', 'OPEN')
+      .execute();
+  }
+
   const updated = await trx.db
     .updateTable('enterprise_enquiries')
     .set({
@@ -3840,6 +3891,42 @@ export async function respondToEnterpriseQuote(
   }
 
   const now = new Date();
+  // If already accepted and generated invoice is still OPEN/PAID, return cleanly idempotently
+  if (
+    input.decision === 'ACCEPTED' &&
+    existing.customer_decision === 'ACCEPTED' &&
+    existing.generated_invoice_id
+  ) {
+    const existingInv = await trx.db
+      .selectFrom('subscription_invoices')
+      .selectAll()
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', '=', existing.generated_invoice_id)
+      .executeTakeFirst();
+    if (existingInv && existingInv.status !== 'VOID') {
+      return {
+        enquiry: mapEnterpriseEnquiryRow(existing),
+        invoice: {
+          id: existingInv.id,
+          tenantId: existingInv.tenant_id,
+          subscriptionId: existingInv.subscription_id,
+          invoiceNumber: existingInv.invoice_number,
+          invoiceType: existingInv.invoice_type,
+          targetPlanCode: 'ENTERPRISE',
+          targetPlanName: 'Enterprise',
+          billingCycle: existingInv.billing_cycle,
+          currencyCode: existingInv.currency_code,
+          totalAmount: existingInv.total_amount,
+          status: existingInv.status,
+          dueDate:
+            existingInv.due_date instanceof Date
+              ? existingInv.due_date.toISOString().slice(0, 10)
+              : String(existingInv.due_date).slice(0, 10),
+        },
+      };
+    }
+  }
+
   if (
     existing.quote_expires_at &&
     now.getTime() > new Date(existing.quote_expires_at).getTime()
@@ -3892,38 +3979,6 @@ export async function respondToEnterpriseQuote(
     return { enquiry: mapEnterpriseEnquiryRow(declined), invoice: null };
   }
 
-  // If already accepted and generated invoice is still OPEN, return cleanly idempotently
-  if (existing.customer_decision === 'ACCEPTED' && existing.generated_invoice_id) {
-    const existingInv = await trx.db
-      .selectFrom('subscription_invoices')
-      .selectAll()
-      .where('tenant_id', '=', trx.tenantId)
-      .where('id', '=', existing.generated_invoice_id)
-      .executeTakeFirst();
-    if (existingInv && existingInv.status !== 'VOID') {
-      return {
-        enquiry: mapEnterpriseEnquiryRow(existing),
-        invoice: {
-          id: existingInv.id,
-          tenantId: existingInv.tenant_id,
-          subscriptionId: existingInv.subscription_id,
-          invoiceNumber: existingInv.invoice_number,
-          invoiceType: existingInv.invoice_type,
-          targetPlanCode: 'ENTERPRISE',
-          targetPlanName: 'Enterprise',
-          billingCycle: existingInv.billing_cycle,
-          currencyCode: existingInv.currency_code,
-          totalAmount: existingInv.total_amount,
-          status: existingInv.status,
-          dueDate:
-            existingInv.due_date instanceof Date
-              ? existingInv.due_date.toISOString().slice(0, 10)
-              : String(existingInv.due_date).slice(0, 10),
-        },
-      };
-    }
-  }
-
   const enterprisePlan = await trx.db
     .selectFrom('subscription_plans')
     .selectAll()
@@ -3935,9 +3990,11 @@ export async function respondToEnterpriseQuote(
   const contractMonths = existing.contract_months ?? (billingCycle === 'ANNUAL' ? 12 : 1);
   const monthlyMoney = Money.fromDecimalString(existing.quoted_monthly_price, cur);
   const grossMicro = monthlyMoney.toMinorUnits() * BigInt(contractMonths);
+  const discPct = Number(enterprisePlan.annual_discount_pct ?? '15.00');
+  const discBps = BigInt(Math.round((Number.isFinite(discPct) ? discPct : 15) * 100));
   const discountMicro =
     billingCycle === 'ANNUAL'
-      ? divideAndRoundHalfUpBigInt(grossMicro * 1500n, 10000n)
+      ? divideAndRoundHalfUpBigInt(grossMicro * discBps, 10000n)
       : 0n;
   const totalMicro = grossMicro - discountMicro;
   const grossStr = Money.fromMinorUnits(grossMicro, cur).toDecimalString();

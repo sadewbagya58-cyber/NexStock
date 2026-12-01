@@ -6084,6 +6084,8 @@ export const TenantBrandingResponseSchema = Type.Object({
   name: Type.String(),
   shopDisplayName: Type.Union([Type.String(), Type.Null()]),
   logoUrl: Type.Union([Type.String(), Type.Null()]),
+  countryCode: Type.Optional(Type.String({ minLength: 2, maxLength: 2, pattern: '^[A-Z]{2}$' })),
+  baseCurrency: Type.Optional(CurrencyCodeSchema),
 });
 export type TenantBrandingResponse = Static<typeof TenantBrandingResponseSchema>;
 

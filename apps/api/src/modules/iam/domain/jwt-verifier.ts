@@ -161,6 +161,10 @@ export class RemoteJwksProvider implements JwksKeyProvider {
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
+      if (this.cachedDoc && !forceRefresh) {
+        console.warn('[NexStock JWKS] Using cached JWKS after transient fetch failure:', err instanceof Error ? err.message : String(err));
+        return this.cachedDoc;
+      }
       throw new AppError({
         statusCode: 500,
         errorCode: 'ERR_INTERNAL_SERVER_ERROR',
@@ -174,6 +178,10 @@ export class RemoteJwksProvider implements JwksKeyProvider {
     }
 
     if (!response.ok) {
+      if (this.cachedDoc && !forceRefresh) {
+        console.warn(`[NexStock JWKS] Using cached JWKS after HTTP ${String(response.status)}`);
+        return this.cachedDoc;
+      }
       throw new AppError({
         statusCode: 500,
         errorCode: 'ERR_INTERNAL_SERVER_ERROR',

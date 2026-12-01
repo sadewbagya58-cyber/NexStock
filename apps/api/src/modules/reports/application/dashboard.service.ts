@@ -140,7 +140,9 @@ export async function getDashboardSummary(
       .select(['resource_id', 'action', 'metadata_json', 'created_at'])
       .where('tenant_id', '=', trx.tenantId)
       .where('resource_type', '=', 'BRANCH')
-      .orderBy('created_at', 'asc')
+      .where('action', 'in', ['ORG_BRANCH_CREATED', 'ORG_BRANCH_SET_MAIN', 'ORG_BRANCH_UPDATED'])
+      .orderBy('created_at', 'desc')
+      .limit(100)
       .execute(),
     trx.db
       .selectFrom('warehouses')
@@ -174,6 +176,7 @@ export async function getDashboardSummary(
       meta.isHeadquarters === true
     ) {
       explicitMainBranchId = log.resource_id;
+      break;
     }
   }
   const activeBranchRows = allBranchRows.filter((b) => b.is_active);
@@ -334,7 +337,12 @@ export async function getDashboardSummary(
       .orderBy('created_at', 'desc')
       .limit(20)
       .execute(),
-    trx.db.selectFrom('users').select(['id', 'full_name', 'email']).execute(),
+    trx.db
+      .selectFrom('users')
+      .innerJoin('tenant_memberships', 'tenant_memberships.user_id', 'users.id')
+      .select(['users.id', 'users.full_name', 'users.email'])
+      .where('tenant_memberships.tenant_id', '=', trx.tenantId)
+      .execute(),
   ]);
 
   const userNameById = new Map(
