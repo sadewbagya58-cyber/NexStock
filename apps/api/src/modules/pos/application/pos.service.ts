@@ -54,6 +54,103 @@ import {
 } from '../../sub/index.js';
 import { formatReceiptData } from '../domain/receipt-formatter.js';
 
+interface BranchReceiptMeta {
+  readonly shopDisplayName: string | null;
+  readonly legalName: string;
+  readonly branchCode: string;
+  readonly branchName: string;
+  readonly branchAddress: string | null;
+  readonly branchPhone: string | null;
+  readonly branchCity: string | null;
+  readonly branchEmail: string | null;
+}
+
+async function loadBranchesReceiptContactMap(
+  trx: TenantTransactionContext,
+  branchIds: readonly string[],
+): Promise<Map<string, BranchReceiptMeta>> {
+  const uniqueIds = Array.from(new Set(branchIds.filter(Boolean)));
+  const result = new Map<string, BranchReceiptMeta>();
+  if (uniqueIds.length === 0) return result;
+
+  const [tenantRow, branchRows, metaLogs] = await Promise.all([
+    trx.db
+      .selectFrom('tenants')
+      .select(['legal_name', 'shop_display_name'])
+      .where('id', '=', trx.tenantId)
+      .executeTakeFirst(),
+    trx.db
+      .selectFrom('branches')
+      .select(['id', 'code', 'name'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', 'in', uniqueIds)
+      .execute(),
+    trx.db
+      .selectFrom('audit_logs')
+      .select(['resource_id', 'metadata_json'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('resource_type', '=', 'BRANCH')
+      .where('resource_id', 'in', uniqueIds)
+      .orderBy('created_at', 'asc')
+      .execute(),
+  ]);
+
+  const contactMap = new Map<
+    string,
+    { address: string | null; phone: string | null; city: string | null; email: string | null }
+  >();
+  for (const log of metaLogs) {
+    const cur = contactMap.get(log.resource_id) ?? {
+      address: null,
+      phone: null,
+      city: null,
+      email: null,
+    };
+    const meta = (log.metadata_json ?? {}) as Record<string, unknown>;
+    if ('address' in meta) {
+      cur.address =
+        typeof meta.address === 'string' && meta.address.trim()
+          ? meta.address.trim()
+          : null;
+    }
+    if ('phone' in meta) {
+      cur.phone =
+        typeof meta.phone === 'string' && meta.phone.trim()
+          ? meta.phone.trim()
+          : null;
+    }
+    if ('city' in meta) {
+      cur.city =
+        typeof meta.city === 'string' && meta.city.trim()
+          ? meta.city.trim()
+          : null;
+    }
+    if ('email' in meta) {
+      cur.email =
+        typeof meta.email === 'string' && meta.email.trim()
+          ? meta.email.trim()
+          : null;
+    }
+    contactMap.set(log.resource_id, cur);
+  }
+
+  for (const br of branchRows) {
+    const contact = contactMap.get(br.id);
+    result.set(br.id, {
+      shopDisplayName: tenantRow?.shop_display_name ?? null,
+      legalName: tenantRow?.legal_name ?? 'NexStock Organization',
+      branchCode: br.code,
+      branchName: br.name,
+      branchAddress: contact?.address ?? null,
+      branchPhone: contact?.phone ?? null,
+      branchCity: contact?.city ?? null,
+      branchEmail: contact?.email ?? null,
+    });
+  }
+
+  return result;
+}
+
 // ============================================================================
 // 1. POS REGISTERS
 // ============================================================================
@@ -3952,11 +4049,22 @@ export async function checkoutSale(
     });
   }
 
+  const branchContactMeta = (
+    await loadBranchesReceiptContactMap(trx, [invoiceRow.branch_id])
+  ).get(invoiceRow.branch_id);
+
   return {
     id: invoiceRow.id,
     invoiceNumber: invoiceRow.invoice_number,
     status: invoiceRow.status,
     branchId: invoiceRow.branch_id,
+    shopDisplayName: branchContactMeta?.shopDisplayName ?? null,
+    branchCode: branchContactMeta?.branchCode ?? null,
+    branchName: branchContactMeta?.branchName ?? null,
+    branchAddress: branchContactMeta?.branchAddress ?? null,
+    branchPhone: branchContactMeta?.branchPhone ?? null,
+    branchCity: branchContactMeta?.branchCity ?? null,
+    branchEmail: branchContactMeta?.branchEmail ?? null,
     warehouseId: invoiceRow.warehouse_id,
     registerId: invoiceRow.register_id,
     shiftId: invoiceRow.shift_id,
@@ -4442,12 +4550,22 @@ export async function getSaleById(
     new Map([[sale.id, lines]]),
   );
   const retAgg = returnAggMap.get(sale.id)!;
+  const branchContactMeta = (
+    await loadBranchesReceiptContactMap(trx, [sale.branch_id])
+  ).get(sale.branch_id);
 
   return {
     id: sale.id,
     invoiceNumber: sale.invoice_number,
     status: sale.status,
     branchId: sale.branch_id,
+    shopDisplayName: branchContactMeta?.shopDisplayName ?? null,
+    branchCode: branchContactMeta?.branchCode ?? null,
+    branchName: branchContactMeta?.branchName ?? null,
+    branchAddress: branchContactMeta?.branchAddress ?? null,
+    branchPhone: branchContactMeta?.branchPhone ?? null,
+    branchCity: branchContactMeta?.branchCity ?? null,
+    branchEmail: branchContactMeta?.branchEmail ?? null,
     warehouseId: sale.warehouse_id,
     registerId: sale.register_id,
     shiftId: sale.shift_id,
@@ -4631,7 +4749,7 @@ export async function listSales(
   const saleBranchIds = [...new Set(sales.map((s) => s.branch_id))];
   const saleRegisterIds = [...new Set(sales.map((s) => s.register_id))];
 
-  const [allLines, allPayments, branchRows, registerRows] = await Promise.all([
+  const [allLines, allPayments, branchInfoMap, registerRows] = await Promise.all([
     trx.db
       .selectFrom('sales_invoice_lines')
       .selectAll()
@@ -4645,14 +4763,7 @@ export async function listSales(
       .where('tenant_id', '=', trx.tenantId)
       .where('invoice_id', 'in', saleIds)
       .execute(),
-    saleBranchIds.length > 0
-      ? trx.db
-          .selectFrom('branches')
-          .select(['id', 'code', 'name'])
-          .where('tenant_id', '=', trx.tenantId)
-          .where('id', 'in', saleBranchIds)
-          .execute()
-      : [],
+    loadBranchesReceiptContactMap(trx, saleBranchIds),
     saleRegisterIds.length > 0
       ? trx.db
           .selectFrom('pos_registers')
@@ -4663,7 +4774,6 @@ export async function listSales(
       : [],
   ]);
 
-  const branchInfoMap = new Map(branchRows.map((b) => [b.id, { code: b.code, name: b.name }]));
   const registerCodeMap = new Map(registerRows.map((r) => [r.id, r.code]));
 
   const linesByInvoice = new Map<string, typeof allLines>();
@@ -4697,8 +4807,13 @@ export async function listSales(
       invoiceNumber: sale.invoice_number,
       status: sale.status,
       branchId: sale.branch_id,
-      branchCode: brInfo?.code ?? null,
-      branchName: brInfo?.name ?? null,
+      shopDisplayName: brInfo?.shopDisplayName ?? null,
+      branchCode: brInfo?.branchCode ?? null,
+      branchName: brInfo?.branchName ?? null,
+      branchAddress: brInfo?.branchAddress ?? null,
+      branchPhone: brInfo?.branchPhone ?? null,
+      branchCity: brInfo?.branchCity ?? null,
+      branchEmail: brInfo?.branchEmail ?? null,
       warehouseId: sale.warehouse_id,
       registerId: sale.register_id,
       registerCode: registerCodeMap.get(sale.register_id) ?? null,

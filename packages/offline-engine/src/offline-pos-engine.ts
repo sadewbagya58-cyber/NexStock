@@ -631,6 +631,11 @@ export class OfflinePosEngine {
       userId: authorizedCtx.actorUserId,
     });
 
+    const branchMeta = await this.storage.getBranchReceiptMeta?.({
+      tenantId: params.tenantId,
+      branchId: params.branchId,
+    });
+
     return {
       invoice,
       lines: totals.lines,
@@ -643,6 +648,13 @@ export class OfflinePosEngine {
         syncBadge: 'PENDING_SYNC',
         issuedAt: now,
         branchId: params.branchId,
+        branchCode: branchMeta?.branchCode ?? null,
+        branchName: branchMeta?.branchName ?? null,
+        branchAddress: branchMeta?.branchAddress ?? null,
+        branchPhone: branchMeta?.branchPhone ?? null,
+        branchCity: branchMeta?.branchCity ?? null,
+        branchEmail: branchMeta?.branchEmail ?? null,
+        shopDisplayName: branchMeta?.shopDisplayName ?? null,
         registerId: params.input.registerId,
         customerName: params.input.customerName ?? null,
         currencyCode: params.currencyCode,

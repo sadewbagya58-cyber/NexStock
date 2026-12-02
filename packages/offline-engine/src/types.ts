@@ -234,6 +234,13 @@ export interface OfflineCompletedSaleResult {
     readonly syncBadge: 'PENDING_SYNC';
     readonly issuedAt: string;
     readonly branchId: string;
+    readonly branchCode?: string | null;
+    readonly branchName?: string | null;
+    readonly branchAddress?: string | null;
+    readonly branchPhone?: string | null;
+    readonly branchCity?: string | null;
+    readonly branchEmail?: string | null;
+    readonly shopDisplayName?: string | null;
     readonly registerId: string;
     readonly customerName: string | null;
     readonly currencyCode: string;
@@ -695,6 +702,30 @@ export interface OfflineStoragePort {
     readonly receipts: SyncPushBatchResponse['receipts'];
     readonly pushedAt: string;
   }): Promise<void> | void;
+
+  getBranchReceiptMeta?(params: {
+    readonly tenantId: string;
+    readonly branchId: string;
+  }):
+    | Promise<{
+        readonly shopDisplayName: string | null;
+        readonly branchCode: string | null;
+        readonly branchName: string | null;
+        readonly branchAddress: string | null;
+        readonly branchPhone: string | null;
+        readonly branchCity: string | null;
+        readonly branchEmail: string | null;
+      } | null>
+    | {
+        readonly shopDisplayName: string | null;
+        readonly branchCode: string | null;
+        readonly branchName: string | null;
+        readonly branchAddress: string | null;
+        readonly branchPhone: string | null;
+        readonly branchCity: string | null;
+        readonly branchEmail: string | null;
+      }
+    | null;
 
   markOutboxCommandsRetryFailed?(params: {
     readonly tenantId: string;

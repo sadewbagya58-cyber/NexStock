@@ -6,7 +6,10 @@ import {
   type AuthorizedMemberContext,
   resolveMemberAuthorizationContext,
 } from '../../iam/index.js';
-import { assertSubscriptionEntitlement } from '../../sub/index.js';
+import {
+  assertSubscriptionEntitlement,
+  getTenantSubscriptionEntitlement,
+} from '../../sub/index.js';
 
 export type BusinessReportCategory =
   | 'SALES'
@@ -239,11 +242,16 @@ export async function getBusinessReport(
   query: BusinessReportQuery,
 ) {
   const authCtx = await resolveMemberAuthorizationContext(trx);
+  const ent =
+    (await getTenantSubscriptionEntitlement(trx).catch(() => null)) ??
+    (await assertSubscriptionEntitlement(trx, { requireWriteAccess: false }));
   await assertSubscriptionEntitlement(trx, { requireWriteAccess: false });
 
   const category: BusinessReportCategory = query.category ?? 'SALES';
   const granularity: ReportGranularity = query.granularity ?? 'DAILY';
   assertCategoryPermission(authCtx, category);
+
+  const hasMultiBranchComparison = Boolean(ent?.features?.multiBranchComparison);
 
   const { allowedBranchIds, allowedWarehouseIds } = resolveScopedLocationFilters(
     authCtx,
@@ -291,6 +299,7 @@ export async function getBusinessReport(
         'name',
         'category_id',
         'base_uom',
+        'product_type',
         'tracking_mode',
         'valuation_method',
         'purchase_cost',
@@ -392,6 +401,7 @@ export async function getBusinessReport(
       .execute(),
   ]);
 
+  const scopedInvoiceIdSet = new Set(allWindowInvoices.map((inv) => inv.id));
   const scopedReturns = allWindowReturns.filter((r) => {
     if (allowedBranchIds !== null && !allowedBranchIds.includes(r.branch_id)) {
       return false;
@@ -400,6 +410,9 @@ export async function getBusinessReport(
       allowedWarehouseIds !== null &&
       !allowedWarehouseIds.includes(r.warehouse_id)
     ) {
+      return false;
+    }
+    if (query.employeeId && !scopedInvoiceIdSet.has(r.invoice_id)) {
       return false;
     }
     return true;
@@ -504,16 +517,18 @@ export async function getBusinessReport(
         billedGrandTotal += lineGross - lineDisc + lineTax;
 
         const prod = productMap.get(l.product_id);
-        const baseQty = Number(l.normalized_base_qty ?? l.quantity ?? 0);
-        const unitCostSnap = Number(l.unit_cost_snapshot ?? 0);
-        if (unitCostSnap > 0) {
-          confirmedCogs += baseQty * unitCostSnap;
-        } else if (
-          prod &&
-          prod.track_inventory !== false &&
-          Number(prod.purchase_cost || 0) > 0
-        ) {
-          uncostedLineCount += 1;
+        if (prod?.product_type !== 'SERVICE') {
+          const baseQty = Number(l.normalized_base_qty ?? l.quantity ?? 0);
+          const unitCostSnap = Number(l.unit_cost_snapshot ?? 0);
+          if (unitCostSnap > 0) {
+            confirmedCogs += baseQty * unitCostSnap;
+          } else if (
+            prod &&
+            prod.track_inventory !== false &&
+            Number(prod.purchase_cost || 0) > 0
+          ) {
+            uncostedLineCount += 1;
+          }
         }
       }
     }
@@ -537,12 +552,20 @@ export async function getBusinessReport(
       returnsCount += 1;
       for (const rl of rLines) {
         totalRefunds += Number(rl.refund_amount || 0);
-        if (rl.restock_condition === 'RESELLABLE') {
+        const restockedQtyCol = Number(rl.restocked_base_qty || 0);
+        const isResellable = rl.restock_condition === 'RESELLABLE';
+        if (isResellable || restockedQtyCol > 0) {
           const origLine = invoiceLineById.get(rl.invoice_line_id);
-          const unitCost = Number(origLine?.unit_cost_snapshot ?? 0);
-          const baseRetQty = Number(rl.normalized_base_qty ?? rl.return_qty ?? 0);
-          if (unitCost > 0 && baseRetQty > 0) {
-            restockedReturnCost += baseRetQty * unitCost;
+          const origProd = productMap.get(rl.product_id);
+          if (origProd?.product_type !== 'SERVICE') {
+            const unitCost = Number(origLine?.unit_cost_snapshot ?? 0);
+            const baseRetQty =
+              restockedQtyCol > 0
+                ? restockedQtyCol
+                : Number(rl.normalized_base_qty ?? rl.return_qty ?? 0);
+            if (unitCost > 0 && baseRetQty > 0) {
+              restockedReturnCost += baseRetQty * unitCost;
+            }
           }
         }
       }
@@ -585,7 +608,12 @@ export async function getBusinessReport(
     .selectAll()
     .where('tenant_id', '=', trx.tenantId);
 
-  if (allowedBranchIds !== null) {
+  if (query.branchId) {
+    expensesQuery =
+      allowedBranchIds !== null && !allowedBranchIds.includes(query.branchId)
+        ? expensesQuery.where('branch_id', '=', '__none__')
+        : expensesQuery.where('branch_id', '=', query.branchId);
+  } else if (allowedBranchIds !== null) {
     if (allowedBranchIds.length === 0) {
       expensesQuery = expensesQuery.where('branch_id', '=', '__none__');
     } else {
@@ -922,10 +950,18 @@ export async function getBusinessReport(
     byEmployeeMap.set(inv.cashier_user_id, eEntry);
   }
 
+  const currentInvoiceById = new Map(
+    currentFin.winInvoices.map((inv) => [inv.id, inv]),
+  );
+
   for (const ret of currentFin.winReturns) {
     const bucket = formatBucketKey(ret.created_at, granularity);
     const sEntry = seriesMap.get(bucket);
     const bEntry = byBranchMap.get(ret.branch_id);
+    const origInv = currentInvoiceById.get(ret.invoice_id);
+    const eEntry = origInv
+      ? byEmployeeMap.get(origInv.cashier_user_id)
+      : undefined;
     const rLines = returnLinesByReturnId.get(ret.id) ?? [];
 
     for (const rl of rLines) {
@@ -935,10 +971,17 @@ export async function getBusinessReport(
 
       const refAmt = Number(rl.refund_amount || 0);
       const origLine = invoiceLineById.get(rl.invoice_line_id);
-      const baseRetQty = Number(rl.normalized_base_qty ?? rl.return_qty ?? 0);
+      const restockedQtyCol = Number(rl.restocked_base_qty || 0);
+      const isResellable = rl.restock_condition === 'RESELLABLE';
+      const restockQty =
+        isResellable || restockedQtyCol > 0
+          ? restockedQtyCol > 0
+            ? restockedQtyCol
+            : Number(rl.normalized_base_qty ?? rl.return_qty ?? 0)
+          : 0;
       const restockCost =
-        rl.restock_condition === 'RESELLABLE'
-          ? baseRetQty * Number(origLine?.unit_cost_snapshot ?? 0)
+        prod?.product_type !== 'SERVICE' && restockQty > 0
+          ? restockQty * Number(origLine?.unit_cost_snapshot ?? 0)
           : 0;
 
       if (sEntry) {
@@ -949,6 +992,9 @@ export async function getBusinessReport(
         bEntry.refunds += refAmt;
         bEntry.netSales -= refAmt;
         bEntry.cogs = Math.max(0, bEntry.cogs - restockCost);
+      }
+      if (eEntry) {
+        eEntry.netSales -= refAmt;
       }
       const pEntry = byProductMap.get(rl.product_id);
       if (pEntry) {
@@ -2522,10 +2568,10 @@ export async function getBusinessReport(
           { key: 'productName', label: 'Product', format: 'text' },
           { key: 'categoryName', label: 'Category', format: 'text' },
           { key: 'qtySold', label: 'Qty Sold', format: 'number', align: 'right' },
-          { key: 'grossSales', label: 'Gross Sales', format: 'currency', align: 'right' },
+          { key: 'grossAmount', label: 'Gross Sales', format: 'currency', align: 'right' },
           { key: 'discountAmount', label: 'Discounts', format: 'currency', align: 'right' },
           { key: 'refundAmount', label: 'Refunds', format: 'currency', align: 'right' },
-          { key: 'netSales', label: 'Net Sales', format: 'currency', align: 'right' },
+          { key: 'netAmount', label: 'Net Sales', format: 'currency', align: 'right' },
         ],
         rows: salesByProduct.map((p) => ({
           ...p,
@@ -2539,7 +2585,7 @@ export async function getBusinessReport(
         columns: [
           { key: 'categoryName', label: 'Category', format: 'text' },
           { key: 'qtySold', label: 'Qty Sold', format: 'number', align: 'right' },
-          { key: 'netSales', label: 'Net Sales', format: 'currency', align: 'right' },
+          { key: 'netAmount', label: 'Net Sales', format: 'currency', align: 'right' },
         ],
         rows: salesByCategory.map((c) => ({
           ...c,
@@ -2562,20 +2608,24 @@ export async function getBusinessReport(
           drilldownId: e.userId,
         })),
       },
-      {
-        key: 'sales_by_branch',
-        title: 'Sales by Branch',
-        columns: [
-          { key: 'branchName', label: 'Branch', format: 'text' },
-          { key: 'ordersCount', label: 'Orders', format: 'number', align: 'right' },
-          { key: 'netSales', label: 'Net Sales', format: 'currency', align: 'right' },
-        ],
-        rows: salesByBranch.map((b) => ({
-          ...b,
-          drilldownType: 'BRANCH_SALES',
-          drilldownId: b.branchId,
-        })),
-      },
+      ...(hasMultiBranchComparison
+        ? [
+            {
+              key: 'sales_by_branch',
+              title: 'Sales by Branch',
+              columns: [
+                { key: 'branchName', label: 'Branch', format: 'text' as const },
+                { key: 'ordersCount', label: 'Orders', format: 'number' as const, align: 'right' as const },
+                { key: 'netSales', label: 'Net Sales', format: 'currency' as const, align: 'right' as const },
+              ],
+              rows: salesByBranch.map((b) => ({
+                ...b,
+                drilldownType: 'BRANCH_SALES',
+                drilldownId: b.branchId,
+              })),
+            },
+          ]
+        : []),
     ],
     INVENTORY: [
       {
@@ -2602,7 +2652,7 @@ export async function getBusinessReport(
         columns: [
           { key: 'sku', label: 'SKU', format: 'text' },
           { key: 'productName', label: 'Product', format: 'text' },
-          { key: 'qtyAvailable', label: 'Available', format: 'number', align: 'right' },
+          { key: 'availableQty', label: 'Available', format: 'number', align: 'right' },
           { key: 'reorderPoint', label: 'Reorder Point', format: 'number', align: 'right' },
           { key: 'stockStatus', label: 'Alert', format: 'badge' },
         ],
@@ -2616,7 +2666,7 @@ export async function getBusinessReport(
           { key: 'productName', label: 'Product', format: 'text' },
           { key: 'qtySoldInPeriod', label: 'Qty Sold', format: 'number', align: 'right' },
           { key: 'turnoverRatio', label: 'Turnover Ratio', format: 'number', align: 'right' },
-          { key: 'velocityClass', label: 'Velocity', format: 'badge' },
+          { key: 'classification', label: 'Velocity', format: 'badge' },
         ],
         rows: movementVelocity,
       },
@@ -2642,8 +2692,8 @@ export async function getBusinessReport(
           { key: 'sku', label: 'SKU', format: 'text' },
           { key: 'productName', label: 'Product', format: 'text' },
           { key: 'qtySold', label: 'Qty Sold', format: 'number', align: 'right' },
-          { key: 'netSales', label: 'Net Revenue', format: 'currency', align: 'right' },
-          { key: 'cogs', label: 'Confirmed COGS', format: 'currency', align: 'right' },
+          { key: 'netAmount', label: 'Net Revenue', format: 'currency', align: 'right' },
+          { key: 'cogsAmount', label: 'Confirmed COGS', format: 'currency', align: 'right' },
           { key: 'grossProfit', label: 'Gross Profit', format: 'currency', align: 'right' },
           { key: 'grossMarginPct', label: 'Margin %', format: 'percent', align: 'right' },
         ],
@@ -2658,8 +2708,8 @@ export async function getBusinessReport(
         title: 'Category-wise Profitability',
         columns: [
           { key: 'categoryName', label: 'Category', format: 'text' },
-          { key: 'netSales', label: 'Net Revenue', format: 'currency', align: 'right' },
-          { key: 'cogs', label: 'Confirmed COGS', format: 'currency', align: 'right' },
+          { key: 'netAmount', label: 'Net Revenue', format: 'currency', align: 'right' },
+          { key: 'cogsAmount', label: 'Confirmed COGS', format: 'currency', align: 'right' },
           { key: 'grossProfit', label: 'Gross Profit', format: 'currency', align: 'right' },
           { key: 'grossMarginPct', label: 'Margin %', format: 'percent', align: 'right' },
         ],
@@ -2693,9 +2743,9 @@ export async function getBusinessReport(
         columns: [
           { key: 'supplierName', label: 'Supplier', format: 'text' },
           { key: 'grnCount', label: 'GRNs', format: 'number', align: 'right' },
-          { key: 'totalGrnAmount', label: 'Goods Received', format: 'currency', align: 'right' },
-          { key: 'totalReturnAmount', label: 'Returns', format: 'currency', align: 'right' },
-          { key: 'netPurchaseAmount', label: 'Net Purchases', format: 'currency', align: 'right' },
+          { key: 'totalReceivedValue', label: 'Goods Received', format: 'currency', align: 'right' },
+          { key: 'returnsValue', label: 'Returns', format: 'currency', align: 'right' },
+          { key: 'netPurchaseValue', label: 'Net Purchases', format: 'currency', align: 'right' },
         ],
         rows: supplierByPurchaseList.map((s) => ({
           ...s,
@@ -2712,7 +2762,7 @@ export async function getBusinessReport(
           { key: 'customerName', label: 'Customer', format: 'text' },
           { key: 'ordersCount', label: 'Orders', format: 'number', align: 'right' },
           { key: 'totalSpent', label: 'Total Purchased', format: 'currency', align: 'right' },
-          { key: 'outstandingBalance', label: 'Credit Balance', format: 'currency', align: 'right' },
+          { key: 'creditBalance', label: 'Credit Balance', format: 'currency', align: 'right' },
         ],
         rows: topCustomers.map((c) => ({
           ...c,
@@ -2755,7 +2805,7 @@ export async function getBusinessReport(
         columns: [
           { key: 'employeeName', label: 'Employee', format: 'text' },
           { key: 'presentDays', label: 'Present Days', format: 'number', align: 'right' },
-          { key: 'totalHours', label: 'Working Hours', format: 'number', align: 'right' },
+          { key: 'totalHoursWorked', label: 'Working Hours', format: 'number', align: 'right' },
         ],
         rows: attendanceSummary,
       },
@@ -2766,7 +2816,7 @@ export async function getBusinessReport(
         title: 'Payment Method Breakdown',
         columns: [
           { key: 'paymentMethod', label: 'Payment Method', format: 'badge' },
-          { key: 'transactionsCount', label: 'Transactions', format: 'number', align: 'right' },
+          { key: 'transactionCount', label: 'Transactions', format: 'number', align: 'right' },
           { key: 'totalAmount', label: 'Total Collected', format: 'currency', align: 'right' },
         ],
         rows: paymentMethods,
@@ -2775,12 +2825,12 @@ export async function getBusinessReport(
         key: 'cash_register_closing',
         title: 'Cash Register Closing & Variance Summary',
         columns: [
-          { key: 'registerCode', label: 'Register', format: 'text' },
+          { key: 'registerName', label: 'Register', format: 'text' },
           { key: 'branchName', label: 'Branch', format: 'text' },
           { key: 'openingFloat', label: 'Opening Float', format: 'currency', align: 'right' },
           { key: 'expectedClosingCash', label: 'Expected Cash', format: 'currency', align: 'right' },
-          { key: 'actualClosingCash', label: 'Declared Cash', format: 'currency', align: 'right' },
-          { key: 'variance', label: 'Variance', format: 'currency', align: 'right' },
+          { key: 'countedClosingCash', label: 'Declared Cash', format: 'currency', align: 'right' },
+          { key: 'cashVariance', label: 'Variance', format: 'currency', align: 'right' },
           { key: 'status', label: 'Status', format: 'badge' },
         ],
         rows: registerClosings,
@@ -2803,11 +2853,11 @@ export async function getBusinessReport(
         key: 'price_change_history',
         title: 'Price Change History (Catalog & Batch Overrides)',
         columns: [
-          { key: 'changedAt', label: 'Timestamp', format: 'text' },
+          { key: 'createdAt', label: 'Timestamp', format: 'text' },
           { key: 'sku', label: 'SKU', format: 'text' },
           { key: 'productName', label: 'Product', format: 'text' },
           { key: 'scope', label: 'Scope', format: 'badge' },
-          { key: 'oldPrice', label: 'Old Price', format: 'currency', align: 'right' },
+          { key: 'previousPrice', label: 'Old Price', format: 'currency', align: 'right' },
           { key: 'newPrice', label: 'New Price', format: 'currency', align: 'right' },
         ],
         rows: combinedPriceChanges,
@@ -2849,6 +2899,16 @@ export async function getBusinessReport(
     category,
     granularity,
     generatedAt: new Date().toISOString(),
+    reportCapabilities: {
+      planCode: ent.planCode,
+      basicReports: Boolean(ent.features.basicReports),
+      advancedReports: Boolean(ent.features.advancedReports),
+      multiBranchComparison: hasMultiBranchComparison,
+      basicCsvExport: Boolean(ent.features.basicCsvExport),
+      basicPdfExport: Boolean(ent.features.basicPdfExport),
+      excelExport: Boolean(ent.features.excelExport),
+      advancedExport: Boolean(ent.features.advancedExport),
+    },
     filters: {
       startDate: range.startDateStr,
       endDate: range.endDateStr,

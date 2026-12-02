@@ -53,6 +53,11 @@ import {
   getTenantSubscriptionEntitlement,
   lockTenantSubscriptionForQuota,
 } from './sub.service.js';
+import {
+  type SubscriptionLifecycleNotificationEvent,
+  emitSubscriptionNotificationAndSchedulePush,
+  getNotificationDispatchDb,
+} from './notification.service.js';
 
 const MAX_PROOF_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -539,7 +544,7 @@ export async function startTenantFreeTrial(
   const targetCode = input.planCode ?? 'STARTER';
   const plan = await trx.db
     .selectFrom('subscription_plans')
-    .select(['id', 'code', 'trial_days'])
+    .select(['id', 'code', 'name', 'trial_days'])
     .where('code', '=', targetCode)
     .where('is_active', '=', true)
     .executeTakeFirstOrThrow();
@@ -589,6 +594,16 @@ export async function startTenantFreeTrial(
     .execute();
 
   trx._trxCache?.delete(`subEntitlement:${trx.tenantId}`);
+  await insertSubscriptionNotification(trx, {
+    tenantId: trx.tenantId,
+    subscriptionId: ent.subscriptionId,
+    eventType: 'TRIAL_STARTED',
+    dedupeKey: `TRIAL_STARTED:${ent.subscriptionId}:${plan.code}`,
+    severity: 'INFO',
+    title: `${plan.name} Trial Activated`,
+    message: `Your ${trialDays}-day free trial on ${plan.name} is active until ${trialEndsAt.toISOString().slice(0, 10)}.`,
+    metadata: { planCode: plan.code, trialDays },
+  });
   return getTenantSubscriptionEntitlement(trx);
 }
 
@@ -823,6 +838,17 @@ export async function createSubscriptionCheckoutInvoice(
     },
   });
 
+  await insertSubscriptionNotification(trx, {
+    tenantId: trx.tenantId,
+    subscriptionId: ent.subscriptionId,
+    eventType: 'PAYMENT_INITIATED',
+    dedupeKey: `PAYMENT_INITIATED:${invoiceId}`,
+    severity: 'INFO',
+    title: `Invoice ${invoiceNumber} Ready for Payment`,
+    message: `Upgrade/checkout invoice for ${targetPlan.name} (${quote.currencyCode} ${quote.totalDueNow}) has been generated.`,
+    metadata: { invoiceId, invoiceNumber, targetPlanCode: targetPlan.code },
+  });
+
   return {
     invoice: {
       id: invoiceId,
@@ -1020,6 +1046,16 @@ export async function scheduleSubscriptionDowngrade(
   });
 
   trx._trxCache?.delete(`subEntitlement:${trx.tenantId}`);
+  await insertSubscriptionNotification(trx, {
+    tenantId: trx.tenantId,
+    subscriptionId: ent.subscriptionId,
+    eventType: 'DOWNGRADE_SCHEDULED',
+    dedupeKey: `DOWNGRADE_SCHEDULED:${ent.subscriptionId}:${targetPlan.code}:${effectiveAt.toISOString().slice(0, 10)}`,
+    severity: 'WARNING',
+    title: `Scheduled Downgrade to ${targetPlan.name}`,
+    message: `Your plan will transition from ${ent.planName} to ${targetPlan.name} (${targetCycle}) on ${effectiveAt.toISOString().slice(0, 10)}.`,
+    metadata: { fromPlan: ent.planCode, toPlan: targetPlan.code },
+  });
   return getTenantSubscriptionEntitlement(trx);
 }
 
@@ -1187,6 +1223,17 @@ export async function createBranchAddonCheckout(
     })
     .execute();
 
+  await insertSubscriptionNotification(trx, {
+    tenantId: trx.tenantId,
+    subscriptionId: ent.subscriptionId,
+    eventType: 'PAYMENT_INITIATED',
+    dedupeKey: `BRANCH_ADDON_INIT:${invoiceId}`,
+    severity: 'INFO',
+    title: `Branch Add-On Invoice ${invoiceNumber}`,
+    message: `Invoice for ${input.additionalBranches} additional branch slot(s) (${planPrice.currencyCode} ${proratedStr}) is ready for payment.`,
+    metadata: { addonId, invoiceId, quantity: input.additionalBranches },
+  });
+
   return {
     addonId,
     invoiceId,
@@ -1322,6 +1369,51 @@ export async function evaluateSubscriptionLifecycle(
   const periodEnd = new Date(ent.currentPeriodEnd);
 
   if (now.getTime() <= periodEnd.getTime()) {
+    if (ent.status === 'TRIALING' && ent.trialEndsAt) {
+      const msLeft = new Date(ent.trialEndsAt).getTime() - now.getTime();
+      const daysLeft = Math.ceil(msLeft / 86_400_000);
+      if (daysLeft >= 0 && daysLeft <= 7) {
+        await insertSubscriptionNotification(trx, {
+          tenantId: trx.tenantId,
+          subscriptionId: ent.subscriptionId,
+          eventType: 'TRIAL_ENDING_SOON',
+          dedupeKey: `TRIAL_ENDING:${ent.trialEndsAt.slice(0, 10)}:${ent.subscriptionId}`,
+          severity: daysLeft <= 2 ? 'WARNING' : 'INFO',
+          title: `Free Trial Ending in ${daysLeft} Day(s)`,
+          message: `Your free trial ends on ${ent.trialEndsAt.slice(0, 10)}. Upgrade or submit payment to prevent interruption.`,
+        });
+      }
+    } else if (ent.status === 'ACTIVE') {
+      const msLeft = periodEnd.getTime() - now.getTime();
+      const daysLeft = Math.ceil(msLeft / 86_400_000);
+      if (daysLeft >= 0 && daysLeft <= 7) {
+        await insertSubscriptionNotification(trx, {
+          tenantId: trx.tenantId,
+          subscriptionId: ent.subscriptionId,
+          eventType: 'RENEWAL_APPROACHING',
+          dedupeKey: `RENEWAL_SOON:${ent.currentPeriodEnd.slice(0, 10)}:${ent.subscriptionId}`,
+          severity: 'INFO',
+          title: `Subscription Renewal Due in ${daysLeft} Day(s)`,
+          message: `Your ${ent.planName} cycle ends on ${ent.currentPeriodEnd.slice(0, 10)}. Generate and pay your renewal invoice anytime.`,
+        });
+      }
+    }
+    if (ent.scheduledDowngradePlanCode && ent.scheduledDowngradeEffectiveAt) {
+      const msLeft =
+        new Date(ent.scheduledDowngradeEffectiveAt).getTime() - now.getTime();
+      const daysLeft = Math.ceil(msLeft / 86_400_000);
+      if (daysLeft >= 0 && daysLeft <= 7) {
+        await insertSubscriptionNotification(trx, {
+          tenantId: trx.tenantId,
+          subscriptionId: ent.subscriptionId,
+          eventType: 'DOWNGRADE_APPROACHING',
+          dedupeKey: `DOWNGRADE_SOON:${ent.scheduledDowngradeEffectiveAt.slice(0, 10)}:${ent.subscriptionId}`,
+          severity: 'WARNING',
+          title: 'Scheduled Plan Downgrade Approaching',
+          message: `Your plan will transition to ${ent.scheduledDowngradePlanCode} on ${ent.scheduledDowngradeEffectiveAt.slice(0, 10)}.`,
+        });
+      }
+    }
     return ent;
   }
 
@@ -1504,6 +1596,16 @@ export async function cancelTenantSubscription(
   });
 
   trx._trxCache?.delete(`subEntitlement:${trx.tenantId}`);
+  await insertSubscriptionNotification(trx, {
+    tenantId: trx.tenantId,
+    subscriptionId: ent.subscriptionId,
+    eventType: 'CANCELLATION_SCHEDULED',
+    dedupeKey: `CANCELLATION_SCHEDULED:${ent.subscriptionId}:${ent.currentPeriodEnd.slice(0, 10)}`,
+    severity: 'WARNING',
+    title: 'Subscription Cancellation Scheduled',
+    message: `Your subscription is scheduled to cancel at the end of the current period (${ent.currentPeriodEnd.slice(0, 10)}). You can reactivate anytime before then.`,
+    metadata: { effectiveAt: ent.currentPeriodEnd },
+  });
   return getTenantSubscriptionEntitlement(trx);
 }
 
@@ -1779,25 +1881,7 @@ export async function sweepExpiredSubscriptionsPlatformBatch(
   return { sweptCount: results.length, transitions: results };
 }
 
-type SubNotificationEvent =
-  | 'TRIAL_STARTED'
-  | 'TRIAL_ENDING_SOON'
-  | 'RENEWAL_APPROACHING'
-  | 'PAYMENT_SUBMITTED'
-  | 'PAYMENT_VERIFIED'
-  | 'PAYMENT_REJECTED'
-  | 'SUBSCRIPTION_UPGRADED'
-  | 'DOWNGRADE_SCHEDULED'
-  | 'DOWNGRADE_APPROACHING'
-  | 'SUBSCRIPTION_EXPIRED'
-  | 'GRACE_PERIOD_STARTED'
-  | 'READ_ONLY_ACTIVATED'
-  | 'RENEWAL_COMPLETED'
-  | 'SUBSCRIPTION_SUSPENDED'
-  | 'SUBSCRIPTION_RESTORED'
-  | 'ENTERPRISE_QUOTED'
-  | 'ENTERPRISE_QUOTE_ACCEPTED'
-  | 'ENTERPRISE_QUOTE_DECLINED';
+type SubNotificationEvent = SubscriptionLifecycleNotificationEvent;
 
 async function insertSubscriptionNotification(
   trx: TenantTransactionContext,
@@ -1812,21 +1896,11 @@ async function insertSubscriptionNotification(
     readonly metadata?: Record<string, unknown>;
   },
 ): Promise<void> {
-  await trx.db
-    .insertInto('subscription_notifications')
-    .values({
-      id: generateUuidV7(),
-      tenant_id: params.tenantId,
-      subscription_id: params.subscriptionId,
-      event_type: params.eventType,
-      dedupe_key: params.dedupeKey,
-      severity: params.severity,
-      title: params.title,
-      message: params.message,
-      metadata_json: JSON.stringify(params.metadata ?? {}),
-    })
-    .onConflict((oc) => oc.columns(['tenant_id', 'dedupe_key']).doNothing())
-    .execute();
+  await emitSubscriptionNotificationAndSchedulePush(
+    trx,
+    getNotificationDispatchDb(),
+    params,
+  );
 }
 
 export async function getPlatformBankSettings(
@@ -2999,17 +3073,21 @@ async function settleVerifiedSubmissionAtomically(params: {
     tenantId: targetTenantId,
     subscriptionId: tenantSub.id,
     eventType:
-      changeType === 'UPGRADED'
-        ? 'SUBSCRIPTION_UPGRADED'
-        : changeType === 'RENEWED'
-          ? 'RENEWAL_COMPLETED'
-          : 'PAYMENT_VERIFIED',
+      invoice.invoice_type === 'BRANCH_ADDON'
+        ? 'BRANCH_ADDON_PURCHASED'
+        : changeType === 'UPGRADED'
+          ? 'SUBSCRIPTION_UPGRADED'
+          : changeType === 'RENEWED'
+            ? 'RENEWAL_COMPLETED'
+            : 'PAYMENT_VERIFIED',
     dedupeKey: `VERIFIED:${submissionId}`,
     severity: 'SUCCESS',
     title:
-      changeType === 'UPGRADED'
-        ? 'Subscription Upgraded & Activated'
-        : 'Payment Verified & Subscription Active',
+      invoice.invoice_type === 'BRANCH_ADDON'
+        ? 'Additional Branch Capacity Activated'
+        : changeType === 'UPGRADED'
+          ? 'Subscription Upgraded & Activated'
+          : 'Payment Verified & Subscription Active',
     message: `Payment ${params.referenceNumber} (${invoice.currency_code} ${totalMoney.toDecimalString()}) verified. Your subscription status is ${nextStatus} until ${nextPeriodEnd.toISOString().slice(0, 10)}.`,
   });
 
@@ -3445,58 +3523,8 @@ export async function processOnlineGatewayWebhook(
 
 export async function listTenantSubscriptionNotifications(
   trx: TenantTransactionContext,
-  now = new Date(),
+  _now = new Date(),
 ): Promise<SubscriptionNotificationResponse[]> {
-  const ent = await getTenantSubscriptionEntitlement(trx);
-
-  // De-duplicated proactive alerts for approaching trial end / renewal / downgrade
-  if (ent.status === 'TRIALING' && ent.trialEndsAt) {
-    const msLeft = new Date(ent.trialEndsAt).getTime() - now.getTime();
-    const daysLeft = Math.ceil(msLeft / 86_400_000);
-    if (daysLeft >= 0 && daysLeft <= 7) {
-      await insertSubscriptionNotification(trx, {
-        tenantId: trx.tenantId,
-        subscriptionId: ent.subscriptionId,
-        eventType: 'TRIAL_ENDING_SOON',
-        dedupeKey: `TRIAL_ENDING:${ent.trialEndsAt.slice(0, 10)}:${ent.subscriptionId}`,
-        severity: daysLeft <= 2 ? 'WARNING' : 'INFO',
-        title: `Free Trial Ending in ${daysLeft} Day(s)`,
-        message: `Your free trial ends on ${ent.trialEndsAt.slice(0, 10)}. Upgrade or submit payment to prevent interruption.`,
-      });
-    }
-  } else if (ent.status === 'ACTIVE') {
-    const msLeft = new Date(ent.currentPeriodEnd).getTime() - now.getTime();
-    const daysLeft = Math.ceil(msLeft / 86_400_000);
-    if (daysLeft >= 0 && daysLeft <= 7) {
-      await insertSubscriptionNotification(trx, {
-        tenantId: trx.tenantId,
-        subscriptionId: ent.subscriptionId,
-        eventType: 'RENEWAL_APPROACHING',
-        dedupeKey: `RENEWAL_SOON:${ent.currentPeriodEnd.slice(0, 10)}:${ent.subscriptionId}`,
-        severity: 'INFO',
-        title: `Subscription Renewal Due in ${daysLeft} Day(s)`,
-        message: `Your ${ent.planName} cycle ends on ${ent.currentPeriodEnd.slice(0, 10)}. Generate and pay your renewal invoice anytime.`,
-      });
-    }
-  }
-
-  if (ent.scheduledDowngradePlanCode && ent.scheduledDowngradeEffectiveAt) {
-    const msLeft =
-      new Date(ent.scheduledDowngradeEffectiveAt).getTime() - now.getTime();
-    const daysLeft = Math.ceil(msLeft / 86_400_000);
-    if (daysLeft >= 0 && daysLeft <= 7) {
-      await insertSubscriptionNotification(trx, {
-        tenantId: trx.tenantId,
-        subscriptionId: ent.subscriptionId,
-        eventType: 'DOWNGRADE_APPROACHING',
-        dedupeKey: `DOWNGRADE_SOON:${ent.scheduledDowngradeEffectiveAt.slice(0, 10)}:${ent.subscriptionId}`,
-        severity: 'WARNING',
-        title: 'Scheduled Plan Downgrade Approaching',
-        message: `Your plan will transition to ${ent.scheduledDowngradePlanCode} on ${ent.scheduledDowngradeEffectiveAt.slice(0, 10)}.`,
-      });
-    }
-  }
-
   const rows = await trx.db
     .selectFrom('subscription_notifications')
     .selectAll()
@@ -3975,6 +4003,17 @@ export async function respondToEnterpriseQuote(
         metadata_json: JSON.stringify({ enquiryId }),
       })
       .execute();
+
+    await insertSubscriptionNotification(trx, {
+      tenantId: trx.tenantId,
+      subscriptionId: ent.subscriptionId,
+      eventType: 'ENTERPRISE_QUOTE_DECLINED',
+      dedupeKey: `ENTERPRISE_DECLINED:${enquiryId}`,
+      severity: 'INFO',
+      title: 'Enterprise Quote Declined',
+      message: `Your response declining Enterprise quote (${enquiryId.slice(0, 8)}) has been recorded.`,
+      metadata: { enquiryId },
+    });
 
     return { enquiry: mapEnterpriseEnquiryRow(declined), invoice: null };
   }

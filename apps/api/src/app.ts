@@ -305,7 +305,12 @@ import {
   OnlineGatewayWebhookRequestSchema,
   PaymentSubmissionStatusSchema,
   PlatformAnalyticsQuerySchema,
-  PlatformMfaVerifyRequestSchema,
+  PlatformPinVerifyRequestSchema,
+  PlatformPinChangeRequestSchema,
+  CreatePlatformAnnouncementRequestSchema,
+  AnnouncementScopeSchema,
+  PushSubscriptionRegisterRequestSchema,
+  ReportExportFormatSchema,
   PlatformProvisionAdminRequestSchema,
   PlatformRestoreBusinessRequestSchema,
   PlatformSubscriptionOverrideRequestSchema,
@@ -416,6 +421,7 @@ import {
   provisionTenantMember,
   removeMemberRole,
   resendStaffInvitation,
+  resolveMemberAuthorizationContext,
   revokeMemberAccess,
   updateMemberLocationScopes,
   updateMemberStatus,
@@ -711,7 +717,8 @@ import {
   restorePlatformBusiness,
   runBackupAndIntegrityVerification,
   scheduleSubscriptionDowngrade,
-  setupPlatformAdminTotp,
+  verifyPlatformAdminPinOutcome,
+  changePlatformAdminPin,
   startTenantFreeTrial,
   submitEnterpriseEnquiry,
   submitManualBankTransferPayment,
@@ -724,7 +731,17 @@ import {
   updatePlatformPlanConfig,
   updateSubscriptionLifecycleAndOverride,
   verifyManualPaymentSubmission,
-  verifyPlatformAdminTotp,
+  setNotificationDispatchDb,
+  getPushConfigForTenantUser,
+  registerDevicePushSubscription,
+  unregisterDevicePushSubscription,
+  listUserPushSubscriptions,
+  listUnifiedTenantNotifications,
+  markUnifiedNotificationRead,
+  markAllUnifiedNotificationsRead,
+  previewPlatformAnnouncementRecipients,
+  createPlatformAnnouncement,
+  listPlatformAnnouncements,
 } from './modules/sub/index.js';
 
 export { DEFAULT_SUPABASE_URL };
@@ -774,6 +791,7 @@ const KernelAuditLogListResponseSchema = Type.Object({
 export async function buildApp(
   options: BuildAppOptions,
 ): Promise<FastifyInstance> {
+  setNotificationDispatchDb(options.db);
   const jwksUrl =
     process.env['SUPABASE_JWKS_URL'] ?? DEFAULT_SUPABASE_JWKS_URL;
   const jwksProvider =
@@ -889,7 +907,8 @@ export async function buildApp(
 
       if (
         error.errorCode === 'SUB_PLATFORM_ADMIN_REQUIRED' ||
-        error.errorCode === 'SUB_PLATFORM_MFA_REQUIRED'
+        error.errorCode === 'SUB_PLATFORM_MFA_REQUIRED' ||
+        error.errorCode === 'SUB_PLATFORM_PIN_REQUIRED'
       ) {
         void recordSystemAlertSafe(options.db, {
           eventCategory: 'UNAUTHORIZED_ACCESS',
@@ -3411,7 +3430,7 @@ export async function buildApp(
           targetTenantId,
           traceId,
           allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'],
-          requireMfaStepUp: true,
+          requirePinStepUp: true,
           jwtAal: principal.aal,
           jwtAmr: principal.amr,
         },
@@ -3464,7 +3483,7 @@ export async function buildApp(
           targetTenantId,
           traceId,
           allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'],
-          requireMfaStepUp: true,
+          requirePinStepUp: true,
           jwtAal: principal.aal,
           jwtAmr: principal.amr,
         },
@@ -3526,7 +3545,7 @@ export async function buildApp(
           targetTenantId,
           traceId,
           allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'],
-          requireMfaStepUp: true,
+          requirePinStepUp: true,
           jwtAal: principal.aal,
           jwtAmr: principal.amr,
         },
@@ -4320,6 +4339,7 @@ export async function buildApp(
           userId: principal.userId,
           traceId: String(request.id),
           allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN', 'SUPPORT_ADMIN', 'ANALYST'],
+          requirePinStepUp: true,
           jwtAal: principal.aal,
           jwtAmr: principal.amr,
         },
@@ -4365,6 +4385,7 @@ export async function buildApp(
           userId: principal.userId,
           traceId: String(request.id),
           allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN', 'SUPPORT_ADMIN'],
+          requirePinStepUp: true,
           jwtAal: principal.aal,
           jwtAmr: principal.amr,
         },
@@ -4409,7 +4430,7 @@ export async function buildApp(
           userId: principal.userId,
           traceId: String(request.id),
           allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'],
-          requireMfaStepUp: true,
+          requirePinStepUp: true,
           jwtAal: principal.aal,
           jwtAmr: principal.amr,
         },
@@ -4448,7 +4469,7 @@ export async function buildApp(
           userId: principal.userId,
           traceId: String(request.id),
           allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'],
-          requireMfaStepUp: true,
+          requirePinStepUp: true,
           jwtAal: principal.aal,
           jwtAmr: principal.amr,
         },
@@ -4486,7 +4507,7 @@ export async function buildApp(
           userId: principal.userId,
           traceId: String(request.id),
           allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'],
-          requireMfaStepUp: true,
+          requirePinStepUp: true,
           jwtAal: principal.aal,
           jwtAmr: principal.amr,
         },
@@ -4500,7 +4521,216 @@ export async function buildApp(
     },
   );
 
-  // 15D. Business Subscription Notifications & Support Channels (Phase 10.7)
+  // 15D. Business Notifications, Web Push & Support Channels (QA-NOTIF-01/02, FR-NOTIF-01)
+  app.get(
+    '/v1/notifications',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      return withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        async (trx) => {
+          const authCtx = await resolveMemberAuthorizationContext(trx);
+          const canReadSubscriptions = authCtx.permissions.has(
+            'sub:subscription:read',
+          );
+          return listUnifiedTenantNotifications(trx, {
+            includeSubscriptionEvents: canReadSubscriptions,
+          });
+        },
+      );
+    },
+  );
+
+  app.post(
+    '/v1/notifications/:notificationId/read',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+        params: Type.Object(
+          { notificationId: UuidSchema },
+          { additionalProperties: false },
+        ),
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      return withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        async (trx) => {
+          const authCtx = await resolveMemberAuthorizationContext(trx);
+          const canReadSubscriptions = authCtx.permissions.has(
+            'sub:subscription:read',
+          );
+          return markUnifiedNotificationRead(trx, request.params.notificationId, {
+            includeSubscriptionEvents: canReadSubscriptions,
+          });
+        },
+      );
+    },
+  );
+
+  app.post(
+    '/v1/notifications/read-all',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      return withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        async (trx) => {
+          const authCtx = await resolveMemberAuthorizationContext(trx);
+          const canReadSubscriptions = authCtx.permissions.has(
+            'sub:subscription:read',
+          );
+          return markAllUnifiedNotificationsRead(trx, {
+            includeSubscriptionEvents: canReadSubscriptions,
+          });
+        },
+      );
+    },
+  );
+
+  app.get(
+    '/v1/notifications/push/config',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      return withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        (trx) => getPushConfigForTenantUser(trx),
+      );
+    },
+  );
+
+  app.get(
+    '/v1/notifications/push/subscriptions',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      return withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        (trx) => listUserPushSubscriptions(trx),
+      );
+    },
+  );
+
+  app.post(
+    '/v1/notifications/push/subscriptions',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+        body: PushSubscriptionRegisterRequestSchema,
+      },
+    },
+    async (request, reply) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      const sub = await withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        (trx) => registerDevicePushSubscription(trx, request.body),
+      );
+      return reply.status(201).send(sub);
+    },
+  );
+
+  app.delete(
+    '/v1/notifications/push/subscriptions',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+        body: Type.Object(
+          { endpoint: Type.String({ minLength: 10, maxLength: 2048 }) },
+          { additionalProperties: false },
+        ),
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      return withTenantTransaction(
+        options.db,
+        {
+          tenantId: request.headers['x-tenant-id'],
+          userId: principal.userId,
+          traceId: String(request.id),
+        },
+        (trx) => unregisterDevicePushSubscription(trx, request.body.endpoint),
+      );
+    },
+  );
+
   app.get(
     '/v1/subscriptions/notifications',
     {
@@ -4621,7 +4851,7 @@ export async function buildApp(
     },
   );
 
-  // 15E. Platform Super Admin Security, MFA, Businesses, Analytics, Audit & Backups (Phase 10.6, 10.8, 10.9)
+  // 15E. Platform Super Admin PIN Security, Announcements, Businesses, Analytics, Audit & Backups
   app.get(
     '/v1/platform/security/me',
     {
@@ -4640,64 +4870,113 @@ export async function buildApp(
   );
 
   app.post(
-    '/v1/platform/security/mfa/setup',
+    '/v1/platform/security/pin/verify',
     {
       schema: {
         headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
+        body: PlatformPinVerifyRequestSchema,
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
+      const outcome = await withPlatformAdminTransaction(
+        options.db,
+        { userId: principal.userId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
+        (trx) => verifyPlatformAdminPinOutcome(trx, request.body.pin, request.ip),
+      );
+      if (!outcome.ok) {
+        throw new AppError(outcome.error);
+      }
+      return outcome.payload;
+    },
+  );
+
+  app.post(
+    '/v1/platform/security/pin/change',
+    {
+      schema: {
+        headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
+        body: PlatformPinChangeRequestSchema,
       },
     },
     async (request) => {
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
-        (trx) => setupPlatformAdminTotp(trx),
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        (trx) =>
+          changePlatformAdminPin(trx, {
+            currentPin: request.body.currentPin,
+            newPin: request.body.newPin,
+            clientIp: request.ip,
+          }),
       );
     },
   );
 
-  app.post(
-    '/v1/platform/security/mfa/rotate',
+  app.get(
+    '/v1/platform/announcements/preview-recipients',
     {
       schema: {
         headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
-        body: Type.Optional(
-          Type.Object(
-            {
-              currentCode: Type.Optional(Type.String({ pattern: '^[0-9]{6}$' })),
-              reason: Type.Optional(Type.String({ maxLength: 500 })),
-            },
-            { additionalProperties: false },
-          ),
+        querystring: Type.Object(
+          {
+            scope: AnnouncementScopeSchema,
+            targetTenantIds: Type.Optional(Type.String({ maxLength: 10000 })),
+          },
+          { additionalProperties: false },
         ),
       },
     },
     async (request) => {
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
-      const bodyObj = (request.body as { currentCode?: string; reason?: string } | undefined) ?? {};
+      const parsedIds = request.query.targetTenantIds
+        ? request.query.targetTenantIds
+            .split(',')
+            .map((v) => v.trim())
+            .filter(Boolean)
+        : undefined;
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
-        (trx) => setupPlatformAdminTotp(trx, { currentCode: bodyObj.currentCode, rotate: true }),
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'SUPPORT_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        (trx) => previewPlatformAnnouncementRecipients(trx, request.query.scope, parsedIds),
       );
     },
   );
 
-  app.post(
-    '/v1/platform/security/mfa/verify',
+  app.get(
+    '/v1/platform/announcements',
     {
       schema: {
         headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
-        body: PlatformMfaVerifyRequestSchema,
       },
     },
     async (request) => {
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
-        (trx) => verifyPlatformAdminTotp(trx, request.body.code),
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'SUPPORT_ADMIN', 'BILLING_ADMIN', 'ANALYST'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        (trx) => listPlatformAnnouncements(trx),
       );
+    },
+  );
+
+  app.post(
+    '/v1/platform/announcements',
+    {
+      schema: {
+        headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
+        body: CreatePlatformAnnouncementRequestSchema,
+      },
+    },
+    async (request, reply) => {
+      const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
+      const created = await withPlatformAdminTransaction(
+        options.db,
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'SUPPORT_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        (trx) => createPlatformAnnouncement(trx, request.body),
+      );
+      return reply.status(201).send(created);
     },
   );
 
@@ -4712,7 +4991,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN'], jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         async (trx) => ({ items: await listPlatformAdminAccounts(trx) }),
       );
     },
@@ -4730,7 +5009,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       const items = await withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN'], requireMfaStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => provisionPlatformAdminAccount(trx, request.body),
       );
       return reply.status(201).send({ items });
@@ -4750,7 +5029,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN'], requireMfaStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         async (trx) => ({ items: await updatePlatformAdminAccount(trx, request.params.userId, request.body) }),
       );
     },
@@ -4768,7 +5047,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => getPlatformAnalyticsOverview(trx, request.query),
       );
     },
@@ -4786,7 +5065,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       const csv = await withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => exportPlatformAnalyticsCsv(trx, request.query),
       );
       return reply
@@ -4818,7 +5097,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => listPlatformBusinesses(trx, request.query),
       );
     },
@@ -4836,7 +5115,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, targetTenantId: request.params.tenantId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, targetTenantId: request.params.tenantId, traceId: String(request.id), requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => getPlatformBusinessDetail(trx, request.params.tenantId),
       );
     },
@@ -4855,7 +5134,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, targetTenantId: request.params.tenantId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'SUPPORT_ADMIN'], requireMfaStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, targetTenantId: request.params.tenantId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'SUPPORT_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => suspendPlatformBusiness(trx, request.params.tenantId, request.body.reason),
       );
     },
@@ -4874,7 +5153,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, targetTenantId: request.params.tenantId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'SUPPORT_ADMIN'], requireMfaStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, targetTenantId: request.params.tenantId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'SUPPORT_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => restorePlatformBusiness(trx, request.params.tenantId, request.body),
       );
     },
@@ -4893,7 +5172,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, targetTenantId: request.params.tenantId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'], requireMfaStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, targetTenantId: request.params.tenantId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => adminOverrideBusinessSubscription(trx, request.params.tenantId, request.body),
       );
     },
@@ -4911,7 +5190,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         async (trx) => ({ items: await listPlatformPlanConfigHistory(trx, request.query.planCode) }),
       );
     },
@@ -4937,7 +5216,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, targetTenantId: request.query.tenantId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, targetTenantId: request.query.tenantId, traceId: String(request.id), requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => listPlatformAuditLogs(trx, request.query),
       );
     },
@@ -4969,6 +5248,7 @@ export async function buildApp(
           userId: principal.userId,
           traceId: String(request.id),
           allowedRoles: ['SUPER_ADMIN', 'SUPPORT_ADMIN'],
+          requirePinStepUp: true,
           jwtAal: principal.aal,
           jwtAmr: principal.amr,
         },
@@ -5001,7 +5281,7 @@ export async function buildApp(
           userId: principal.userId,
           traceId: String(request.id),
           allowedRoles: ['SUPER_ADMIN', 'SUPPORT_ADMIN'],
-          requireMfaStepUp: true,
+          requirePinStepUp: true,
           jwtAal: principal.aal,
           jwtAmr: principal.amr,
         },
@@ -5027,7 +5307,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => listPlatformSystemAlerts(trx, request.query.status),
       );
     },
@@ -5045,7 +5325,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => resolvePlatformSystemAlert(trx, request.params.alertId),
       );
     },
@@ -5062,7 +5342,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => listBackupVerificationRuns(trx),
       );
     },
@@ -5079,7 +5359,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       const run = await withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN'], jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => runBackupAndIntegrityVerification(trx, 'MANUAL_CHECK'),
       );
       return reply.status(201).send(run);
@@ -5097,7 +5377,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'], requireMfaStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => sweepExpiredSubscriptionsPlatformBatch(trx),
       );
     },
@@ -5114,7 +5394,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN', 'SUPPORT_ADMIN'], jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN', 'SUPPORT_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         async (trx) => ({ items: await listPlatformEnterpriseEnquiries(trx) }),
       );
     },
@@ -5133,7 +5413,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'], requireMfaStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => createPlatformEnterpriseQuote(trx, request.params.enquiryId, request.body),
       );
     },
@@ -5152,7 +5432,7 @@ export async function buildApp(
       const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
       return withPlatformAdminTransaction(
         options.db,
-        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'], requireMfaStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
+        { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => updatePlatformEnterpriseEnquiryStatus(trx, request.params.enquiryId, request.body),
       );
     },
@@ -13897,6 +14177,13 @@ export async function buildApp(
         { tenantId, userId: principal.userId, traceId },
         async (trx) => {
           await assertSubscriptionEntitlement(trx, { requireWriteAccess: false });
+          if (request.query.category && request.query.category !== 'SALES') {
+            await assertFeatureEntitlement(
+              trx,
+              'advancedReports',
+              'Detailed inventory, profitability, purchasing, credit, HR, financial, and audit reports require the Growth plan or higher.',
+            );
+          }
           if (
             request.query.comparePrevious === 'true' ||
             request.query.comparePeriod === 'true'
@@ -13959,11 +14246,18 @@ export async function buildApp(
       return withTenantTransaction(
         options.db,
         { tenantId, userId: principal.userId, traceId },
-        (trx) =>
-          getBusinessReportDrilldown(
+        async (trx) => {
+          await assertSubscriptionEntitlement(trx, { requireWriteAccess: false });
+          await assertFeatureEntitlement(
+            trx,
+            'advancedReports',
+            'Interactive report drilldown requires the Growth plan or higher.',
+          );
+          return getBusinessReportDrilldown(
             trx,
             request.query as BusinessReportDrilldownQuery,
-          ),
+          );
+        },
       );
     },
   );
@@ -13994,10 +14288,15 @@ export async function buildApp(
                 Type.Literal('MONTHLY'),
               ]),
             ),
+            format: Type.Optional(ReportExportFormatSchema),
             startDate: Type.Optional(Type.String()),
             endDate: Type.Optional(Type.String()),
             branchId: Type.Optional(UuidSchema),
             warehouseId: Type.Optional(UuidSchema),
+            employeeId: Type.Optional(Type.String()),
+            productId: Type.Optional(UuidSchema),
+            categoryId: Type.Optional(UuidSchema),
+            supplierId: Type.Optional(UuidSchema),
           },
           { additionalProperties: false },
         ),
@@ -14011,6 +14310,7 @@ export async function buildApp(
       );
       const tenantId = request.headers['x-tenant-id'];
       const traceId = String(request.id);
+      const exportFormat = request.query.format ?? 'csv';
 
       const report = await withTenantTransaction(
         options.db,
@@ -14021,18 +14321,44 @@ export async function buildApp(
             branchId: request.query.branchId,
             warehouseId: request.query.warehouseId,
           });
-          await assertFeatureEntitlement(
-            trx,
-            'basicCsvExport',
-            'CSV report export is not enabled on this plan.',
-          );
+          if (request.query.category && request.query.category !== 'SALES') {
+            await assertFeatureEntitlement(
+              trx,
+              'advancedReports',
+              'Exporting detailed report categories requires the Growth plan or higher.',
+            );
+          }
+          if (exportFormat === 'excel') {
+            await assertFeatureEntitlement(
+              trx,
+              'excelExport',
+              'Excel report export requires the Growth plan or higher.',
+            );
+          } else {
+            await assertFeatureEntitlement(
+              trx,
+              'basicCsvExport',
+              'CSV report export is not enabled on this plan.',
+            );
+          }
           return getBusinessReport(trx, request.query as BusinessReportQuery);
         },
       );
 
-      const safeCsv = (v: unknown) => {
+      if (exportFormat === 'json') {
+        return reply
+          .header('Content-Type', 'application/json; charset=utf-8')
+          .header('Content-Disposition', 'attachment; filename="nexstock-business-report.json"')
+          .header('Cache-Control', 'no-store')
+          .send(JSON.stringify(report, null, 2));
+      }
+
+      const safeFormulaCell = (v: unknown) => {
         const s = String(v ?? '');
-        const g = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+        return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      };
+      const safeCsv = (v: unknown) => {
+        const g = safeFormulaCell(v);
         return `"${g.replace(/"/g, '""')}"`;
       };
 
@@ -14068,6 +14394,29 @@ export async function buildApp(
             rows.push([tbl.title ?? 'Table', ...tbl.columns.map((c: { label?: string; key: string }) => String(row[c.key] ?? ''))]);
           }
         }
+      }
+
+      if (exportFormat === 'excel') {
+        const xmlEsc = (s: string) =>
+          s
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        const xmlRows = rows
+          .map(
+            (r) =>
+              `<Row>${r
+                .map((cell) => `<Cell><Data ss:Type="String">${xmlEsc(safeFormulaCell(cell))}</Data></Cell>`)
+                .join('')}</Row>`,
+          )
+          .join('');
+        const workbookXml = `<?xml version="1.0" encoding="UTF-8"?>\n<?mso-application progid="Excel.Sheet"?>\n<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Business Report"><Table>${xmlRows}</Table></Worksheet></Workbook>`;
+        return reply
+          .header('Content-Type', 'application/vnd.ms-excel; charset=utf-8')
+          .header('Content-Disposition', 'attachment; filename="nexstock-business-report.xls"')
+          .header('Cache-Control', 'no-store')
+          .send(workbookXml);
       }
 
       const csvBody = '\uFEFF' + rows.map((r) => r.map(safeCsv).join(',')).join('\r\n');

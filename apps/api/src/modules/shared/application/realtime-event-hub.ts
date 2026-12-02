@@ -8,6 +8,7 @@ export type RealtimeEventType =
   | 'CATEGORY_CHANGED'
   | 'CREDIT_ACCOUNT_CHANGED'
   | 'SALE_COMPLETED'
+  | 'NOTIFICATION_CREATED'
   | 'HEARTBEAT';
 
 export interface RealtimeEventPayload {

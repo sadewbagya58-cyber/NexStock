@@ -1,4 +1,3 @@
-import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   buildApp,
@@ -22,38 +21,6 @@ const TINY_PNG_BYTES = Buffer.from([
   0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
   0x60, 0x82,
 ]);
-
-function generateTotpCode(base32Secret: string): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  const clean = base32Secret.toUpperCase().replace(/[^A-Z2-7]/g, '');
-  let bits = 0;
-  let value = 0;
-  const out: number[] = [];
-  for (const ch of clean) {
-    const idx = alphabet.indexOf(ch);
-    if (idx < 0) continue;
-    value = (value << 5) | idx;
-    bits += 5;
-    if (bits >= 8) {
-      out.push((value >>> (bits - 8)) & 0xff);
-      bits -= 8;
-    }
-  }
-  const secretBuf = Buffer.from(out);
-  const counter = Math.floor(Date.now() / 1000 / 30);
-  const counterBuf = Buffer.alloc(8);
-  counterBuf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
-  counterBuf.writeUInt32BE(counter >>> 0, 4);
-
-  const hmac = createHmac('sha1', secretBuf).update(counterBuf).digest();
-  const offset = hmac[hmac.length - 1]! & 0x0f;
-  const code =
-    ((hmac[offset]! & 0x7f) << 24) |
-    ((hmac[offset + 1]! & 0xff) << 16) |
-    ((hmac[offset + 2]! & 0xff) << 8) |
-    (hmac[offset + 3]! & 0xff);
-  return String(code % 1000000).padStart(6, '0');
-}
 
 describe('Subscription Redesign, Security Hardening, Concurrency Quotas & Grandfathering', () => {
   let harness: TestPostgresHarness;
@@ -165,23 +132,19 @@ describe('Subscription Redesign, Security Hardening, Concurrency Quotas & Grandf
       .where('id', '=', platformAdminId)
       .execute();
 
-    const mfaSetup = await app.inject({
+    process.env['SUPER_ADMIN_PIN'] = 'test-pin-718293';
+    const pinVerify = await app.inject({
       method: 'POST',
-      url: '/v1/platform/security/mfa/setup',
+      url: '/v1/platform/security/pin/verify',
       headers: { authorization: `Bearer ${platformAdminToken}` },
-      payload: {},
+      payload: { pin: process.env['SUPER_ADMIN_PIN'] },
     });
-    expect(mfaSetup.statusCode).toBe(200);
-    const mfaVerify = await app.inject({
-      method: 'POST',
-      url: '/v1/platform/security/mfa/verify',
-      headers: { authorization: `Bearer ${platformAdminToken}` },
-      payload: { code: generateTotpCode(mfaSetup.json().secretBase32 as string) },
-    });
-    expect(mfaVerify.statusCode).toBe(200);
+    expect(pinVerify.statusCode).toBe(200);
+    expect(pinVerify.json().pinVerified).toBe(true);
   }, 60000);
 
   afterAll(async () => {
+    delete process.env.SUPER_ADMIN_PIN;
     await app?.close();
     await harness.db.destroy();
   });

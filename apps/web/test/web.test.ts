@@ -3412,8 +3412,10 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('/v1/platform/subscriptions/payments');
       expect(html).toContain('/v1/platform/subscriptions/plans/');
       expect(html).toContain('/v1/platform/subscriptions/settings');
-      expect(html).toContain('/v1/platform/security/mfa/setup');
-      expect(html).toContain('/v1/platform/security/mfa/verify');
+      expect(html).toContain('/v1/platform/security/pin/verify');
+      expect(html).toContain('/v1/platform/security/pin/change');
+      expect(html).toContain('/v1/platform/announcements');
+      expect(html).not.toContain('/v1/platform/security/mfa/setup');
       expect(html).toContain('/v1/platform/audit-logs');
       expect(html).toContain('/v1/platform/monitoring/alerts');
       expect(html).toContain('/v1/platform/backups/verify');
@@ -3433,9 +3435,9 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
     it('supports mobile POS A-Z dropdown, mobile PO cards, stacked Subscription matrix cards, multi-package UoM, MANUAL batch & global UoM stock checks', () => {
       const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
 
-      // 2.1, 2.2, 2.3 Auth / MFA / Onboarding idempotency
+      // 2.1, 2.2, 2.3 Auth / PIN / Onboarding idempotency
       expect(html).toContain('state.tokenExpiresAt = getTokenExpiry(sessionToken)');
-      expect(html).toContain('/v1/platform/security/mfa/rotate');
+      expect(html).toContain('/v1/platform/security/pin/verify');
       expect(html).toContain('state.onboardIdempotencyKey');
 
       // 2.4, 2.6 Multi-package UoM Conversions Builder & defaults
@@ -4300,6 +4302,80 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       // 4. Switch back to Sinhala on open Account Deletion document
       sandbox.setLegalLanguage?.('si');
       expect(mainContainer.innerHTML).toContain('ගිණුම සහ දත්ත මකාදැමීමේ ඉල්ලීම්');
+    });
+  });
+
+  // ============================================================================
+  // PRODUCTION QA FEATURES: NOTIFICATIONS, PUSH, PIN GATE, ANNOUNCEMENTS, REPORTS & POS
+  // ============================================================================
+  describe('27. Production QA Features: Notifications, Push, PIN Security, Announcements, Reports & POS', () => {
+    it('configures Service Worker v11 Web Push and Notification Click handlers', () => {
+      const swPath = resolve(WEB_ROOT, 'public/sw.js');
+      const swCode = readFileSync(swPath, 'utf8');
+      expect(swCode).toContain("nexstock-app-shell-v11");
+      expect(swCode).toContain("addEventListener('push'");
+      expect(swCode).toContain("addEventListener('notificationclick'");
+      expect(swCode).toContain('showNotification');
+    });
+
+    it('implements fast unified notifications, push UI, PIN-only Super Admin gate, Announcements, Starter report locks, and POS receipt branch info', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // Notifications & Push
+      expect(html).toContain('/v1/notifications/push/');
+      expect(html).toContain("'NOTIFICATION_CREATED'");
+      expect(html).toContain('async function enableDevicePushNotifications(');
+      expect(html).toContain('async function disableDevicePushNotifications(');
+
+      // Platform Admin PIN-only Gate & Announcements (2FA/TOTP setup removed)
+      expect(html).toContain('function renderPlatformAdminPinGate(');
+      expect(html).toContain('async function submitPaPinVerify(');
+      expect(html).toContain('async function submitPaChangePin(');
+      expect(html).toContain('function renderPaAnnouncementsTab(');
+      expect(html).toContain('async function previewPaAnnouncementAudience(');
+      expect(html).toContain('async function submitPaAnnouncement(');
+      expect(html).toContain('async function savePaSettings(');
+      expect(html).not.toContain('/v1/platform/security/mfa/setup');
+      expect(html).not.toContain('/v1/platform/security/mfa/rotate');
+      expect(html).not.toContain('/v1/platform/security/mfa/verify');
+
+      // Reports endpoints & Starter plan gates
+      expect(html).toContain("apiFetch('/v1/org/warehouses'");
+      expect(html).not.toContain("apiFetch('/v1/warehouses'");
+      expect(html).toContain("apiFetch('/v1/employees'");
+      expect(html).toContain("hasPlanFeature('advancedReports')");
+      expect(html).toContain("hasPlanFeature('excelExport')");
+      expect(html).toContain('function neutralizeReportFormulaCell(');
+
+      // POS Scale visual hide ONLY & Receipt branch contact preservation
+      expect(html).toContain('id="posScaleStatusBtn"');
+      expect(html).toContain('display: none !important;');
+      expect(html).toContain('aria-hidden="true"');
+      expect(html).toContain('function openPosScaleSettingsModal(');
+      expect(html).toContain('function buildReceiptBranchContactHtml(');
+      expect(html).toContain('branchAddress');
+      expect(html).toContain('branchPhone');
+    });
+
+    it('neutralizes CSV/Excel formula injection payloads safely in runtime report helper', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const start = html.indexOf('function neutralizeReportFormulaCell(val)');
+      const end = html.indexOf('function exportBusinessReportCsv()');
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const code = html.slice(start, end);
+      const sandbox: Record<string, unknown> & {
+        neutralizeReportFormulaCell?: (v: unknown) => string;
+        csvQuoteCell?: (v: unknown) => string;
+      } = {};
+      vm.runInNewContext(code, sandbox);
+
+      expect(sandbox.neutralizeReportFormulaCell?.('=CMD()')).toBe("'=CMD()");
+      expect(sandbox.neutralizeReportFormulaCell?.('+SUM(A1:A2)')).toBe("'+SUM(A1:A2)");
+      expect(sandbox.neutralizeReportFormulaCell?.('-100')).toBe("'-100");
+      expect(sandbox.neutralizeReportFormulaCell?.('@SUM')).toBe("'@SUM");
+      expect(sandbox.neutralizeReportFormulaCell?.('Safe Store')).toBe('Safe Store');
+      expect(sandbox.csvQuoteCell?.('=1+1')).toBe('"\'=1+1"');
     });
   });
 });

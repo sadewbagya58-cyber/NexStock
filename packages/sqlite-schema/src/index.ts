@@ -42,6 +42,8 @@ export function getCanonicalSqliteMigrations(): readonly SqliteMigrationSpec[] {
   const sql10 = readFileSync(resolve(migrationsDir, filename10), 'utf-8');
   const filename11 = '0011_waste_drafts_queue.sql';
   const sql11 = readFileSync(resolve(migrationsDir, filename11), 'utf-8');
+  const filename12 = '0012_local_branch_contact.sql';
+  const sql12 = readFileSync(resolve(migrationsDir, filename12), 'utf-8');
   return [
     {
       dialect: 'sqlite',
@@ -119,6 +121,13 @@ export function getCanonicalSqliteMigrations(): readonly SqliteMigrationSpec[] {
       name: '0011_waste_drafts_queue',
       filename: filename11,
       sql: sql11,
+    },
+    {
+      dialect: 'sqlite',
+      version: 12,
+      name: '0012_local_branch_contact',
+      filename: filename12,
+      sql: sql12,
     },
   ];
 }

@@ -365,9 +365,9 @@ describe('Legal & Compliance Center — Consents & Account/Workspace Deletion AP
         email: adminEmail,
         platform_role: 'SUPER_ADMIN',
         status: 'ACTIVE',
-        mfa_enforced: true,
-        totp_enabled: true,
-        mfa_verified_until: new Date(Date.now() + 3600_000),
+        mfa_enforced: false,
+        totp_enabled: false,
+        pin_verified_until: new Date(Date.now() + 3600_000),
       })
       .onConflict((oc) => oc.column('user_id').doNothing())
       .execute();

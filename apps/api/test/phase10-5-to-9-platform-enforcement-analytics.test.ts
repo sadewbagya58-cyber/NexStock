@@ -1,4 +1,3 @@
-import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
 import {
@@ -22,36 +21,6 @@ const TINY_PNG_BYTES = Buffer.from([
   0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
   0x60, 0x82,
 ]);
-
-function generateTotpCodeFromBase32(base32Secret: string): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  const clean = base32Secret.toUpperCase().replace(/[^A-Z2-7]/g, '');
-  let bits = 0;
-  let value = 0;
-  const out: number[] = [];
-  for (const ch of clean) {
-    const idx = alphabet.indexOf(ch);
-    if (idx < 0) continue;
-    value = (value << 5) | idx;
-    bits += 5;
-    if (bits >= 8) {
-      out.push((value >>> (bits - 8)) & 0xff);
-      bits -= 8;
-    }
-  }
-  const secretBuf = Buffer.from(out);
-  const counter = BigInt(Math.floor(Date.now() / 1000 / 30));
-  const msg = Buffer.alloc(8);
-  msg.writeBigUInt64BE(counter, 0);
-  const hmac = createHmac('sha1', secretBuf).update(msg).digest();
-  const offset = (hmac[hmac.length - 1] ?? 0) & 0x0f;
-  const bin =
-    (((hmac[offset] ?? 0) & 0x7f) << 24) |
-    (((hmac[offset + 1] ?? 0) & 0xff) << 16) |
-    (((hmac[offset + 2] ?? 0) & 0xff) << 8) |
-    ((hmac[offset + 3] ?? 0) & 0xff);
-  return String(bin % 1_000_000).padStart(6, '0');
-}
 
 describe('Phase 10.5-10.9 — Subscription Enforcement, Platform Super Admin, Business Portal, SaaS Analytics & Security', () => {
   let harness: TestPostgresHarness;
@@ -254,49 +223,44 @@ describe('Phase 10.5-10.9 — Subscription Enforcement, Platform Super Admin, Bu
     expect(unauthOverview.statusCode).toBe(403);
     expect(unauthOverview.json().errorCode).toBe('SUB_PLATFORM_ADMIN_REQUIRED');
 
-    // 2. MFA step-up blocks sensitive mutations when mfa_enforced=true and unverified
-    const blockedBeforeMfa = await app.inject({
+    // 2. PIN step-up blocks protected platform endpoints before verification
+    process.env['SUPER_ADMIN_PIN'] = 'test-pin-559124';
+    const blockedBeforePin = await app.inject({
       method: 'POST',
       url: `/v1/platform/businesses/${tenantBId}/suspend`,
       headers: { authorization: `Bearer ${platformAdminToken}` },
-      payload: { reason: 'Attempt without MFA step-up' },
+      payload: { reason: 'Attempt without PIN step-up' },
     });
-    expect(blockedBeforeMfa.statusCode).toBe(403);
-    expect(blockedBeforeMfa.json().errorCode).toBe('SUB_PLATFORM_MFA_REQUIRED');
+    expect(blockedBeforePin.statusCode).toBe(403);
+    expect(blockedBeforePin.json().errorCode).toBe('SUB_PLATFORM_PIN_REQUIRED');
 
-    // 3. Setup & Verify real RFC 6238 TOTP authenticator flow
-    const setupRes = await app.inject({
-      method: 'POST',
-      url: '/v1/platform/security/mfa/setup',
+    const blockedOverviewBeforePin = await app.inject({
+      method: 'GET',
+      url: '/v1/platform/analytics/overview',
       headers: { authorization: `Bearer ${platformAdminToken}` },
-      payload: {},
     });
-    expect(setupRes.statusCode).toBe(200);
-    const totpSecret = setupRes.json().secretBase32 as string;
-    expect(totpSecret.length).toBeGreaterThanOrEqual(16);
+    expect(blockedOverviewBeforePin.statusCode).toBe(403);
+    expect(blockedOverviewBeforePin.json().errorCode).toBe('SUB_PLATFORM_PIN_REQUIRED');
 
+    // 3. Verify env-configured Super Admin PIN unlocks Platform Admin panel
     const invalidVerify = await app.inject({
       method: 'POST',
-      url: '/v1/platform/security/mfa/verify',
+      url: '/v1/platform/security/pin/verify',
       headers: { authorization: `Bearer ${platformAdminToken}` },
-      payload: { code: '000000' },
+      payload: { pin: '000000' },
     });
-    // Unless astronomically unlucky 000000 collides, should reject with 401
-    if (generateTotpCodeFromBase32(totpSecret) !== '000000') {
-      expect(invalidVerify.statusCode).toBe(401);
-    }
+    expect(invalidVerify.statusCode).toBe(401);
 
-    const validCode = generateTotpCodeFromBase32(totpSecret);
     const verifyRes = await app.inject({
       method: 'POST',
-      url: '/v1/platform/security/mfa/verify',
+      url: '/v1/platform/security/pin/verify',
       headers: { authorization: `Bearer ${platformAdminToken}` },
-      payload: { code: validCode },
+      payload: { pin: process.env['SUPER_ADMIN_PIN'] },
     });
     expect(verifyRes.statusCode).toBe(200);
-    expect(verifyRes.json().verified).toBe(true);
+    expect(verifyRes.json().pinVerified).toBe(true);
 
-    // 4. Provision BILLING_ADMIN and verify role scoping (Billing cannot suspend business)
+    // 4. Provision BILLING_ADMIN and verify PIN + role scoping (Billing cannot suspend business)
     const provisionFin = await app.inject({
       method: 'POST',
       url: '/v1/platform/security/admins',
@@ -308,6 +272,14 @@ describe('Phase 10.5-10.9 — Subscription Enforcement, Platform Super Admin, Bu
       },
     });
     expect(provisionFin.statusCode).toBe(201);
+
+    const finPinVerify = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/security/pin/verify',
+      headers: { authorization: `Bearer ${financeAdminToken}` },
+      payload: { pin: process.env['SUPER_ADMIN_PIN'] },
+    });
+    expect(finPinVerify.statusCode).toBe(200);
 
     const finCanViewPayments = await app.inject({
       method: 'GET',

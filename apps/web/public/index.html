@@ -4140,7 +4140,7 @@
           </button>
         </div>
 
-        <button class="btn-icon" id="btnTopbarSubNotif" onclick="openTopbarSubNotificationsModal()" title="Subscription & Billing Notifications" style="position: relative; display: none;" aria-label="Subscription notifications">
+        <button class="btn-icon" id="btnTopbarSubNotif" onclick="openTopbarSubNotificationsModal()" title="Notifications &amp; Announcements" style="position: relative; display: none;" aria-label="Notifications and announcements">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
           <span id="topbarSubNotifBadge" class="topbar-notif-badge" style="display: none;">0</span>
         </button>
@@ -5019,6 +5019,9 @@
     function clearTenantViewCache() {
       tenantViewCache.clear();
       inFlightGetRequests.clear();
+      if (typeof cachedReceipts !== 'undefined' && cachedReceipts instanceof Map) {
+        cachedReceipts.clear();
+      }
       state.linkedEmployee = null;
       state.linkedEmployeeId = null;
       state.isStaffUnlinked = false;
@@ -6711,7 +6714,7 @@
             }
           };
 
-          ['STOCK_CHANGED', 'PRICE_CHANGED', 'CREDIT_ACCOUNT_CHANGED'].forEach(evType => {
+          ['STOCK_CHANGED', 'PRICE_CHANGED', 'CREDIT_ACCOUNT_CHANGED', 'NOTIFICATION_CREATED'].forEach(evType => {
             realtimeEventSource.addEventListener(evType, (e) => {
               try {
                 const eventPayload = JSON.parse(e.data);
@@ -6880,6 +6883,17 @@
         }
         if (state.selectedCheckoutCustomerId && data.customerId === state.selectedCheckoutCustomerId) {
           onSelectCheckoutCustomer(state.selectedCheckoutCustomerId);
+        }
+      } else if (type === 'NOTIFICATION_CREATED') {
+        if (typeof refreshTopbarSubNotifications === 'function') {
+          refreshTopbarSubNotifications(true).then(() => {
+            if (state._notifModalOpen && typeof drawTopbarNotificationsModalBody === 'function') {
+              drawTopbarNotificationsModalBody();
+            }
+          });
+        }
+        if (data?.title) {
+          showToast(data.title, data.severity === 'CRITICAL' ? 'error' : (data.severity === 'WARNING' ? 'warning' : 'info'));
         }
       }
     }
@@ -9657,7 +9671,7 @@
         ` : ''}
 
         <!-- KPI Summary Grid -->
-        <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); margin-bottom: 20px;">
+        <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); margin-bottom: 20px;">
           <div class="kpi-card">
             <div class="kpi-label">Net Sales (${escapeHtml(datePreset.replace('_', ' '))})</div>
             <div class="kpi-value" style="color: var(--accent-primary);">${formatTenantMoney(kpis.totalSales || '0')}</div>
@@ -15198,7 +15212,7 @@
                 `}
                 <span>&bull; Register <strong>${escapeHtml(state.registerCode || (registers[0]?.code || 'No Register'))}</strong></span>
                 <button class="btn btn-secondary btn-sm" onclick="openSwitchRegisterModal()" style="font-size: 11px; padding: 2px 8px;">Change Register</button>
-                <button class="btn btn-secondary btn-sm" id="posScaleStatusBtn" onclick="openPosScaleSettingsModal()" style="font-size: 11px; padding: 2px 8px;">${typeof getScaleStatusBadgeText === 'function' ? getScaleStatusBadgeText() : '⚖️ Scale: Manual'}</button>
+                <button class="btn btn-secondary btn-sm" id="posScaleStatusBtn" onclick="openPosScaleSettingsModal()" style="display: none !important; font-size: 11px; padding: 2px 8px;" aria-hidden="true">${typeof getScaleStatusBadgeText === 'function' ? getScaleStatusBadgeText() : '⚖️ Scale: Manual'}</button>
                 <button class="btn btn-secondary btn-sm" id="btnOpenOfflineQueue" onclick="openOfflineSyncQueueModal()" style="font-size: 11px; padding: 2px 8px;">Offline Queue</button>
                 <button class="btn btn-secondary btn-sm" id="btnSyncOfflineSnapshot" onclick="syncOfflineSnapshotForActiveBranch(true)" style="font-size: 11px; padding: 2px 8px;">Refresh Local Data</button>
               </div>
@@ -19581,10 +19595,17 @@
         if (typeof renderPosProductSections === 'function') renderPosProductSections();
         await updatePosOfflineFreshnessBadge();
 
+        const activeOfflineBranch = (state.cachedBranches || []).find(b => b.id === (offSale.branchId || state.branchId)) || {};
         const offReceiptData = {
           invoiceNumber: offSale.invoiceNumber,
           businessName: state.tenantName || 'NexStock Retail',
-          branchName: state.branchName || 'Main Store',
+          shopDisplayName: offSale.shopDisplayName || state.shopDisplayName || null,
+          branchCode: offSale.branchCode || activeOfflineBranch.code || null,
+          branchName: offSale.branchName || activeOfflineBranch.name || state.branchName || 'Main Store',
+          branchAddress: offSale.branchAddress ?? activeOfflineBranch.address ?? null,
+          branchPhone: offSale.branchPhone ?? activeOfflineBranch.phone ?? null,
+          branchCity: offSale.branchCity ?? activeOfflineBranch.city ?? null,
+          branchEmail: offSale.branchEmail ?? activeOfflineBranch.email ?? null,
           registerCode: state.registerCode || 'OFFLINE-REG',
           cashierName: state.fullName || 'Cashier',
           formattedTimestamp: new Date(offSale.createdAt).toLocaleString(),
@@ -19721,10 +19742,17 @@
         }
 
         // Construct receipt data immediately from checkout response (eliminates network delay & limbo state)
+        const onlineSaleBranch = (state.cachedBranches || []).find(b => b.id === (sale.branchId || state.branchId)) || {};
         const receiptData = {
           invoiceNumber: sale.invoiceNumber,
           businessName: state.tenantName || 'NexStock Retail',
-          branchName: state.branchName || 'Main Store',
+          shopDisplayName: sale.shopDisplayName || state.shopDisplayName || null,
+          branchCode: sale.branchCode || onlineSaleBranch.code || null,
+          branchName: sale.branchName || onlineSaleBranch.name || state.branchName || 'Main Store',
+          branchAddress: sale.branchAddress ?? onlineSaleBranch.address ?? null,
+          branchPhone: sale.branchPhone ?? onlineSaleBranch.phone ?? null,
+          branchCity: sale.branchCity ?? onlineSaleBranch.city ?? null,
+          branchEmail: sale.branchEmail ?? onlineSaleBranch.email ?? null,
           registerCode: state.registerCode || 'REG-01',
           cashierName: state.fullName || 'Cashier',
           formattedTimestamp: new Date(sale.createdAt || Date.now()).toLocaleString(),
@@ -19807,9 +19835,9 @@
         ? (city && !addr.toLowerCase().includes(city.toLowerCase()) ? `${addr}, ${city}` : addr)
         : city;
       return `
-        <div style="font-size:${subFont}; color:${subColor};">${escapeHtml(brName)}</div>
-        ${addrLine ? `<div style="font-size:${subFont}; color:${subColor};">${escapeHtml(addrLine)}</div>` : ''}
-        ${phone ? `<div style="font-size:${subFont}; color:${subColor};">Tel: ${escapeHtml(phone)}</div>` : ''}
+        <div style="font-size:${subFont}; color:${subColor}; word-break: break-word; overflow-wrap: anywhere;">${escapeHtml(brName)}</div>
+        ${addrLine ? `<div style="font-size:${subFont}; color:${subColor}; word-break: break-word; overflow-wrap: anywhere;">${escapeHtml(addrLine)}</div>` : ''}
+        ${phone ? `<div style="font-size:${subFont}; color:${subColor}; word-break: break-word; overflow-wrap: anywhere;">Tel: ${escapeHtml(phone)}</div>` : ''}
       `;
     }
 
@@ -23447,10 +23475,20 @@
       return ['READ_ONLY', 'EXPIRED', 'SUSPENDED', 'CANCELLED'].includes(ent.status);
     }
 
+    function getUnifiedNotificationItems() {
+      if (Array.isArray(state.notificationsCache?.items)) {
+        return state.notificationsCache.items;
+      }
+      if (Array.isArray(state.subCache?.notifications)) {
+        return state.subCache.notifications;
+      }
+      return [];
+    }
+
     function syncTopbarSubNotifBadge(notifications) {
       const badgeEl = document.getElementById('topbarSubNotifBadge');
       const btnEl = document.getElementById('btnTopbarSubNotif');
-      const list = Array.isArray(notifications) ? notifications : (state.subCache?.notifications || []);
+      const list = Array.isArray(notifications) ? notifications : getUnifiedNotificationItems();
       const unread = list.filter(n => !n.isRead).length;
       if (badgeEl) {
         badgeEl.textContent = unread > 99 ? '99+' : String(unread);
@@ -23458,64 +23496,286 @@
       }
       if (btnEl) {
         btnEl.title = unread > 0
-          ? `Subscription & Billing Notifications (${unread} unread)`
-          : 'Subscription & Billing Notifications';
+          ? `Notifications & Announcements (${unread} unread)`
+          : 'Notifications & Announcements';
       }
     }
 
     async function refreshTopbarSubNotifications(force = false) {
-      if (!state.token || !state.tenantId || state.activeView === 'platform-admin') return;
+      if (!state.token || !state.tenantId || state.activeView === 'platform-admin') return getUnifiedNotificationItems();
+      if (state._notifFetchPromise) return state._notifFetchPromise;
       const now = Date.now();
-      if (!force && state._lastSubNotifFetchAt && now - state._lastSubNotifFetchAt < 45000) {
-        syncTopbarSubNotifBadge();
-        return;
+      if (!force && state._lastSubNotifFetchAt && now - state._lastSubNotifFetchAt < 20000 && Array.isArray(state.notificationsCache?.items)) {
+        syncTopbarSubNotifBadge(state.notificationsCache.items);
+        return state.notificationsCache.items;
       }
       state._lastSubNotifFetchAt = now;
+      state._notifFetchPromise = (async () => {
+        try {
+          const res = await apiFetch('/v1/notifications', { silent: true });
+          const items = Array.isArray(res?.items) ? res.items : [];
+          state.notificationsCache = {
+            items,
+            unreadCount: typeof res?.unreadCount === 'number' ? res.unreadCount : items.filter(n => !n.isRead).length,
+            fetchedAt: Date.now()
+          };
+          if (!state.subCache) state.subCache = {};
+          state.subCache.notifications = items;
+          syncTopbarSubNotifBadge(items);
+          return items;
+        } catch {
+          return getUnifiedNotificationItems();
+        } finally {
+          state._notifFetchPromise = null;
+        }
+      })();
+      return state._notifFetchPromise;
+    }
+
+    function urlBase64ToUint8Array(base64String) {
+      const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+      const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+      const rawData = atob(base64);
+      const outputArray = new Uint8Array(rawData.length);
+      for (let i = 0; i < rawData.length; i += 1) {
+        outputArray[i] = rawData.charCodeAt(i);
+      }
+      return outputArray;
+    }
+
+    function detectClientPushPlatformSource() {
+      if (window.__TAURI_INTERNALS__ || window.__TAURI__) return 'DESKTOP';
+      const ua = String(navigator.userAgent || '').toLowerCase();
+      if (document.referrer && document.referrer.includes('android-app://')) return 'ANDROID_TWA';
+      if (/android|iphone|ipad|ipod|mobile/i.test(ua)) return 'MOBILE_WEB';
+      return 'WEB';
+    }
+
+    async function refreshPushNotificationStatus() {
+      if (!state.token || !state.tenantId) return null;
+      const status = {
+        supported: Boolean(typeof window !== 'undefined' && 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window),
+        permission: (typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'),
+        webPushConfigured: false,
+        vapidPublicKey: null,
+        activeSubscriptionsCount: 0,
+        browserSubscribed: false,
+        endpoint: null,
+      };
       try {
-        const res = await apiFetch('/v1/subscriptions/notifications', { silent: true });
-        const items = Array.isArray(res?.items) ? res.items : [];
-        if (!state.subCache) state.subCache = {};
-        state.subCache.notifications = items;
-        syncTopbarSubNotifBadge(items);
-      } catch {
-        // Non-blocking background badge check
+        const cfg = await apiFetch('/v1/notifications/push/config', { silent: true });
+        status.webPushConfigured = Boolean(cfg?.webPushConfigured);
+        status.vapidPublicKey = cfg?.vapidPublicKey || null;
+        status.activeSubscriptionsCount = Number(cfg?.activeSubscriptionsCount || 0);
+      } catch {}
+      if (status.supported) {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration('/sw.js') || await navigator.serviceWorker.ready.catch(() => null);
+          if (reg && reg.pushManager) {
+            const sub = await reg.pushManager.getSubscription();
+            if (sub) {
+              status.browserSubscribed = true;
+              status.endpoint = sub.endpoint;
+            }
+          }
+        } catch {}
+      }
+      state.pushNotifStatus = status;
+      return status;
+    }
+
+    async function enableDevicePushNotifications(btnEl = null) {
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Enabling...'; }
+      try {
+        const st = state.pushNotifStatus || await refreshPushNotificationStatus();
+        if (!st || !st.supported) {
+          showToast('Push notifications are not supported by this browser. Real-time in-app alerts remain active.', 'info');
+          return;
+        }
+        if (!st.webPushConfigured || !st.vapidPublicKey) {
+          showToast('Push server keys are not configured yet. Real-time in-app alerts remain active.', 'info');
+          return;
+        }
+        const perm = await Notification.requestPermission();
+        if (perm !== 'granted') {
+          showToast('Notification permission was not granted. You can still view alerts here anytime.', 'warning');
+          await refreshPushNotificationStatus();
+          drawTopbarNotificationsModalBody();
+          return;
+        }
+        const reg = (await navigator.serviceWorker.getRegistration('/sw.js')) || (await navigator.serviceWorker.register('/sw.js'));
+        await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(st.vapidPublicKey),
+          });
+        }
+        const subJson = sub.toJSON ? sub.toJSON() : {};
+        await apiFetch('/v1/notifications/push/subscriptions', {
+          method: 'POST',
+          body: JSON.stringify({
+            endpoint: sub.endpoint,
+            keys: {
+              p256dh: subJson.keys?.p256dh || '',
+              auth: subJson.keys?.auth || '',
+            },
+            platformSource: detectClientPushPlatformSource(),
+            deviceLabel: navigator.platform || navigator.userAgent?.slice(0, 60) || 'Browser Device',
+            permissionState: 'GRANTED',
+          }),
+        });
+        showToast('Device push notifications enabled!', 'success');
+        await refreshPushNotificationStatus();
+        drawTopbarNotificationsModalBody();
+      } catch (err) {
+        showToast(err?.message || 'Unable to enable device push notifications', 'error');
+      } finally {
+        if (btnEl) { btnEl.disabled = false; }
       }
     }
 
-    async function openTopbarSubNotificationsModal() {
-      await refreshTopbarSubNotifications(true);
-      const list = Array.isArray(state.subCache?.notifications) ? state.subCache.notifications : [];
-      const unread = list.filter(n => !n.isRead).length;
-      openModal({
-        title: `Subscription & Billing Notifications${unread > 0 ? ` (${unread} unread)` : ''}`,
-        maxWidth: '620px',
-        bodyHtml: `
-          ${list.length === 0 ? `
-            <div style="font-size: 13px; color: var(--text-secondary); padding: 14px 0;">
-              No subscription notifications yet. Updates about bank slip approvals, rejections, renewals, and Enterprise quotes will appear here.
-            </div>
-          ` : `
-            <div style="display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto;">
-              ${list.slice(0, 20).map(n => `
-                <div class="sub-notif-item ${n.isRead ? '' : 'unread'}" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 8px;">
-                  <div style="min-width: 0; flex: 1;">
-                    <div style="font-size: 13px; font-weight: 700;">${escapeHtml(n.title)}</div>
-                    <div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">${escapeHtml(n.message)}</div>
-                    <div style="font-size: 11px; color: var(--text-secondary); margin-top: 4px;">${escapeHtml(new Date(n.createdAt).toLocaleString())}</div>
+    async function disableDevicePushNotifications(btnEl = null) {
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Disabling...'; }
+      try {
+        const reg = await navigator.serviceWorker.getRegistration('/sw.js');
+        const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
+        if (sub) {
+          await apiFetch('/v1/notifications/push/subscriptions', {
+            method: 'DELETE',
+            body: JSON.stringify({ endpoint: sub.endpoint }),
+          }).catch(() => {});
+          await sub.unsubscribe().catch(() => {});
+        }
+        showToast('Device push notifications paused for this browser.', 'info');
+        await refreshPushNotificationStatus();
+        drawTopbarNotificationsModalBody();
+      } catch (err) {
+        showToast(err?.message || 'Unable to disable device push', 'error');
+      } finally {
+        if (btnEl) { btnEl.disabled = false; }
+      }
+    }
+
+    function setTopbarNotifFilter(filterKind) {
+      state._notifModalFilter = filterKind || 'ALL';
+      drawTopbarNotificationsModalBody();
+    }
+
+    function buildPushStatusBannerHtml() {
+      const ps = state.pushNotifStatus;
+      if (!ps) return '<div style="font-size: 11px; color: var(--text-secondary);">Checking push notification capability...</div>';
+      if (!ps.supported) {
+        return `<span class="badge-pill badge-blue">In-App Live Alerts Active</span> <span style="font-size: 11px; color: var(--text-secondary);">Browser push APIs unavailable here; live alerts stay active while open.</span>`;
+      }
+      if (!ps.webPushConfigured) {
+        return `<span class="badge-pill badge-blue">In-App Live Alerts Active</span> <span style="font-size: 11px; color: var(--text-secondary);">Device push standby (server keys not set).</span>`;
+      }
+      if (ps.permission === 'denied') {
+        return `<span class="badge-pill badge-yellow">Browser Push Blocked</span> <span style="font-size: 11px; color: var(--text-secondary);">Enable Notifications in browser site settings to receive background alerts.</span>`;
+      }
+      if (ps.browserSubscribed) {
+        return `
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span><span class="badge-pill badge-green">● Device Push Active</span> <span style="font-size: 11px; color: var(--text-secondary);">(${ps.activeSubscriptionsCount || 1} active device)</span></span>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="disableDevicePushNotifications(this)">Pause Push</button>
+          </div>
+        `;
+      }
+      return `
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <span style="font-size: 12px; color: var(--text-secondary);">Receive instant announcements &amp; subscription alerts even when NexStock is minimized.</span>
+          <button type="button" class="btn btn-primary btn-sm" onclick="enableDevicePushNotifications(this)">🔔 Enable Push Alerts</button>
+        </div>
+      `;
+    }
+
+    function drawTopbarNotificationsModalBody() {
+      const bodyHost = document.getElementById('topbarNotifModalBody');
+      if (!bodyHost) return;
+      const list = getUnifiedNotificationItems();
+      const filter = state._notifModalFilter || 'ALL';
+      const unreadTotal = list.filter(n => !n.isRead).length;
+      const filtered = list.filter(n => {
+        if (filter === 'UNREAD') return !n.isRead;
+        if (filter === 'ANNOUNCEMENT') return n.sourceKind === 'ANNOUNCEMENT';
+        return true;
+      });
+      const titleEl = document.querySelector('#modalContainer .modal-header h3, #modalContainer .modal-title');
+      if (titleEl) {
+        titleEl.textContent = `Notifications & Announcements${unreadTotal > 0 ? ` (${unreadTotal} unread)` : ''}`;
+      }
+      const markAllBtn = document.getElementById('btnModalMarkAllNotifRead');
+      if (markAllBtn) {
+        markAllBtn.style.display = unreadTotal > 0 ? '' : 'none';
+      }
+
+      bodyHost.innerHTML = `
+        <div style="padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-primary); margin-bottom: 10px;">
+          ${buildPushStatusBannerHtml()}
+        </div>
+
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px;">
+          <button type="button" class="btn btn-sm ${filter === 'ALL' ? 'btn-primary' : 'btn-secondary'}" onclick="setTopbarNotifFilter('ALL')">All (${list.length})</button>
+          <button type="button" class="btn btn-sm ${filter === 'UNREAD' ? 'btn-primary' : 'btn-secondary'}" onclick="setTopbarNotifFilter('UNREAD')">Unread (${unreadTotal})</button>
+          <button type="button" class="btn btn-sm ${filter === 'ANNOUNCEMENT' ? 'btn-primary' : 'btn-secondary'}" onclick="setTopbarNotifFilter('ANNOUNCEMENT')">Announcements (${list.filter(n => n.sourceKind === 'ANNOUNCEMENT').length})</button>
+        </div>
+
+        ${state._notifLoading && list.length === 0 ? `
+          <div style="padding: 18px 0; text-align: center; font-size: 13px; color: var(--text-secondary);">Loading notifications...</div>
+        ` : filtered.length === 0 ? `
+          <div style="font-size: 13px; color: var(--text-secondary); padding: 14px 0;">
+            ${filter === 'UNREAD' ? 'All notifications are caught up!' : 'No notifications yet. Updates about announcements, bank slip approvals, rejections, and renewals appear here.'}
+          </div>
+        ` : `
+          <div style="display: flex; flex-direction: column; gap: 8px; max-height: 390px; overflow-y: auto; padding-right: 2px;">
+            ${filtered.slice(0, 40).map(n => `
+              <div class="sub-notif-item ${n.isRead ? '' : 'unread'}" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 8px;">
+                <div style="min-width: 0; flex: 1 1 230px; word-break: break-word; overflow-wrap: anywhere;">
+                  <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 2px;">
+                    <span class="badge-pill ${n.sourceKind === 'ANNOUNCEMENT' ? 'badge-blue' : (n.severity === 'CRITICAL' ? 'badge-red' : n.severity === 'WARNING' ? 'badge-yellow' : 'badge-green')}" style="font-size: 10px;">
+                      ${n.sourceKind === 'ANNOUNCEMENT' ? (n.scope === 'TARGETED' ? 'Direct Notice' : 'Platform Notice') : escapeHtml(n.eventType || 'Billing')}
+                    </span>
+                    <span style="font-size: 13px; font-weight: 700;">${escapeHtml(n.title)}</span>
                   </div>
-                  ${!n.isRead
-                    ? `<button type="button" class="btn btn-secondary btn-sm" onclick="markSubNotificationRead('${escapeHtml(n.id)}').then(() => openTopbarSubNotificationsModal())">Mark Read</button>`
-                    : `<span style="font-size: 11px; color: var(--text-secondary);">Read</span>`}
+                  <div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px; line-height: 1.4;">${escapeHtml(n.message)}</div>
+                  <div style="font-size: 11px; color: var(--text-secondary); margin-top: 4px;">${escapeHtml(new Date(n.createdAt).toLocaleString())}</div>
                 </div>
-              `).join('')}
-            </div>
-          `}
-        `,
+                <div style="flex-shrink: 0;">
+                  ${!n.isRead
+                    ? `<button type="button" class="btn btn-secondary btn-sm" onclick="markSubNotificationRead('${escapeHtml(n.id)}', this)">Mark Read</button>`
+                    : `<span style="font-size: 11px; color: var(--text-secondary);">Read ✓</span>`}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      `;
+    }
+
+    function openTopbarSubNotificationsModal() {
+      const list = getUnifiedNotificationItems();
+      const unread = list.filter(n => !n.isRead).length;
+      const canManageSub = hasPermission('sub:subscription:read');
+      state._notifLoading = list.length === 0;
+      openModal({
+        title: `Notifications & Announcements${unread > 0 ? ` (${unread} unread)` : ''}`,
+        maxWidth: '640px',
+        bodyHtml: `<div id="topbarNotifModalBody"></div>`,
         footerHtml: `
-          ${unread > 0 ? `<button type="button" class="btn btn-secondary" onclick="markAllSubNotificationsRead().then(() => openTopbarSubNotificationsModal())">Mark All Read</button>` : ''}
-          <button type="button" class="btn btn-primary" onclick="closeModal(); openSubscriptionBillingTab();">Open Subscription Portal</button>
+          <button type="button" id="btnModalMarkAllNotifRead" class="btn btn-secondary" style="${unread > 0 ? '' : 'display:none;'}" onclick="markAllSubNotificationsRead(this)">Mark All Read</button>
+          ${canManageSub ? `<button type="button" class="btn btn-primary" onclick="closeModal(); openSubscriptionBillingTab();">Subscription Portal</button>` : ''}
           <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
         `
+      });
+      drawTopbarNotificationsModalBody();
+      refreshTopbarSubNotifications(true).finally(() => {
+        state._notifLoading = false;
+        drawTopbarNotificationsModalBody();
+      });
+      refreshPushNotificationStatus().then(() => {
+        drawTopbarNotificationsModalBody();
       });
     }
 
@@ -24515,23 +24775,26 @@
         </div>
 
         <div class="pa-split-grid">
-          <div class="card" style="margin-bottom: 0;">
+          <div class="card" style="margin-bottom: 0;" id="settingsSubNotifCard">
             <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-              <span>Subscription Notifications ${unreadCount > 0 ? `<span class="badge-pill badge-red">${unreadCount} unread</span>` : ''}</span>
-              ${unreadCount > 0 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="markAllSubNotificationsRead()">Mark All Read</button>` : ''}
+              <span>Notifications &amp; Announcements ${unreadCount > 0 ? `<span class="badge-pill badge-red" id="settingsSubNotifUnreadBadge">${unreadCount} unread</span>` : ''}</span>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                ${unreadCount > 0 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="markAllSubNotificationsRead(this)">Mark All Read</button>` : ''}
+                ${notifications.length > 8 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="openTopbarSubNotificationsModal()">View All (${notifications.length})</button>` : ''}
+              </div>
             </div>
             ${notifications.length === 0 ? `
               <div style="font-size: 12px; color: var(--text-secondary);">No subscription lifecycle alerts yet.</div>
             ` : `
               <div style="display: flex; flex-direction: column; gap: 8px;">
                 ${notifications.slice(0, 8).map(n => `
-                  <div class="sub-notif-item ${n.isRead ? '' : 'unread'}">
-                    <div style="min-width: 0;">
+                  <div class="sub-notif-item ${n.isRead ? '' : 'unread'}" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap;">
+                    <div style="min-width: 0; flex: 1 1 200px; word-break: break-word; overflow-wrap: anywhere;">
                       <div style="font-size: 13px; font-weight: 700;">${escapeHtml(n.title)}</div>
                       <div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">${escapeHtml(n.message)}</div>
                       <div style="font-size: 11px; color: var(--text-secondary); margin-top: 4px;">${escapeHtml(new Date(n.createdAt).toLocaleString())}</div>
                     </div>
-                    ${!n.isRead ? `<button type="button" class="btn btn-secondary btn-sm" onclick="markSubNotificationRead('${escapeHtml(n.id)}')">Mark Read</button>` : '<span style="font-size: 11px; color: var(--text-secondary);">Read</span>'}
+                    ${!n.isRead ? `<button type="button" class="btn btn-secondary btn-sm" style="flex-shrink:0;" onclick="markSubNotificationRead('${escapeHtml(n.id)}', this)">Mark Read</button>` : '<span style="font-size: 11px; color: var(--text-secondary); flex-shrink:0;">Read ✓</span>'}
                   </div>
                 `).join('')}
               </div>
@@ -24588,27 +24851,106 @@
       }
     }
 
-    async function markSubNotificationRead(notificationId) {
+    async function markSubNotificationRead(notificationId, btnEl = null) {
+      if (!notificationId || state._notifMarkingIds?.has(notificationId)) return;
+      if (!state._notifMarkingIds) state._notifMarkingIds = new Set();
+      state._notifMarkingIds.add(notificationId);
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Saving...';
+      }
+
+      const items = getUnifiedNotificationItems();
+      const target = items.find(n => n.id === notificationId);
+      const prevIsRead = target ? target.isRead : false;
+      const prevReadAt = target ? target.readAt : null;
+
+      if (target) {
+        target.isRead = true;
+        target.readAt = new Date().toISOString();
+      }
+      if (state.notificationsCache) {
+        state.notificationsCache.unreadCount = items.filter(n => !n.isRead).length;
+      }
+      syncTopbarSubNotifBadge(items);
+      drawTopbarNotificationsModalBody();
+      if (state.activeView === 'settings' && typeof drawSubscriptionSection === 'function') {
+        try { drawSubscriptionSection(); } catch {}
+      }
+
       try {
-        await apiFetch(`/v1/subscriptions/notifications/${encodeURIComponent(notificationId)}/read`, {
+        await apiFetch(`/v1/notifications/${encodeURIComponent(notificationId)}/read`, {
           method: 'POST',
           body: JSON.stringify({})
         });
-        await refreshSubscriptionTab();
       } catch (err) {
+        if (target) {
+          target.isRead = prevIsRead;
+          target.readAt = prevReadAt;
+        }
+        if (state.notificationsCache) {
+          state.notificationsCache.unreadCount = items.filter(n => !n.isRead).length;
+        }
+        syncTopbarSubNotifBadge(items);
+        drawTopbarNotificationsModalBody();
         showToast(err?.message || 'Failed to mark notification read', 'error');
+      } finally {
+        state._notifMarkingIds.delete(notificationId);
       }
     }
 
-    async function markAllSubNotificationsRead() {
+    async function markAllSubNotificationsRead(btnEl = null) {
+      if (state._notifMarkAllBusy) return;
+      state._notifMarkAllBusy = true;
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Updating...';
+      }
+      const items = getUnifiedNotificationItems();
+      const prevSnapshot = items.map(n => ({ id: n.id, isRead: n.isRead, readAt: n.readAt }));
+      const nowIso = new Date().toISOString();
+      items.forEach(n => {
+        if (!n.isRead) {
+          n.isRead = true;
+          n.readAt = nowIso;
+        }
+      });
+      if (state.notificationsCache) {
+        state.notificationsCache.unreadCount = 0;
+      }
+      syncTopbarSubNotifBadge(items);
+      drawTopbarNotificationsModalBody();
+      if (state.activeView === 'settings' && typeof drawSubscriptionSection === 'function') {
+        try { drawSubscriptionSection(); } catch {}
+      }
+
       try {
-        await apiFetch('/v1/subscriptions/notifications/read-all', {
+        await apiFetch('/v1/notifications/read-all', {
           method: 'POST',
           body: JSON.stringify({})
         });
-        await refreshSubscriptionTab();
+        showToast('All notifications marked read.', 'success');
       } catch (err) {
+        const snapMap = new Map(prevSnapshot.map(s => [s.id, s]));
+        items.forEach(n => {
+          const prev = snapMap.get(n.id);
+          if (prev) {
+            n.isRead = prev.isRead;
+            n.readAt = prev.readAt;
+          }
+        });
+        if (state.notificationsCache) {
+          state.notificationsCache.unreadCount = items.filter(n => !n.isRead).length;
+        }
+        syncTopbarSubNotifBadge(items);
+        drawTopbarNotificationsModalBody();
         showToast(err?.message || 'Failed to update notifications', 'error');
+      } finally {
+        state._notifMarkAllBusy = false;
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = 'Mark All Read';
+        }
       }
     }
 
@@ -24620,7 +24962,9 @@
       if (!state.paCache || typeof state.paCache !== 'object') {
         state.paCache = {
           tab: 'overview',
+          tabSeq: 0,
           securityMe: null,
+          pinError: '',
           analytics: null,
           analyticsFilters: { startDate: '', endDate: '', planCode: '', status: '' },
           businesses: [],
@@ -24631,16 +24975,36 @@
           planHistory: [],
           enquiries: [],
           enquiryFilters: { status: '', search: '' },
+          announcements: [],
+          announcementPreview: null,
+          announcementForm: { scope: 'GLOBAL', severity: 'INFO', targetTenantIds: [], title: '', message: '' },
           bankSettings: null,
           admins: [],
           auditLogs: [],
           alerts: [],
           backups: [],
-          mfaSetupData: null,
           busy: false
         };
       }
       return state.paCache;
+    }
+
+    async function withPaButtonAction(btnOrId, loadingLabel, fn) {
+      const btn = typeof btnOrId === 'string' ? document.getElementById(btnOrId) : btnOrId;
+      if (btn && btn.disabled) return;
+      const prevHtml = btn ? btn.innerHTML : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner-sm" style="width:12px;height:12px;border-width:2px;margin-right:5px;"></span> ${escapeHtml(loadingLabel || 'Working...')}`;
+      }
+      try {
+        return await fn(btn);
+      } finally {
+        if (btn && document.body.contains(btn)) {
+          btn.disabled = false;
+          btn.innerHTML = prevHtml;
+        }
+      }
     }
 
     function paStatusBadgeClass(status) {
@@ -24660,6 +25024,83 @@
       return formatSubMoney(val, cur);
     }
 
+    function renderPlatformAdminPinGate(pa) {
+      const container = document.getElementById('mainContainer');
+      if (!container || state.activeView !== 'platform-admin') return;
+      const me = pa.securityMe || {};
+      const pinConfigured = me.pinConfigured !== false;
+      const lockedUntil = me.pinLockedUntil ? new Date(me.pinLockedUntil) : null;
+      const isLocked = lockedUntil && lockedUntil.getTime() > Date.now();
+      container.innerHTML = `
+        <div class="card" style="max-width: 460px; margin: 28px auto; padding: 24px;">
+          <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent-primary); margin-bottom: 6px;">NexStock SaaS Governance</div>
+          <h1 style="font-size: 20px; font-weight: 800; margin: 0 0 8px;">Platform Super Admin PIN Verification</h1>
+          <p style="font-size: 13px; color: var(--text-secondary); margin: 0 0 16px; line-height: 1.5;">
+            Enter your Super Admin PIN to unlock platform administration controls for <strong>${escapeHtml(me.email || state.userEmail || 'Super Admin')}</strong>.
+          </p>
+          ${!pinConfigured ? `
+            <div style="padding: 10px 12px; border-radius: 8px; border: 1px solid var(--status-warning); background: rgba(245, 158, 11, 0.12); font-size: 12px; margin-bottom: 14px;">
+              Super Admin PIN is not yet initialized in server environment (<code>SUPER_ADMIN_PIN</code>). Configure it before unlocking.
+            </div>
+          ` : ''}
+          ${isLocked ? `
+            <div style="padding: 10px 12px; border-radius: 8px; border: 1px solid var(--status-danger); background: rgba(239, 68, 68, 0.1); font-size: 12px; color: var(--status-danger); margin-bottom: 14px;">
+              Too many failed PIN attempts. Try again after ${escapeHtml(lockedUntil.toLocaleTimeString())}.
+            </div>
+          ` : ''}
+          ${pa.pinError ? `
+            <div id="paPinGateError" style="padding: 10px 12px; border-radius: 8px; border: 1px solid var(--status-danger); background: rgba(239, 68, 68, 0.1); font-size: 12px; color: var(--status-danger); margin-bottom: 14px;">
+              ${escapeHtml(pa.pinError)}
+            </div>
+          ` : ''}
+          <form onsubmit="submitPaPinVerify(event)" style="display: flex; flex-direction: column; gap: 12px;">
+            <div class="form-group" style="margin: 0;">
+              <label class="form-label" for="paPinVerifyInput">Super Admin PIN</label>
+              <input type="password" id="paPinVerifyInput" class="form-input" autocomplete="off" inputmode="numeric" minlength="6" maxlength="32" required placeholder="Enter Super Admin PIN" ${!pinConfigured || isLocked ? 'disabled' : ''}>
+            </div>
+            <div style="display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap;">
+              <button type="submit" id="btnPaPinVerify" class="btn btn-primary" ${!pinConfigured || isLocked ? 'disabled' : ''}>Unlock Super Admin Console</button>
+            </div>
+          </form>
+        </div>
+      `;
+    }
+
+    async function submitPaPinVerify(event) {
+      event.preventDefault();
+      const pa = ensurePlatformAdminState();
+      const pinVal = document.getElementById('paPinVerifyInput')?.value?.trim() || '';
+      if (!pinVal) return;
+      pa.pinError = '';
+      await withPaButtonAction('btnPaPinVerify', 'Verifying PIN...', async () => {
+        try {
+          const res = await apiFetch('/v1/platform/security/pin/verify', {
+            method: 'POST',
+            body: JSON.stringify({ pin: pinVal }),
+            silent: true,
+          });
+          pa.securityMe = {
+            ...(pa.securityMe || {}),
+            pinRequired: true,
+            pinConfigured: true,
+            pinVerified: Boolean(res?.pinVerified ?? true),
+            pinVerifiedUntil: res?.pinVerifiedUntil || null,
+            pinState: 'VERIFIED',
+          };
+          if (state.user) {
+            state.user.pinVerified = true;
+            state.user.pinConfigured = true;
+          }
+          showToast('Platform Super Admin console unlocked.', 'success');
+          await switchPlatformAdminTab(pa.tab || 'overview');
+        } catch (err) {
+          pa.pinError = err?.detail || err?.message || 'Incorrect Super Admin PIN.';
+          pa.securityMe = await apiFetch('/v1/platform/security/me', { silent: true }).catch(() => pa.securityMe);
+          renderPlatformAdminPinGate(pa);
+        }
+      });
+    }
+
     async function renderPlatformAdminView() {
       const container = document.getElementById('mainContainer');
       if (!container) return;
@@ -24674,23 +25115,36 @@
       }
 
       const pa = ensurePlatformAdminState();
-      container.innerHTML = `<div class="card"><div style="font-size: 13px; color: var(--text-secondary);">Loading Platform Super Admin Console...</div></div>`;
+      container.innerHTML = `<div class="card"><div style="font-size: 13px; color: var(--text-secondary);">Verifying Super Admin session...</div></div>`;
+      pa.securityMe = await apiFetch('/v1/platform/security/me', { silent: true }).catch(() => pa.securityMe);
+      if (!pa.securityMe || pa.securityMe.pinVerified !== true) {
+        renderPlatformAdminPinGate(pa);
+        return;
+      }
       await loadPlatformAdminTabData(pa.tab || 'overview');
       drawPlatformAdminConsole();
     }
 
     async function switchPlatformAdminTab(tabName) {
       const pa = ensurePlatformAdminState();
+      if (!pa.securityMe || pa.securityMe.pinVerified !== true) {
+        renderPlatformAdminPinGate(pa);
+        return;
+      }
       pa.tab = tabName;
+      pa.tabSeq = (pa.tabSeq || 0) + 1;
+      const mySeq = pa.tabSeq;
+      pa.tabLoading = true;
       drawPlatformAdminConsole();
-      await loadPlatformAdminTabData(tabName);
+      await loadPlatformAdminTabData(tabName, mySeq);
+      if (mySeq !== pa.tabSeq) return;
+      pa.tabLoading = false;
       drawPlatformAdminConsole();
     }
 
-    async function loadPlatformAdminTabData(tabName) {
+    async function loadPlatformAdminTabData(tabName, expectedSeq = null) {
       const pa = ensurePlatformAdminState();
       try {
-        pa.securityMe = await apiFetch('/v1/platform/security/me', { silent: true }).catch(() => pa.securityMe);
         if (tabName === 'overview') {
           const f = pa.analyticsFilters || {};
           const qs = new URLSearchParams();
@@ -24698,50 +25152,78 @@
           if (f.endDate) qs.set('endDate', f.endDate);
           if (f.planCode) qs.set('planCode', f.planCode);
           if (f.status) qs.set('status', f.status);
-          pa.analytics = await apiFetch('/v1/platform/analytics/overview' + (qs.toString() ? '?' + qs.toString() : ''));
+          const analyticsRes = await apiFetch('/v1/platform/analytics/overview' + (qs.toString() ? '?' + qs.toString() : ''), { silent: true });
+          if (expectedSeq !== null && expectedSeq !== pa.tabSeq) return;
+          pa.analytics = analyticsRes;
         } else if (tabName === 'businesses') {
           const f = pa.businessFilters || {};
           const qs = new URLSearchParams({ limit: '50', offset: '0' });
           if (f.search) qs.set('search', f.search);
           if (f.status) qs.set('status', f.status);
           if (f.planCode) qs.set('planCode', f.planCode);
-          const res = await apiFetch('/v1/platform/businesses?' + qs.toString());
+          const res = await apiFetch('/v1/platform/businesses?' + qs.toString(), { silent: true });
+          if (expectedSeq !== null && expectedSeq !== pa.tabSeq) return;
           pa.businesses = res?.items || [];
         } else if (tabName === 'payments') {
           const f = pa.paymentFilters || {};
           const qs = new URLSearchParams({ limit: '100', offset: '0' });
           if (f.status) qs.set('status', f.status);
           if (f.search) qs.set('search', f.search);
-          const res = await apiFetch('/v1/platform/subscriptions/payments?' + qs.toString());
+          const res = await apiFetch('/v1/platform/subscriptions/payments?' + qs.toString(), { silent: true });
+          if (expectedSeq !== null && expectedSeq !== pa.tabSeq) return;
           pa.payments = res?.items || [];
         } else if (tabName === 'enquiries') {
-          const res = await apiFetch('/v1/platform/subscriptions/enterprise-enquiries?limit=100');
+          const res = await apiFetch('/v1/platform/subscriptions/enterprise-enquiries?limit=100', { silent: true });
+          if (expectedSeq !== null && expectedSeq !== pa.tabSeq) return;
           pa.enquiries = res?.items || [];
         } else if (tabName === 'plans') {
           const [plansRes, histRes] = await Promise.all([
-            apiFetch('/v1/subscriptions/plans'),
-            apiFetch('/v1/platform/subscriptions/plans/history?limit=40')
+            apiFetch('/v1/subscriptions/plans', { silent: true }),
+            apiFetch('/v1/platform/subscriptions/plans/history?limit=40', { silent: true })
           ]);
+          if (expectedSeq !== null && expectedSeq !== pa.tabSeq) return;
           pa.plans = plansRes?.items || [];
           pa.planHistory = histRes?.items || [];
         } else if (tabName === 'settings') {
-          pa.bankSettings = await apiFetch('/v1/subscriptions/bank-settings');
-        } else if (tabName === 'security') {
-          const [adminsRes, logsRes] = await Promise.all([
-            apiFetch('/v1/platform/security/admins').catch(() => ({ items: [] })),
-            apiFetch('/v1/platform/audit-logs?limit=80').catch(() => ({ items: [] }))
+          const bankRes = await apiFetch('/v1/subscriptions/bank-settings', { silent: true });
+          if (expectedSeq !== null && expectedSeq !== pa.tabSeq) return;
+          pa.bankSettings = bankRes;
+        } else if (tabName === 'announcements') {
+          const [annRes, bizRes] = await Promise.all([
+            apiFetch('/v1/platform/announcements', { silent: true }),
+            pa.businesses && pa.businesses.length > 0
+              ? Promise.resolve({ items: pa.businesses })
+              : apiFetch('/v1/platform/businesses?limit=100&offset=0', { silent: true }).catch(() => ({ items: [] }))
           ]);
+          if (expectedSeq !== null && expectedSeq !== pa.tabSeq) return;
+          pa.announcements = annRes?.items || [];
+          if (Array.isArray(bizRes?.items)) pa.businesses = bizRes.items;
+        } else if (tabName === 'security') {
+          const [meRes, adminsRes, logsRes] = await Promise.all([
+            apiFetch('/v1/platform/security/me', { silent: true }).catch(() => pa.securityMe),
+            apiFetch('/v1/platform/security/admins', { silent: true }).catch(() => ({ items: [] })),
+            apiFetch('/v1/platform/audit-logs?limit=80', { silent: true }).catch(() => ({ items: [] }))
+          ]);
+          if (expectedSeq !== null && expectedSeq !== pa.tabSeq) return;
+          pa.securityMe = meRes;
           pa.admins = adminsRes?.items || [];
           pa.auditLogs = logsRes?.items || [];
         } else if (tabName === 'health') {
           const [alertsRes, backupRes] = await Promise.all([
-            apiFetch('/v1/platform/monitoring/alerts'),
-            apiFetch('/v1/platform/backups/status')
+            apiFetch('/v1/platform/monitoring/alerts', { silent: true }),
+            apiFetch('/v1/platform/backups/status', { silent: true })
           ]);
+          if (expectedSeq !== null && expectedSeq !== pa.tabSeq) return;
           pa.alerts = alertsRes?.items || [];
           pa.backups = backupRes?.items || [];
         }
       } catch (err) {
+        if (err?.errorCode === 'SUB_PLATFORM_PIN_REQUIRED' || err?.status === 403 && /PIN/i.test(String(err?.message || ''))) {
+          pa.securityMe = { ...(pa.securityMe || {}), pinVerified: false };
+          pa.pinError = 'Super Admin PIN verification required or session expired.';
+          renderPlatformAdminPinGate(pa);
+          return;
+        }
         showToast(err?.message || 'Failed to load platform governance data', 'error');
       }
     }
@@ -24750,15 +25232,20 @@
       const container = document.getElementById('mainContainer');
       if (!container || state.activeView !== 'platform-admin') return;
       const pa = ensurePlatformAdminState();
+      if (!pa.securityMe || pa.securityMe.pinVerified !== true) {
+        renderPlatformAdminPinGate(pa);
+        return;
+      }
       const me = pa.securityMe || {};
       const tabs = [
         { id: 'overview', label: 'SaaS Overview & Analytics' },
         { id: 'businesses', label: 'Businesses Directory' },
         { id: 'payments', label: 'Payments Center' },
         { id: 'enquiries', label: 'Enterprise Quotes' },
+        { id: 'announcements', label: 'Announcements' },
         { id: 'plans', label: 'Plans & Pricing' },
         { id: 'settings', label: 'Bank & Platform Settings' },
-        { id: 'security', label: 'Audit & Security (2FA)' },
+        { id: 'security', label: 'PIN Security & Audit' },
         { id: 'health', label: 'Monitoring & Backups' }
       ];
 
@@ -24770,12 +25257,12 @@
             <div style="font-size: 12px; color: var(--text-secondary);">
               Operator: <strong>${escapeHtml(me.email || state.userEmail || 'Platform Admin')}</strong>
               &bull; Role: <span class="badge-pill badge-blue">${escapeHtml(me.role || state.user?.platformRole || 'SUPER_ADMIN')}</span>
-              &bull; MFA: <span class="badge-pill ${me.mfaVerified ? 'badge-green' : 'badge-yellow'}">${me.mfaVerified ? '2FA Verified' : (me.totpEnabled ? 'Step-Up Required' : 'Setup 2FA')}</span>
+              &bull; Access: <span class="badge-pill badge-green">PIN Verified</span>
             </div>
           </div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-            ${!me.mfaVerified ? `<button type="button" class="btn btn-primary btn-sm" onclick="switchPlatformAdminTab('security')">Verify / Setup 2FA</button>` : ''}
-            <button type="button" class="btn btn-secondary btn-sm" onclick="switchPlatformAdminTab('${escapeHtml(pa.tab)}')">↻ Refresh View</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="switchPlatformAdminTab('security')">Change PIN</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnPaRefreshView" onclick="switchPlatformAdminTab('${escapeHtml(pa.tab)}')">↻ Refresh View</button>
           </div>
         </div>
 
@@ -24795,6 +25282,7 @@
         case 'businesses': return renderPaBusinessesTab(pa);
         case 'payments': return renderPaPaymentsTab(pa);
         case 'enquiries': return renderPaEnquiriesTab(pa);
+        case 'announcements': return renderPaAnnouncementsTab(pa);
         case 'plans': return renderPaPlansTab(pa);
         case 'settings': return renderPaSettingsTab(pa);
         case 'security': return renderPaSecurityTab(pa);
@@ -25070,8 +25558,8 @@
         bodyHtml: `
           <form onsubmit="submitPaSuspendRestore(event, '${escapeHtml(tenantId)}', '${escapeHtml(mode)}')">
             <div class="form-group">
-              <label class="form-label">Mandatory Audit Reason</label>
-              <input type="text" id="paSuspendReasonInput" class="form-input" required minlength="3" placeholder="Explain reason for ${isSuspend ? 'suspension' : 'restoration'}">
+              <label class="form-label">Mandatory Audit Reason (min 5 characters)</label>
+              <input type="text" id="paSuspendReasonInput" class="form-input" required minlength="5" placeholder="Explain reason for ${isSuspend ? 'suspension' : 'restoration'}">
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
               <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -25099,7 +25587,7 @@
         await loadPlatformAdminTabData('businesses');
         drawPlatformAdminConsole();
       } catch (err) {
-        showToast(err?.message || 'Action failed (verify 2FA step-up in Security tab if prompted)', 'error');
+        showToast(err?.message || 'Action failed', 'error');
         if (btn) { btn.disabled = false; btn.textContent = 'Retry'; }
       }
     }
@@ -25129,16 +25617,14 @@
                   <option value="SUSPENDED" ${curStatus === 'SUSPENDED' ? 'selected' : ''}>SUSPENDED</option>
                 </select>
               </div>
-              <div class="form-group"><label class="form-label">Extend Period (Days)</label><input type="number" id="paOvExtendDays" class="form-input" min="0" max="1095" placeholder="e.g. 30"></div>
+              <div class="form-group"><label class="form-label">Extend Period (Days)</label><input type="number" id="paOvExtendDays" class="form-input" min="1" max="3650" placeholder="e.g. 30"></div>
               <div class="form-group"><label class="form-label">Custom Monthly Price</label><input type="text" id="paOvCustomPrice" class="form-input" placeholder="Optional e.g. 15000.00"></div>
               <div class="form-group"><label class="form-label">Custom Max Branches</label><input type="number" id="paOvMaxBranches" class="form-input" min="1" placeholder="Optional"></div>
-              <div class="form-group"><label class="form-label">Custom Max Warehouses</label><input type="number" id="paOvMaxWarehouses" class="form-input" min="1" placeholder="Optional"></div>
-              <div class="form-group"><label class="form-label">Custom Max Registers</label><input type="number" id="paOvMaxRegisters" class="form-input" min="1" placeholder="Optional"></div>
               <div class="form-group"><label class="form-label">Custom Max Users</label><input type="number" id="paOvMaxUsers" class="form-input" min="1" placeholder="Optional"></div>
               <div class="form-group"><label class="form-label">Custom Max Products</label><input type="number" id="paOvMaxProducts" class="form-input" min="1" placeholder="Optional"></div>
               <div class="form-group"><label class="form-label">Custom Storage (MB)</label><input type="number" id="paOvMaxStorageMb" class="form-input" min="100" placeholder="Optional e.g. 102400"></div>
             </div>
-            <div class="form-group"><label class="form-label">Audit Reason (Mandatory)</label><input type="text" id="paOvReason" class="form-input" required minlength="3" placeholder="Enterprise agreement / manual extension"></div>
+            <div class="form-group"><label class="form-label">Audit Reason (Mandatory, min 5 chars)</label><input type="text" id="paOvReason" class="form-input" required minlength="5" placeholder="Enterprise agreement / manual extension"></div>
             <div style="display: flex; justify-content: flex-end; gap: 8px;">
               <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
               <button type="submit" id="btnPaOvSave" class="btn btn-primary">Apply Override</button>
@@ -25160,8 +25646,6 @@
           ? Number(customPriceRaw).toFixed(4)
           : '';
         const maxBranchesVal = document.getElementById('paOvMaxBranches')?.value;
-        const maxWarehousesVal = document.getElementById('paOvMaxWarehouses')?.value;
-        const maxRegistersVal = document.getElementById('paOvMaxRegisters')?.value;
         const maxUsersVal = document.getElementById('paOvMaxUsers')?.value;
         const maxProductsVal = document.getElementById('paOvMaxProducts')?.value;
         const maxStorageMbVal = document.getElementById('paOvMaxStorageMb')?.value;
@@ -25170,14 +25654,12 @@
           body: JSON.stringify({
             planCode: document.getElementById('paOvPlan')?.value,
             status: document.getElementById('paOvStatus')?.value,
-            ...(extendDaysVal ? { extendDays: Number(extendDaysVal) } : {}),
+            ...(extendDaysVal && Number(extendDaysVal) >= 1 ? { extendDays: Number(extendDaysVal) } : {}),
             ...(customPriceVal ? { customMonthlyPrice: customPriceVal } : {}),
-            ...(maxBranchesVal ? { customMaxBranches: Number(maxBranchesVal) } : {}),
-            ...(maxWarehousesVal ? { customMaxWarehouses: Number(maxWarehousesVal) } : {}),
-            ...(maxRegistersVal ? { customMaxRegisters: Number(maxRegistersVal) } : {}),
-            ...(maxUsersVal ? { customMaxUsers: Number(maxUsersVal) } : {}),
-            ...(maxProductsVal ? { customMaxProducts: Number(maxProductsVal) } : {}),
-            ...(maxStorageMbVal ? { customMaxStorageMb: Number(maxStorageMbVal) } : {}),
+            ...(maxBranchesVal && Number(maxBranchesVal) >= 1 ? { customMaxBranches: Number(maxBranchesVal) } : {}),
+            ...(maxUsersVal && Number(maxUsersVal) >= 1 ? { customMaxUsers: Number(maxUsersVal) } : {}),
+            ...(maxProductsVal && Number(maxProductsVal) >= 1 ? { customMaxProducts: Number(maxProductsVal) } : {}),
+            ...(maxStorageMbVal && Number(maxStorageMbVal) >= 1 ? { customMaxStorageMb: Number(maxStorageMbVal) } : {}),
             reason: document.getElementById('paOvReason')?.value?.trim()
           })
         });
@@ -25284,9 +25766,8 @@
     async function confirmApprovePaPayment(submissionId, businessName, amountDisplay) {
       const ok = typeof nexConfirm === 'function'
         ? await nexConfirm(
-            'Approve Bank Transfer & Activate Plan',
             `Confirm receipt of ${amountDisplay} from ${businessName}? Approving will immediately mark the invoice PAID and activate the tenant subscription.`,
-            { confirmText: 'Approve & Activate' }
+            { title: 'Approve Bank Transfer & Activate Plan', confirmText: 'Approve & Activate' }
           )
         : true;
       if (!ok) return;
@@ -25736,12 +26217,12 @@
               <div class="form-group"><label class="form-label">Bank Branch</label><input type="text" id="paSetBankBranch" class="form-input" value="${escapeHtml(s.bankBranch || 'Bingiriya Branch')}" required></div>
               <div class="form-group"><label class="form-label">Bank Account Number</label><input type="text" id="paSetAccNum" class="form-input" value="${escapeHtml(s.bankAccountNumber || '172200270058302')}" required></div>
               <div class="form-group"><label class="form-label">Trial Duration (Days)</label><input type="number" id="paSetTrialDays" class="form-input" value="${escapeHtml(String(s.trialDaysDefault ?? s.trialDurationDays ?? 30))}" min="1" max="90"></div>
-              <div class="form-group"><label class="form-label">Grace Period (Days)</label><input type="number" id="paSetGraceDays" class="form-input" value="${escapeHtml(String(s.gracePeriodDays ?? 7))}" min="0" max="60"></div>
+              <div class="form-group"><label class="form-label">Grace Period (Days)</label><input type="number" id="paSetGraceDays" class="form-input" value="${escapeHtml(String(Math.max(1, Number(s.gracePeriodDays ?? 7))))}" min="1" max="60"></div>
               <div class="form-group"><label class="form-label">Support Email</label><input type="email" id="paSetSupEmail" class="form-input" value="${escapeHtml(s.supportEmail || 'support@nexstock.lk')}"></div>
-              <div class="form-group"><label class="form-label">Support Phone</label><input type="text" id="paSetSupPhone" class="form-input" value="${escapeHtml(s.supportPhone || '')}"></div>
+              <div class="form-group"><label class="form-label">Support Phone</label><input type="text" id="paSetSupPhone" class="form-input" minlength="3" placeholder="Optional phone number" value="${escapeHtml(s.supportPhone || '')}"></div>
             </div>
             <div class="form-group"><label class="form-label">Bank Transfer Instructions</label><input type="text" id="paSetBankInst" class="form-input" value="${escapeHtml(s.bankInstructions || '')}"></div>
-            <button type="submit" class="btn btn-primary">Save Platform Settings</button>
+            <button type="submit" id="btnPaSaveSettings" class="btn btn-primary">Save Platform Settings</button>
           </form>
         </div>
       `;
@@ -25749,79 +26230,259 @@
 
     async function savePaSettings(event) {
       event.preventDefault();
-      try {
-        await apiFetch('/v1/platform/subscriptions/settings', {
-          method: 'PATCH',
-          body: JSON.stringify({
-            bankAccountName: document.getElementById('paSetAccName')?.value?.trim(),
-            bankName: document.getElementById('paSetBankName')?.value?.trim(),
-            bankBranch: document.getElementById('paSetBankBranch')?.value?.trim(),
-            bankAccountNumber: document.getElementById('paSetAccNum')?.value?.trim(),
-            trialDaysDefault: Number(document.getElementById('paSetTrialDays')?.value || 30),
-            gracePeriodDays: Number(document.getElementById('paSetGraceDays')?.value || 7),
-            supportEmail: document.getElementById('paSetSupEmail')?.value?.trim(),
-            supportPhone: document.getElementById('paSetSupPhone')?.value?.trim(),
-            bankInstructions: document.getElementById('paSetBankInst')?.value?.trim()
-          })
-        });
-        showToast('Platform settings saved!', 'success');
-        await loadPlatformAdminTabData('settings');
-        drawPlatformAdminConsole();
-      } catch (err) {
-        showToast(err?.message || 'Failed to save settings', 'error');
+      await withPaButtonAction('btnPaSaveSettings', 'Saving Settings...', async () => {
+        try {
+          const supEmail = document.getElementById('paSetSupEmail')?.value?.trim();
+          const supPhone = document.getElementById('paSetSupPhone')?.value?.trim();
+          const bankInst = document.getElementById('paSetBankInst')?.value?.trim();
+          await apiFetch('/v1/platform/subscriptions/settings', {
+            method: 'PATCH',
+            body: JSON.stringify({
+              bankAccountName: document.getElementById('paSetAccName')?.value?.trim(),
+              bankName: document.getElementById('paSetBankName')?.value?.trim(),
+              bankBranch: document.getElementById('paSetBankBranch')?.value?.trim(),
+              bankAccountNumber: document.getElementById('paSetAccNum')?.value?.trim(),
+              trialDaysDefault: Math.max(1, Number(document.getElementById('paSetTrialDays')?.value || 30)),
+              gracePeriodDays: Math.max(1, Number(document.getElementById('paSetGraceDays')?.value || 7)),
+              ...(supEmail ? { supportEmail: supEmail } : {}),
+              ...(supPhone && supPhone.length >= 3 ? { supportPhone: supPhone } : {}),
+              ...(bankInst && bankInst.length >= 2 ? { bankInstructions: bankInst } : {}),
+            })
+          });
+          showToast('Platform settings saved!', 'success');
+          await loadPlatformAdminTabData('settings');
+          drawPlatformAdminConsole();
+        } catch (err) {
+          showToast(err?.message || 'Failed to save settings', 'error');
+        }
+      });
+    }
+
+    function togglePaAnnouncementTarget(tenantId, checked) {
+      const pa = ensurePlatformAdminState();
+      if (!pa.announcementForm) {
+        pa.announcementForm = { scope: 'GLOBAL', severity: 'INFO', targetTenantIds: [], title: '', message: '' };
       }
+      const set = new Set(pa.announcementForm.targetTenantIds || []);
+      if (checked) set.add(tenantId);
+      else set.delete(tenantId);
+      pa.announcementForm.targetTenantIds = Array.from(set);
+      previewPaAnnouncementAudience();
+    }
+
+    function setPaAnnouncementScope(scope) {
+      const pa = ensurePlatformAdminState();
+      if (!pa.announcementForm) pa.announcementForm = {};
+      pa.announcementForm.scope = scope === 'TARGETED' ? 'TARGETED' : 'GLOBAL';
+      pa.announcementForm.title = document.getElementById('paAnnTitleInput')?.value ?? pa.announcementForm.title ?? '';
+      pa.announcementForm.message = document.getElementById('paAnnMsgInput')?.value ?? pa.announcementForm.message ?? '';
+      pa.announcementForm.severity = document.getElementById('paAnnSeveritySelect')?.value ?? pa.announcementForm.severity ?? 'INFO';
+      drawPlatformAdminConsole();
+      previewPaAnnouncementAudience();
+    }
+
+    async function previewPaAnnouncementAudience() {
+      const pa = ensurePlatformAdminState();
+      const f = pa.announcementForm || { scope: 'GLOBAL', targetTenantIds: [] };
+      const previewEl = document.getElementById('paAnnPreviewSummary');
+      if (previewEl) previewEl.textContent = 'Calculating audience...';
+      try {
+        const qs = new URLSearchParams({ scope: f.scope || 'GLOBAL' });
+        if (f.scope === 'TARGETED' && Array.isArray(f.targetTenantIds) && f.targetTenantIds.length > 0) {
+          qs.set('targetTenantIds', f.targetTenantIds.join(','));
+        }
+        const res = await apiFetch('/v1/platform/announcements/preview-recipients?' + qs.toString(), { silent: true });
+        pa.announcementPreview = res;
+        const updatedEl = document.getElementById('paAnnPreviewSummary');
+        if (updatedEl && res) {
+          updatedEl.innerHTML = `Target audience: <strong>${res.recipientCount}</strong> active business workspace(s) &bull; Registered Push Devices: <strong>${res.eligibleDeviceSubscriptionsCount}</strong>`;
+        }
+      } catch {
+        const errEl = document.getElementById('paAnnPreviewSummary');
+        if (errEl) errEl.textContent = 'Unable to preview recipient count.';
+      }
+    }
+
+    function renderPaAnnouncementsTab(pa) {
+      const f = pa.announcementForm || { scope: 'GLOBAL', severity: 'INFO', targetTenantIds: [], title: '', message: '' };
+      const selectedSet = new Set(f.targetTenantIds || []);
+      const businesses = Array.isArray(pa.businesses) ? pa.businesses : [];
+      const announcements = Array.isArray(pa.announcements) ? pa.announcements : [];
+      const pv = pa.announcementPreview;
+      return `
+        <div class="pa-split-grid">
+          <div class="card" style="margin-bottom: 0;">
+            <div class="card-title">Publish Platform Announcement</div>
+            <p style="font-size: 12px; color: var(--text-secondary); margin: 0 0 12px;">
+              Broadcast important notices to all active businesses or target specific organizations. Delivered in-app and via device Web Push when enabled.
+            </p>
+            <form onsubmit="submitPaAnnouncement(event)" style="display: flex; flex-direction: column; gap: 10px;">
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px;">
+                <div class="form-group" style="margin:0;">
+                  <label class="form-label">Audience Scope</label>
+                  <select id="paAnnScopeSelect" class="form-input" onchange="setPaAnnouncementScope(this.value)">
+                    <option value="GLOBAL" ${f.scope !== 'TARGETED' ? 'selected' : ''}>Global (All Active Businesses)</option>
+                    <option value="TARGETED" ${f.scope === 'TARGETED' ? 'selected' : ''}>Targeted (Selected Businesses)</option>
+                  </select>
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label class="form-label">Severity</label>
+                  <select id="paAnnSeveritySelect" class="form-input">
+                    <option value="INFO" ${f.severity === 'INFO' ? 'selected' : ''}>Info</option>
+                    <option value="SUCCESS" ${f.severity === 'SUCCESS' ? 'selected' : ''}>Success / Feature Launch</option>
+                    <option value="WARNING" ${f.severity === 'WARNING' ? 'selected' : ''}>Warning / Maintenance</option>
+                    <option value="CRITICAL" ${f.severity === 'CRITICAL' ? 'selected' : ''}>Critical / Action Required</option>
+                  </select>
+                </div>
+              </div>
+
+              ${f.scope === 'TARGETED' ? `
+                <div style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px; max-height: 180px; overflow-y: auto; background: var(--bg-primary);">
+                  <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 6px;">Select Target Businesses (${selectedSet.size} selected)</div>
+                  ${businesses.length === 0 ? '<div style="font-size:12px; color:var(--text-secondary);">No businesses available.</div>' : businesses.map(b => `
+                    <label style="display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 12px; cursor: pointer;">
+                      <input type="checkbox" ${selectedSet.has(b.id) ? 'checked' : ''} onchange="togglePaAnnouncementTarget('${escapeHtml(b.id)}', this.checked)">
+                      <span><strong>${escapeHtml(b.legalName || b.name || b.id)}</strong> (${escapeHtml(b.planCode || '-')} &bull; ${escapeHtml(b.status || '-')})</span>
+                    </label>
+                  `).join('')}
+                </div>
+              ` : ''}
+
+              <div class="form-group" style="margin:0;">
+                <label class="form-label">Announcement Title</label>
+                <input type="text" id="paAnnTitleInput" class="form-input" required minlength="2" maxlength="180" placeholder="e.g. Planned Maintenance Window" value="${escapeHtml(f.title || '')}">
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label class="form-label">Message</label>
+                <textarea id="paAnnMsgInput" class="form-input" rows="4" required minlength="4" maxlength="2000" placeholder="Write announcement details for business teams...">${escapeHtml(f.message || '')}</textarea>
+              </div>
+              <div id="paAnnPreviewSummary" style="padding: 8px 10px; border-radius: 8px; background: rgba(99, 102, 241, 0.08); font-size: 12px;">
+                ${pv ? `Target audience: <strong>${pv.recipientCount}</strong> active business workspace(s) &bull; Registered Push Devices: <strong>${pv.eligibleDeviceSubscriptionsCount}</strong>` : 'Click "Preview Audience" or select recipients to check reach.'}
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="previewPaAnnouncementAudience()">Preview Audience</button>
+                <button type="submit" id="btnPaPublishAnnouncement" class="btn btn-primary">Send Announcement</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card" style="margin-bottom: 0;">
+            <div class="card-title">Published Announcements (${announcements.length})</div>
+            ${announcements.length === 0 ? '<div style="font-size: 12px; color: var(--text-secondary);">No platform announcements published yet.</div>' : `
+              <div style="display: flex; flex-direction: column; gap: 10px; max-height: 460px; overflow-y: auto;">
+                ${announcements.map(ann => `
+                  <div style="padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; word-break: break-word;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px;">
+                      <strong style="font-size: 13px;">${escapeHtml(ann.title)}</strong>
+                      <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                        <span class="badge-pill ${ann.scope === 'GLOBAL' ? 'badge-blue' : 'badge-yellow'}">${escapeHtml(ann.scope)}</span>
+                        <span class="badge-pill ${paStatusBadgeClass(ann.severity)}">${escapeHtml(ann.severity)}</span>
+                      </div>
+                    </div>
+                    <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 6px;">${escapeHtml(ann.message)}</div>
+                    <div style="font-size: 11px; color: var(--text-secondary);">
+                      Delivered to <strong>${ann.recipientCount ?? 0}</strong> business(es) &bull; ${escapeHtml(new Date(ann.publishedAt).toLocaleString())}
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    async function submitPaAnnouncement(event) {
+      event.preventDefault();
+      const pa = ensurePlatformAdminState();
+      const scope = document.getElementById('paAnnScopeSelect')?.value === 'TARGETED' ? 'TARGETED' : 'GLOBAL';
+      const severity = document.getElementById('paAnnSeveritySelect')?.value || 'INFO';
+      const title = document.getElementById('paAnnTitleInput')?.value?.trim() || '';
+      const message = document.getElementById('paAnnMsgInput')?.value?.trim() || '';
+      const targetTenantIds = scope === 'TARGETED' ? (pa.announcementForm?.targetTenantIds || []) : [];
+
+      if (scope === 'TARGETED' && targetTenantIds.length === 0) {
+        showToast('Select at least one business workspace for a targeted announcement.', 'warning');
+        return;
+      }
+
+      await previewPaAnnouncementAudience();
+      const audienceLabel = scope === 'GLOBAL'
+        ? `ALL active businesses (${pa.announcementPreview?.recipientCount ?? 'all'})`
+        : `${targetTenantIds.length} selected business(es)`;
+
+      const ok = await nexConfirm(
+        `Broadcast "${title}" to ${audienceLabel}?`,
+        { title: 'Confirm Platform Announcement', confirmText: 'Publish & Deliver' }
+      );
+      if (!ok) return;
+
+      await withPaButtonAction('btnPaPublishAnnouncement', 'Publishing...', async () => {
+        try {
+          const created = await apiFetch('/v1/platform/announcements', {
+            method: 'POST',
+            body: JSON.stringify({
+              scope,
+              severity,
+              title,
+              message,
+              ...(scope === 'TARGETED' ? { targetTenantIds } : {})
+            })
+          });
+          const ds = created?.deliverySummary || {};
+          pa.announcementForm = { scope: 'GLOBAL', severity: 'INFO', targetTenantIds: [], title: '', message: '' };
+          showToast(`Announcement published to ${ds.inAppAudienceTenants ?? created?.recipientCount ?? 0} workspace(s) (${ds.pushDelivered ?? 0} push delivered).`, 'success');
+          await loadPlatformAdminTabData('announcements');
+          drawPlatformAdminConsole();
+        } catch (err) {
+          showToast(err?.message || 'Failed to publish announcement', 'error');
+        }
+      });
     }
 
     function renderPaSecurityTab(pa) {
       const me = pa.securityMe || {};
       const admins = pa.admins || [];
       const logs = pa.auditLogs || [];
-      const mfaState = me.mfaState || (me.mfaVerified ? 'VERIFIED' : me.mfaEnabled ? 'ENABLED_STEP_UP_REQUIRED' : me.hasPendingSecret ? 'PENDING_VERIFICATION' : 'DISABLED');
-      const mfaBadge = mfaState === 'VERIFIED'
-        ? '<span class="badge-pill badge-green">Verified Session</span>'
-        : mfaState === 'PENDING_VERIFICATION'
-          ? '<span class="badge-pill badge-amber">Pending Verification</span>'
-          : mfaState === 'ENABLED_STEP_UP_REQUIRED'
-            ? '<span class="badge-pill badge-amber">Step-Up Verification Needed</span>'
-            : '<span class="badge-pill badge-red">2FA Setup Required</span>';
       return `
         <div class="pa-split-grid">
           <div class="card" style="margin-bottom: 0;">
-            <div class="card-title">Platform Admin 2FA / TOTP Verification</div>
-            <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <span>Super Admin governance operations require active 2FA/TOTP verification.</span>
-              ${mfaBadge}
+            <div class="card-title">Super Admin PIN Security &amp; Change PIN</div>
+            <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span>Platform governance uses PIN verification instead of authenticator 2FA.</span>
+              <span class="badge-pill badge-green">PIN Session Verified</span>
+              ${me.pinUpdatedAt ? `<span>Last changed: ${escapeHtml(new Date(me.pinUpdatedAt).toLocaleString())}</span>` : ''}
             </div>
-            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
-              <button type="button" class="btn btn-secondary btn-sm" onclick="setupPaTotp()">${me.mfaEnabled ? 'Re-Enroll TOTP Secret' : 'Initialize TOTP Setup'}</button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="rotatePaTotpSecret()">Rotate Compromised Secret</button>
-            </div>
-            ${pa.mfaSetupData ? `
-              <div style="padding: 10px; border: 1px dashed var(--accent-primary); border-radius: 8px; margin-bottom: 12px; font-size: 12px;">
-                <div style="font-weight: 600; color: var(--accent-primary); margin-bottom: 4px;">Scan or enter once — this secret disappears after verification</div>
-                <div>Secret Key: <code style="user-select: all;">${escapeHtml(pa.mfaSetupData.secretBase32 || pa.mfaSetupData.secret || '')}</code></div>
-                <div style="margin-top: 4px; word-break: break-all;">URI: <code>${escapeHtml(pa.mfaSetupData.otpauthUri)}</code></div>
+            <form onsubmit="submitPaChangePin(event)" style="display: flex; flex-direction: column; gap: 10px;">
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px;">
+                <div class="form-group" style="margin:0;">
+                  <label class="form-label">Current Super Admin PIN</label>
+                  <input type="password" id="paCurPinInput" class="form-input" autocomplete="off" minlength="6" maxlength="32" required placeholder="Current PIN">
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label class="form-label">New PIN (6-32 chars)</label>
+                  <input type="password" id="paNewPinInput" class="form-input" autocomplete="off" minlength="6" maxlength="32" required placeholder="New PIN">
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label class="form-label">Confirm New PIN</label>
+                  <input type="password" id="paConfirmPinInput" class="form-input" autocomplete="off" minlength="6" maxlength="32" required placeholder="Confirm New PIN">
+                </div>
               </div>
-            ` : ''}
-            <form onsubmit="verifyPaTotpSubmit(event)" style="display: flex; gap: 8px; flex-wrap: wrap;">
-              <input type="text" id="paTotpCodeInput" class="form-input" placeholder="6-digit authenticator code" minlength="6" maxlength="8" required style="width: 190px;">
-              <button type="submit" class="btn btn-primary btn-sm">Verify 2FA Code</button>
+              <div style="display: flex; justify-content: flex-end;">
+                <button type="submit" id="btnPaChangePin" class="btn btn-primary btn-sm">Update Super Admin PIN</button>
+              </div>
             </form>
           </div>
 
           <div class="card" style="margin-bottom: 0;">
             <div class="card-title">Platform Admin Roles (${admins.length})</div>
             <div style="display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
-                ${admins.map(a => {
-                  const isSuper = (a.platformRole || a.roleCode) === 'SUPER_ADMIN';
-                  const mfaRequired = isSuper || Boolean(a.mfaEnforced);
-                  return `
+              ${admins.map(a => `
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border-subtle);">
-                  <div><strong>${escapeHtml(a.email)}</strong><div>Role: ${escapeHtml(a.platformRole || a.roleCode || 'ADMIN')} &bull; MFA: <strong>${mfaRequired ? 'Required' : 'Optional'}</strong></div></div>
+                  <div><strong>${escapeHtml(a.email)}</strong><div>Role: ${escapeHtml(a.platformRole || a.roleCode || 'ADMIN')} &bull; PIN Guard: <strong>${a.pinConfigured ? 'Active' : 'Env Bootstrap'}</strong></div></div>
                   <span class="badge-pill ${paStatusBadgeClass(a.status)}">${escapeHtml(a.status)}</span>
                 </div>
-              `;
-                }).join('')}
+              `).join('')}
             </div>
           </div>
         </div>
@@ -25840,40 +26501,28 @@
       `;
     }
 
-    async function setupPaTotp() {
-      const pa = ensurePlatformAdminState();
-      try {
-        pa.mfaSetupData = await apiFetch('/v1/platform/security/mfa/setup', { method: 'POST', body: JSON.stringify({}) });
-        showToast('TOTP secret generated. Enter a 6-digit code from your authenticator app to activate.', 'info');
-        await loadPlatformAdminTabData('security');
-        drawPlatformAdminConsole();
-      } catch {}
-    }
-
-    async function rotatePaTotpSecret() {
-      const pa = ensurePlatformAdminState();
-      try {
-        pa.mfaSetupData = await apiFetch('/v1/platform/security/mfa/rotate', {
-          method: 'POST',
-          body: JSON.stringify({ reason: 'Security rotation initiated from Platform Admin console' })
-        });
-        showToast('New TOTP secret generated. Verify with your authenticator app immediately.', 'warning');
-        await loadPlatformAdminTabData('security');
-        drawPlatformAdminConsole();
-      } catch {}
-    }
-
-    async function verifyPaTotpSubmit(event) {
+    async function submitPaChangePin(event) {
       event.preventDefault();
-      const pa = ensurePlatformAdminState();
-      try {
-        const code = document.getElementById('paTotpCodeInput')?.value?.trim() || '';
-        await apiFetch('/v1/platform/security/mfa/verify', { method: 'POST', body: JSON.stringify({ code }) });
-        pa.mfaSetupData = null;
-        showToast('Platform Admin 2FA verified!', 'success');
-        await loadPlatformAdminTabData('security');
-        drawPlatformAdminConsole();
-      } catch {}
+      const currentPin = document.getElementById('paCurPinInput')?.value?.trim() || '';
+      const newPin = document.getElementById('paNewPinInput')?.value?.trim() || '';
+      const confirmPin = document.getElementById('paConfirmPinInput')?.value?.trim() || '';
+      if (newPin !== confirmPin) {
+        showToast('New PIN and confirmation do not match.', 'warning');
+        return;
+      }
+      await withPaButtonAction('btnPaChangePin', 'Updating PIN...', async () => {
+        try {
+          await apiFetch('/v1/platform/security/pin/change', {
+            method: 'POST',
+            body: JSON.stringify({ currentPin, newPin })
+          });
+          showToast('Super Admin PIN updated successfully.', 'success');
+          await loadPlatformAdminTabData('security');
+          drawPlatformAdminConsole();
+        } catch (err) {
+          showToast(err?.message || 'Unable to update Super Admin PIN', 'error');
+        }
+      });
     }
 
     function renderPaHealthTab(pa) {
@@ -40873,17 +41522,26 @@
     // =========================================================================
     // PHASE 7.5: BUSINESS REPORTS MODULE (ALL 8 CATEGORIES, DRILLDOWN & EXPORTS)
     // =========================================================================
+    function getLocalReportInitDates() {
+      const now = new Date();
+      const endLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const startLocal = new Date(endLocal.getTime());
+      startLocal.setDate(startLocal.getDate() - 29);
+      const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      return { startDate: fmt(startLocal), endDate: fmt(endLocal) };
+    }
+    const _initReportDates = getLocalReportInitDates();
     state.reportFilters = state.reportFilters || {
       category: 'SALES',
       preset: '30D',
-      startDate: new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10),
-      endDate: new Date().toISOString().slice(0, 10),
+      startDate: _initReportDates.startDate,
+      endDate: _initReportDates.endDate,
       granularity: 'DAILY',
       branchId: '',
       warehouseId: '',
       employeeId: '',
       productId: '',
-      comparePrevious: true
+      comparePrevious: false
     };
     state.currentBusinessReport = null;
     state.reportLoading = false;
@@ -40920,7 +41578,7 @@
         .rep-filter-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
         .rep-filter-field label { font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
         .rep-filter-field input, .rep-filter-field select { width: 100%; min-width: 0; padding: 7px 10px; font-size: 13px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-primary); }
-        .rep-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; width: 100%; }
+        .rep-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; width: 100%; }
         .rep-kpi-card { background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
         .rep-kpi-label { font-size: 12px; font-weight: 600; color: var(--text-secondary); display: flex; justify-content: space-between; align-items: center; gap: 6px; }
         .rep-kpi-value { font-size: 22px; font-weight: 800; color: var(--text-primary); letter-spacing: -0.02em; word-break: break-word; }
@@ -40931,7 +41589,8 @@
         .rep-delta-flat { background: rgba(148, 163, 184, 0.15); color: var(--text-secondary); }
         .rep-cost-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 16px; border-radius: 10px; border: 1px solid rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.08); font-size: 12.5px; line-height: 1.45; flex-wrap: wrap; }
         .rep-cost-banner.unconfirmed { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.1); }
-        .rep-charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; width: 100%; }
+        .rep-charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px; width: 100%; }
+        .rep-cat-tab.locked { opacity: 0.72; }
         .rep-chart-card { background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 12px; padding: 16px; min-width: 0; overflow: hidden; }
         .rep-chart-title { font-size: 14px; font-weight: 700; color: var(--text-primary); margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
         .rep-table-section { background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 12px; overflow: hidden; width: 100%; }
@@ -41004,6 +41663,8 @@
         return `<div style="padding: 28px 12px; text-align: center; color: var(--text-muted); font-size: 13px;">No chart data in selected period</div>`;
       }
       const maxVal = Math.max(...series.map(s => Math.max(Math.abs(Number(s.value || 0)), Math.abs(Number(s.secondaryValue || 0)))), 1);
+      const isCurrencyChart = /revenue|sales|profit|cogs|expense|cost|value|amount|margin|credit/i.test(String(chart.title || chart.key || ''));
+      const fmtTooltipVal = (v) => isCurrencyChart ? formatTenantMoney(v) : v.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
       if (chart.type === 'horizontal-bar' || chart.type === 'donut') {
         return `
@@ -41017,7 +41678,7 @@
                 <div style="display: flex; flex-direction: column; gap: 4px;">
                   <div style="display: flex; justify-content: space-between; align-items: center; font-size: 12px; gap: 8px;">
                     <span style="color: var(--text-primary); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(String(item.label || '—'))}</span>
-                    <span style="color: var(--text-secondary); font-weight: 700; flex-shrink: 0;">${formatTenantMoney(rawVal)}${item.secondaryValue !== undefined ? ` <span style="color: var(--text-muted); font-weight: 500;">(${Number(item.secondaryValue).toLocaleString()})</span>` : ''}</span>
+                    <span style="color: var(--text-secondary); font-weight: 700; flex-shrink: 0;">${fmtTooltipVal(rawVal)}${item.secondaryValue !== undefined ? ` <span style="color: var(--text-muted); font-weight: 500;">(${Number(item.secondaryValue).toLocaleString()})</span>` : ''}</span>
                   </div>
                   <div style="width: 100%; height: 8px; background: var(--bg-elevated); border-radius: 999px; overflow: hidden;">
                     <div style="width: ${pct}%; height: 100%; background: ${barColor}; border-radius: 999px;"></div>
@@ -41051,7 +41712,7 @@
         const fill = val < 0 ? '#ef4444' : '#6366f1';
         return `
           <g>
-            <title>${escapeHtml(String(pt.label))}: ${ val.toLocaleString() }</title>
+            <title>${escapeHtml(String(pt.label))}: ${escapeHtml(fmtTooltipVal(val))}</title>
             <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${fill}" opacity="0.9"></rect>
             <text x="${(x + barW / 2).toFixed(1)}" y="${svgH - 12}" text-anchor="middle" fill="var(--text-muted)" font-size="10">${escapeHtml(shortLabel)}</text>
           </g>
@@ -41093,6 +41754,17 @@
 
     function selectBusinessReportCategory(category) {
       if (!category) return;
+      const canAdv = state.currentBusinessReport?.reportCapabilities
+        ? Boolean(state.currentBusinessReport.reportCapabilities.advancedReports)
+        : hasPlanFeature('advancedReports');
+      if (!canAdv && category !== 'SALES') {
+        openSubscriptionUpgradeModal({
+          featureKey: 'advancedReports',
+          requiredPlanCode: 'GROWTH',
+          detail: 'Starter includes Sales Summary reports and basic CSV/PDF/Print exports. Upgrade to Growth or higher for Profitability, Inventory, Purchasing, Supplier, Customer, Employee, and Shift analytics.',
+        });
+        return;
+      }
       const tabsEl = document.querySelector('.rep-cat-tabs');
       if (tabsEl) state._reportTabsScrollLeft = tabsEl.scrollLeft;
       state.reportFilters.category = category;
@@ -41118,7 +41790,7 @@
       if (whEl) state.reportFilters.warehouseId = whEl.value || '';
       if (empEl) state.reportFilters.employeeId = empEl.value || '';
       if (prodEl) state.reportFilters.productId = prodEl.value || '';
-      if (cmpEl) state.reportFilters.comparePrevious = Boolean(cmpEl.checked);
+      if (cmpEl) state.reportFilters.comparePrevious = Boolean(cmpEl.checked && hasPlanFeature('advancedReports'));
       state.reportFilters.preset = 'CUSTOM';
       loadAndRenderBusinessReports();
     }
@@ -41160,6 +41832,10 @@
       if (tabsEl) state._reportTabsScrollLeft = tabsEl.scrollLeft;
 
       const f = state.reportFilters;
+      if (!hasPlanFeature('advancedReports')) {
+        f.category = 'SALES';
+        f.comparePrevious = false;
+      }
       state.reportFetchSeq = (state.reportFetchSeq || 0) + 1;
       const repSeq = state.reportFetchSeq;
 
@@ -41178,16 +41854,36 @@
       state.reportError = null;
       paintBusinessReportsShell(container);
 
+      const refreshReportFilterDropdowns = () => {
+        if (!state.reportLoading && (state.activeView === 'reports' || state.currentView === 'reports')) {
+          const mc = document.getElementById('mainContainer');
+          if (mc) paintBusinessReportsShell(mc);
+        }
+      };
+
       try {
         // Ensure reference lists for dropdown filters are available in background
         if (!state.cachedBranches) {
-          apiFetch('/v1/branches', { silent: true }).then(d => { const items = Array.isArray(d) ? d : (d?.data || d?.items); if (items) state.cachedBranches = items; }).catch(() => {});
+          apiFetch('/v1/branches', { silent: true }).then(d => { const items = Array.isArray(d) ? d : (d?.data || d?.items); if (items) { state.cachedBranches = items; refreshReportFilterDropdowns(); } }).catch(() => {});
         }
         if (!state.cachedWarehouses) {
-          apiFetch('/v1/warehouses', { silent: true }).then(d => { const items = Array.isArray(d) ? d : (d?.data || d?.items); if (items) state.cachedWarehouses = items; }).catch(() => {});
+          apiFetch('/v1/org/warehouses', { silent: true }).then(d => { const items = Array.isArray(d) ? d : (d?.data || d?.items); if (items) { state.cachedWarehouses = items; refreshReportFilterDropdowns(); } }).catch(() => {});
         }
         if (!state.cachedProducts) {
-          apiFetch('/v1/products', { silent: true }).then(d => { const items = Array.isArray(d) ? d : (d?.data || d?.items); if (items) state.cachedProducts = items; }).catch(() => {});
+          apiFetch('/v1/products', { silent: true }).then(d => { const items = Array.isArray(d) ? d : (d?.data || d?.items); if (items) { state.cachedProducts = items; refreshReportFilterDropdowns(); } }).catch(() => {});
+        }
+        if (!state.cachedEmployees) {
+          if (hasPlanFeature('hrm') && hasAnyPermission(['hrm:employee:read', 'rep:report:view', 'org:user:read'])) {
+            apiFetch('/v1/employees', { silent: true })
+              .then(d => {
+                const items = Array.isArray(d) ? d : (d?.data || d?.items);
+                state.cachedEmployees = Array.isArray(items) ? items : [];
+                refreshReportFilterDropdowns();
+              })
+              .catch(() => { state.cachedEmployees = []; });
+          } else {
+            state.cachedEmployees = [];
+          }
         }
 
         const qs = new URLSearchParams();
@@ -41205,6 +41901,10 @@
         if (repSeq !== state.reportFetchSeq) return;
         if (data && (Array.isArray(data.kpis) || data.category)) {
           state.currentBusinessReport = data;
+          if (data.reportCapabilities && data.reportCapabilities.advancedReports === false) {
+            f.category = 'SALES';
+            f.comparePrevious = false;
+          }
           state.reportError = null;
           setViewCache(repCacheKey, data);
         } else if (!cachedReport?.data) {
@@ -41234,6 +41934,8 @@
     function paintBusinessReportsShell(container) {
       const f = state.reportFilters;
       const rep = state.currentBusinessReport;
+      const canAdv = rep?.reportCapabilities ? Boolean(rep.reportCapabilities.advancedReports) : hasPlanFeature('advancedReports');
+      const canExcel = rep?.reportCapabilities ? Boolean(rep.reportCapabilities.excelExport) : hasPlanFeature('excelExport');
       const activeCatMeta = BUSINESS_REPORT_CATEGORIES.find(c => c.id === f.category) || BUSINESS_REPORT_CATEGORIES[0];
       const branches = Array.isArray(state.cachedBranches) ? state.cachedBranches : (Array.isArray(state.branches) ? state.branches : []);
       const warehouses = Array.isArray(state.cachedWarehouses) ? state.cachedWarehouses : (Array.isArray(state.warehouses) ? state.warehouses : []);
@@ -41335,7 +42037,7 @@
                             <tr>
                               ${cols.map(c => `<td style="text-align: ${c.align || 'left'};">${formatReportCellValue(r[c.key], c.format)}</td>`).join('')}
                               <td style="text-align: right; white-space: nowrap;">
-                                ${hasDrill ? `<button class="btn btn-secondary btn-sm" onclick="openReportDrilldownModal('${escapeHtml(String(r.drilldownType))}', '${escapeHtml(String(r.drilldownId))}', '${escapeHtml(rowTitle.replace(/'/g, "\\'"))}')">🔍 Drill-Down</button>` : `<span style="color: var(--text-muted); font-size: 11px;">Summary</span>`}
+                                ${hasDrill ? `<button class="btn btn-secondary btn-sm" ${canAdv ? '' : 'style="opacity:0.75;"'} onclick="openReportDrilldownModal('${escapeHtml(String(r.drilldownType))}', '${escapeHtml(String(r.drilldownId))}', '${escapeHtml(rowTitle.replace(/'/g, "\\'"))}')">${canAdv ? '🔍 Drill-Down' : '🔒 Drill-Down'}</button>` : `<span style="color: var(--text-muted); font-size: 11px;">Summary</span>`}
                               </td>
                             </tr>
                           `;
@@ -41357,7 +42059,7 @@
                           `).join('')}
                           ${hasDrill ? `
                             <div style="margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end;">
-                              <button class="btn btn-secondary btn-sm" style="width: 100%;" onclick="openReportDrilldownModal('${escapeHtml(String(r.drilldownType))}', '${escapeHtml(String(r.drilldownId))}', '${escapeHtml(rowTitle.replace(/'/g, "\\'"))}')">🔍 View Source Transactions</button>
+                              <button class="btn btn-secondary btn-sm" style="width: 100%;${canAdv ? '' : ' opacity:0.75;'}" onclick="openReportDrilldownModal('${escapeHtml(String(r.drilldownType))}', '${escapeHtml(String(r.drilldownId))}', '${escapeHtml(rowTitle.replace(/'/g, "\\'"))}')">${canAdv ? '🔍 View Source Transactions' : '🔒 Source Transactions (Growth+)'}</button>
                             </div>
                           ` : ''}
                         </div>
@@ -41379,7 +42081,7 @@
             </div>
             <div class="rep-export-toolbar">
               <button class="btn btn-secondary btn-sm" id="btnExportReportCsv" onclick="exportBusinessReportCsv()">📄 CSV</button>
-              <button class="btn btn-secondary btn-sm" id="btnExportReportExcel" onclick="exportBusinessReportExcel()">📊 Excel</button>
+              <button class="btn btn-secondary btn-sm" id="btnExportReportExcel" ${canExcel ? '' : 'style="opacity:0.75;" title="Requires Growth+ Plan"'} onclick="exportBusinessReportExcel()">${canExcel ? '📊 Excel' : '🔒 Excel'}</button>
               <button class="btn btn-secondary btn-sm" id="btnExportReportPdf" onclick="exportBusinessReportPdf()">📑 PDF</button>
               <button class="btn btn-primary btn-sm" id="btnPrintBusinessReport" onclick="printBusinessReport()">🖨️ Print</button>
             </div>
@@ -41387,12 +42089,16 @@
 
           <!-- 8 Report Categories Navigation -->
           <div class="rep-cat-tabs" role="tablist" aria-label="Report Categories">
-            ${BUSINESS_REPORT_CATEGORIES.map(c => `
-              <button type="button" role="tab" aria-selected="${f.category === c.id}" class="rep-cat-tab ${f.category === c.id ? 'active' : ''}" data-report-cat="${c.id}" onclick="selectBusinessReportCategory('${c.id}')">
-                <span>${c.icon}</span>
-                <span>${escapeHtml(c.label)}</span>
-              </button>
-            `).join('')}
+            ${BUSINESS_REPORT_CATEGORIES.map(c => {
+              const isLocked = !canAdv && c.id !== 'SALES';
+              return `
+                <button type="button" role="tab" aria-selected="${f.category === c.id}" class="rep-cat-tab ${f.category === c.id ? 'active' : ''}${isLocked ? ' locked' : ''}" data-report-cat="${c.id}" onclick="selectBusinessReportCategory('${c.id}')">
+                  <span>${c.icon}</span>
+                  <span>${escapeHtml(c.label)}</span>
+                  ${isLocked ? '<span style="font-size:11px;" title="Requires Growth+ Plan">🔒</span>' : ''}
+                </button>
+              `;
+            }).join('')}
           </div>
 
           <!-- Global Filters Card -->
@@ -41405,9 +42111,9 @@
                 <button type="button" class="rep-preset-btn ${f.preset === '30D' ? 'active' : ''}" onclick="applyReportDatePreset('30D')">Last 30 Days</button>
                 <button type="button" class="rep-preset-btn ${f.preset === 'THIS_MONTH' ? 'active' : ''}" onclick="applyReportDatePreset('THIS_MONTH')">This Month</button>
               </div>
-              <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); cursor: pointer;">
-                <input type="checkbox" id="reportComparePeriodToggle" ${f.comparePrevious ? 'checked' : ''} onchange="updateBusinessReportFiltersFromDom()">
-                Compare with Previous Period (${rep && rep.filters ? `${escapeHtml(rep.filters.previousStartDate)} → ${escapeHtml(rep.filters.previousEndDate)}` : 'Auto'})
+              <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); cursor: ${canAdv ? 'pointer' : 'not-allowed'};">
+                <input type="checkbox" id="reportComparePeriodToggle" ${f.comparePrevious && canAdv ? 'checked' : ''} ${canAdv ? '' : 'disabled'} onchange="updateBusinessReportFiltersFromDom()">
+                Compare with Previous Period (${rep && rep.filters ? `${escapeHtml(rep.filters.previousStartDate)} → ${escapeHtml(rep.filters.previousEndDate)}` : 'Auto'})${canAdv ? '' : ' <span class="badge-pill badge-purple" style="font-size:10px;">Growth+</span>'}
               </label>
             </div>
 
@@ -41477,6 +42183,17 @@
 
     async function openReportDrilldownModal(drilldownType, targetId, label) {
       if (!drilldownType || !targetId) return;
+      const canAdv = state.currentBusinessReport?.reportCapabilities
+        ? Boolean(state.currentBusinessReport.reportCapabilities.advancedReports)
+        : hasPlanFeature('advancedReports');
+      if (!canAdv) {
+        openSubscriptionUpgradeModal({
+          featureKey: 'advancedReports',
+          requiredPlanCode: 'GROWTH',
+          detail: 'Transaction-level drill-down is available on Growth plan and higher.',
+        });
+        return;
+      }
       const f = state.reportFilters || {};
       const qs = new URLSearchParams({
         drilldownType,
@@ -41543,8 +42260,9 @@
                   <tr>
                     ${keys.map(k => {
                       const v = r[k];
-                      const isMoney = /amount|total|price|cost|revenue|cogs|profit|balance|tax|discount/i.test(k) && typeof v === 'number';
-                      return `<td>${isMoney ? formatTenantMoney(v) : escapeHtml(v === null || v === undefined ? '—' : String(v))}</td>`;
+                      const numVal = v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' ? Number(v) : NaN;
+                      const isMoney = /amount|total|price|cost|revenue|cogs|profit|balance|tax|discount/i.test(k) && Number.isFinite(numVal);
+                      return `<td>${isMoney ? formatTenantMoney(numVal) : escapeHtml(v === null || v === undefined ? '—' : String(v))}</td>`;
                     }).join('')}
                   </tr>
                 `).join('')}
@@ -41563,28 +42281,37 @@
       if (el) el.remove();
     }
 
+    function neutralizeReportFormulaCell(val) {
+      const s = String(val ?? '');
+      return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+    }
+
+    function csvQuoteCell(val) {
+      return `"${neutralizeReportFormulaCell(val).replace(/"/g, '""')}"`;
+    }
+
     function exportBusinessReportCsv() {
       const rep = state.currentBusinessReport || buildOfflineFallbackBusinessReport(state.reportFilters || {});
       const lines = [];
-      lines.push(`"NexStock Business Report","${(rep.category || 'SALES').replace(/"/g, '""')}"`);
-      lines.push(`"Period","${rep.filters?.startDate || ''} to ${rep.filters?.endDate || ''}"`);
-      lines.push(`"Generated At","${rep.generatedAt || new Date().toISOString()}"`);
+      lines.push(`${csvQuoteCell('NexStock Business Report')},${csvQuoteCell(rep.category || 'SALES')}`);
+      lines.push(`${csvQuoteCell('Period')},${csvQuoteCell(`${rep.filters?.startDate || ''} to ${rep.filters?.endDate || ''}`)}`);
+      lines.push(`${csvQuoteCell('Generated At')},${csvQuoteCell(rep.generatedAt || new Date().toISOString())}`);
       if (rep.costBasisNote) {
-        lines.push(`"Cost Basis","${String(rep.costBasisNote).replace(/"/g, '""')}"`);
+        lines.push(`${csvQuoteCell('Cost Basis')},${csvQuoteCell(rep.costBasisNote)}`);
       }
       lines.push('');
       lines.push('"KPI Metric","Current Value","Previous Value","Change %"');
       (rep.kpis || []).forEach(k => {
-        lines.push(`"${String(k.label || '').replace(/"/g, '""')}","${k.value ?? ''}","${k.previousValue ?? ''}","${k.changePct ?? ''}"`);
+        lines.push([k.label || '', k.value ?? '', k.previousValue ?? '', k.changePct ?? ''].map(csvQuoteCell).join(','));
       });
       lines.push('');
 
       (rep.tables || []).forEach(tbl => {
-        lines.push(`"Table: ${String(tbl.title || tbl.key).replace(/"/g, '""')}"`);
+        lines.push(csvQuoteCell(`Table: ${tbl.title || tbl.key}`));
         const cols = Array.isArray(tbl.columns) ? tbl.columns : [];
-        lines.push(cols.map(c => `"${String(c.label || c.key).replace(/"/g, '""')}"`).join(','));
+        lines.push(cols.map(c => csvQuoteCell(c.label || c.key)).join(','));
         (tbl.rows || []).forEach(r => {
-          lines.push(cols.map(c => `"${String(r[c.key] ?? '').replace(/"/g, '""')}"`).join(','));
+          lines.push(cols.map(c => csvQuoteCell(r[c.key] ?? '')).join(','));
         });
         lines.push('');
       });
@@ -41606,17 +42333,28 @@
     }
 
     function exportBusinessReportExcel() {
+      const canExcel = state.currentBusinessReport?.reportCapabilities
+        ? Boolean(state.currentBusinessReport.reportCapabilities.excelExport)
+        : hasPlanFeature('excelExport');
+      if (!canExcel) {
+        openSubscriptionUpgradeModal({
+          featureKey: 'excelExport',
+          requiredPlanCode: 'GROWTH',
+          detail: 'Excel workbook export is included in Growth plan and higher. Starter supports CSV, PDF, and Print exports.',
+        });
+        return null;
+      }
       const rep = state.currentBusinessReport || buildOfflineFallbackBusinessReport(state.reportFilters || {});
       const tablesMarkup = (rep.tables || []).map(tbl => {
         const cols = Array.isArray(tbl.columns) ? tbl.columns : [];
         return `
-          <h3>${escapeHtml(tbl.title || tbl.key)}</h3>
+          <h3>${escapeHtml(neutralizeReportFormulaCell(tbl.title || tbl.key))}</h3>
           <table border="1" cellspacing="0" cellpadding="4">
             <thead>
-              <tr>${cols.map(c => `<th style="background:#eef2ff;font-weight:bold;">${escapeHtml(c.label)}</th>`).join('')}</tr>
+              <tr>${cols.map(c => `<th style="background:#eef2ff;font-weight:bold;">${escapeHtml(neutralizeReportFormulaCell(c.label))}</th>`).join('')}</tr>
             </thead>
             <tbody>
-              ${(tbl.rows || []).map(r => `<tr>${cols.map(c => `<td>${escapeHtml(String(r[c.key] ?? ''))}</td>`).join('')}</tr>`).join('')}
+              ${(tbl.rows || []).map(r => `<tr>${cols.map(c => `<td>${escapeHtml(neutralizeReportFormulaCell(r[c.key] ?? ''))}</td>`).join('')}</tr>`).join('')}
             </tbody>
           </table>
         `;
@@ -41633,7 +42371,7 @@
           <table border="1" cellspacing="0" cellpadding="4">
             <thead><tr style="background:#eef2ff;font-weight:bold;"><th>Metric</th><th>Value</th><th>Previous Period</th><th>Change %</th></tr></thead>
             <tbody>
-              ${(rep.kpis || []).map(k => `<tr><td>${escapeHtml(k.label)}</td><td>${escapeHtml(String(k.value ?? ''))}</td><td>${escapeHtml(String(k.previousValue ?? '—'))}</td><td>${escapeHtml(k.changePct !== null && k.changePct !== undefined ? `${k.changePct}%` : '—')}</td></tr>`).join('')}
+              ${(rep.kpis || []).map(k => `<tr><td>${escapeHtml(neutralizeReportFormulaCell(k.label))}</td><td>${escapeHtml(neutralizeReportFormulaCell(k.value ?? ''))}</td><td>${escapeHtml(neutralizeReportFormulaCell(k.previousValue ?? '—'))}</td><td>${escapeHtml(k.changePct !== null && k.changePct !== undefined ? `${k.changePct}%` : '—')}</td></tr>`).join('')}
             </tbody>
           </table>
           <br/>
@@ -44119,7 +44857,12 @@
       if (!bannerEl) {
         bannerEl = document.createElement('div');
         bannerEl.id = 'globalLegalConsentBanner';
-        container.parentElement.insertBefore(bannerEl, container);
+        const appShellEl = container.parentElement;
+        if (appShellEl && appShellEl.parentElement) {
+          appShellEl.parentElement.insertBefore(bannerEl, appShellEl);
+        } else {
+          container.parentElement.insertBefore(bannerEl, container);
+        }
       }
       const lang = getLegalLang();
       const ver = status.currentVersions?.TERMS_OF_SERVICE || '2026-12-01.v1';

@@ -1,4 +1,6 @@
 import { type KeyObject, generateKeyPairSync, sign } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import {
   CompiledQuery,
@@ -597,7 +599,40 @@ async function seedDemoData(db: Kysely<NexStockDatabase>): Promise<void> {
   console.log('[NexStock API] Demo data successfully seeded.');
 }
 
+function loadLocalEnvFilesIfPresent(): void {
+  const candidates = [
+    resolve(process.cwd(), '.env'),
+    resolve(process.cwd(), '.env.local'),
+  ];
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const content = readFileSync(filePath, 'utf8');
+      for (const rawLine of content.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const eqIdx = trimmed.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const key = trimmed.slice(0, eqIdx).trim();
+        let val = trimmed.slice(eqIdx + 1).trim();
+        if (
+          (val.startsWith('"') && val.endsWith('"')) ||
+          (val.startsWith("'") && val.endsWith("'"))
+        ) {
+          val = val.slice(1, -1);
+        }
+        if (key && process.env[key] === undefined && val !== 'SET_IN_LOCAL_ENV') {
+          process.env[key] = val;
+        }
+      }
+    } catch {
+      // Non-fatal: continue with process environment
+    }
+  }
+}
+
 export async function startServer(): Promise<void> {
+  loadLocalEnvFilesIfPresent();
   const port = process.env['PORT'] ? Number(process.env['PORT']) : 4000;
   const host = process.env['HOST'] ?? '0.0.0.0';
 

@@ -1,4 +1,3 @@
-import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   buildApp,
@@ -21,36 +20,6 @@ const TINY_PNG_BYTES = Buffer.from([
   0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
   0x60, 0x82,
 ]);
-
-function generateTotpCodeFromBase32(base32Secret: string): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  const clean = base32Secret.toUpperCase().replace(/[^A-Z2-7]/g, '');
-  let bits = 0;
-  let value = 0;
-  const out: number[] = [];
-  for (const ch of clean) {
-    const idx = alphabet.indexOf(ch);
-    if (idx < 0) continue;
-    value = (value << 5) | idx;
-    bits += 5;
-    if (bits >= 8) {
-      out.push((value >>> (bits - 8)) & 0xff);
-      bits -= 8;
-    }
-  }
-  const secretBuf = Buffer.from(out);
-  const counter = BigInt(Math.floor(Date.now() / 1000 / 30));
-  const msg = Buffer.alloc(8);
-  msg.writeBigUInt64BE(counter, 0);
-  const hmac = createHmac('sha1', secretBuf).update(msg).digest();
-  const offset = (hmac[hmac.length - 1] ?? 0) & 0x0f;
-  const bin =
-    (((hmac[offset] ?? 0) & 0x7f) << 24) |
-    (((hmac[offset + 1] ?? 0) & 0xff) << 16) |
-    (((hmac[offset + 2] ?? 0) & 0xff) << 8) |
-    ((hmac[offset + 3] ?? 0) & 0xff);
-  return String(bin % 1_000_000).padStart(6, '0');
-}
 
 describe('Master QA Resolution — End-to-End Backend & Business Logic Verification', () => {
   let harness: TestPostgresHarness;
@@ -198,19 +167,22 @@ describe('Master QA Resolution — End-to-End Backend & Business Logic Verificat
         email: `qa_superadmin_${superAdminUserId}@nexstock.lk`,
         platform_role: 'SUPER_ADMIN',
         status: 'ACTIVE',
-        mfa_enforced: true,
+        mfa_enforced: false,
         totp_enabled: false,
       })
       .execute();
   });
 
   afterAll(async () => {
+    delete process.env.SUPER_ADMIN_PIN;
     await app.close();
     await harness.db.destroy();
   });
 
-  it('2.1 & 2.2: Super Admin auth returns clean 401 when unauthenticated, enforces MFA, hides TOTP secret after setup, and supports secret rotation', async () => {
-    // Missing Authorization header must return 401 (never Fastify schema 400 "headers/authorization Expected required property")
+  it('2.1 & 2.2: Super Admin auth returns clean 401 when unauthenticated, enforces PIN verification, and supports authenticated PIN change without secrets leak', async () => {
+    process.env['SUPER_ADMIN_PIN'] = 'test-pin-441820';
+
+    // Missing Authorization header must return 401 (never Fastify schema 400)
     const noHeader = await app.inject({
       method: 'GET',
       url: '/v1/platform/security/me',
@@ -223,51 +195,29 @@ describe('Master QA Resolution — End-to-End Backend & Business Logic Verificat
       headers: { authorization: `Bearer ${superAdminToken}` },
     });
     expect(meInitial.statusCode).toBe(200);
-    expect(meInitial.json().mfaEnforced).toBe(true);
-    expect(meInitial.json().mfaState).toBe('DISABLED');
+    expect(meInitial.json().pinRequired).toBe(true);
+    expect(meInitial.json().pinVerified).toBe(false);
+    expect(meInitial.json().mfaEnforced).toBe(false);
     expect(meInitial.json().secretBase32).toBeUndefined();
 
-    // Initialize TOTP setup -> PENDING_VERIFICATION
-    const setup1 = await app.inject({
-      method: 'POST',
-      url: '/v1/platform/security/mfa/setup',
-      headers: { authorization: `Bearer ${superAdminToken}` },
-      payload: {},
-    });
-    expect(setup1.statusCode).toBe(200);
-    const firstSecret = setup1.json().secretBase32 as string;
-    expect(firstSecret.length).toBeGreaterThanOrEqual(16);
-
-    const mePending = await app.inject({
+    // Protected data route blocked before PIN verify
+    const blockedRes = await app.inject({
       method: 'GET',
-      url: '/v1/platform/security/me',
+      url: '/v1/platform/analytics/overview',
       headers: { authorization: `Bearer ${superAdminToken}` },
     });
-    expect(mePending.statusCode).toBe(200);
-    expect(mePending.json().mfaState).toBe('PENDING_VERIFICATION');
-    expect(mePending.json().secretBase32).toBeUndefined();
+    expect(blockedRes.statusCode).toBe(403);
+    expect(blockedRes.json().errorCode).toBe('SUB_PLATFORM_PIN_REQUIRED');
 
-    // Rotate compromised secret via dedicated rotation endpoint
-    const rotateRes = await app.inject({
-      method: 'POST',
-      url: '/v1/platform/security/mfa/rotate',
-      headers: { authorization: `Bearer ${superAdminToken}` },
-      payload: { reason: 'Rotate QA compromised secret' },
-    });
-    expect(rotateRes.statusCode).toBe(200);
-    const rotatedSecret = rotateRes.json().secretBase32 as string;
-    expect(rotatedSecret).not.toBe(firstSecret);
-
-    // Old secret code must fail, rotated secret succeeds
-    const validCode = generateTotpCodeFromBase32(rotatedSecret);
+    // Verify PIN marks session pinVerified=true
     const verifyRes = await app.inject({
       method: 'POST',
-      url: '/v1/platform/security/mfa/verify',
+      url: '/v1/platform/security/pin/verify',
       headers: { authorization: `Bearer ${superAdminToken}` },
-      payload: { code: validCode },
+      payload: { pin: process.env['SUPER_ADMIN_PIN'] },
     });
     expect(verifyRes.statusCode).toBe(200);
-    expect(verifyRes.json().verified).toBe(true);
+    expect(verifyRes.json().pinVerified).toBe(true);
 
     const meVerified = await app.inject({
       method: 'GET',
@@ -275,9 +225,29 @@ describe('Master QA Resolution — End-to-End Backend & Business Logic Verificat
       headers: { authorization: `Bearer ${superAdminToken}` },
     });
     expect(meVerified.statusCode).toBe(200);
-    expect(meVerified.json().mfaVerified).toBe(true);
-    expect(meVerified.json().mfaState).toBe('VERIFIED');
+    expect(meVerified.json().pinVerified).toBe(true);
+    expect(meVerified.json().totpEnabled).toBe(false);
     expect(meVerified.json().secretBase32).toBeUndefined();
+
+    // Authenticated PIN change works cleanly inside Super Admin panel
+    const nextPin = 'nxt-pin-992041';
+    const changeRes = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/security/pin/change',
+      headers: { authorization: `Bearer ${superAdminToken}` },
+      payload: { currentPin: process.env['SUPER_ADMIN_PIN'], newPin: nextPin },
+    });
+    expect(changeRes.statusCode).toBe(200);
+    expect(changeRes.json().pinVerified).toBe(true);
+
+    const newVerify = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/security/pin/verify',
+      headers: { authorization: `Bearer ${superAdminToken}` },
+      payload: { pin: nextPin },
+    });
+    expect(newVerify.statusCode).toBe(200);
+    expect(newVerify.json().pinVerified).toBe(true);
   });
 
   it('2.4, 2.5, 2.6: Product accepts unitConversions with optional uomName & defaults, supports multiple BAG sizes, and deduplicates identical image uploads', async () => {

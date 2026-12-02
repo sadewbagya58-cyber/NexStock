@@ -14,10 +14,22 @@ import {
   type TenantTransactionContext,
 } from '../../shared/index.js';
 
+async function resolveTenantBaseCurrency(
+  trx: TenantTransactionContext,
+): Promise<string> {
+  const row = await trx.db
+    .selectFrom('tenants')
+    .select(['base_currency'])
+    .where('id', '=', trx.tenantId)
+    .executeTakeFirst();
+  return row?.base_currency?.trim().toUpperCase() || 'LKR';
+}
+
 export async function getCreditDashboardKpis(
   trx: TenantTransactionContext,
 ): Promise<CreditDashboardKpisResponse> {
   await assertAuthorized(trx, { permission: 'crm:report:read' });
+  const ccy = await resolveTenantBaseCurrency(trx);
 
   // 1. Account balances aggregate
   const accAgg = await trx.db
@@ -69,15 +81,15 @@ export async function getCreditDashboardKpis(
     .executeTakeFirst();
 
   return {
-    totalOutstanding: Money.fromDecimalString(accAgg?.total_outstanding ?? '0', 'LKR').toDecimalString(),
-    totalAvailableCredit: Money.fromDecimalString(accAgg?.total_available_credit ?? '0', 'LKR').toDecimalString(),
-    totalOverdue: Money.fromDecimalString(overdueRow?.total ?? '0', 'LKR').toDecimalString(),
+    totalOutstanding: Money.fromDecimalString(accAgg?.total_outstanding ?? '0', ccy).toDecimalString(),
+    totalAvailableCredit: Money.fromDecimalString(accAgg?.total_available_credit ?? '0', ccy).toDecimalString(),
+    totalOverdue: Money.fromDecimalString(overdueRow?.total ?? '0', ccy).toDecimalString(),
     activeCreditCustomers: accAgg?.active_count ?? 0,
     customersOnHold: accAgg?.on_hold_count ?? 0,
     pendingApprovals: pendingApprovalsRow?.count ?? 0,
-    todayCollections: Money.fromDecimalString(todayCollRow?.total ?? '0', 'LKR').toDecimalString(),
-    monthCreditSales: Money.fromDecimalString(monthSalesRow?.total ?? '0', 'LKR').toDecimalString(),
-    totalUnallocatedPayments: Money.fromDecimalString(accAgg?.total_unallocated ?? '0', 'LKR').toDecimalString(),
+    todayCollections: Money.fromDecimalString(todayCollRow?.total ?? '0', ccy).toDecimalString(),
+    monthCreditSales: Money.fromDecimalString(monthSalesRow?.total ?? '0', ccy).toDecimalString(),
+    totalUnallocatedPayments: Money.fromDecimalString(accAgg?.total_unallocated ?? '0', ccy).toDecimalString(),
   };
 }
 
@@ -86,6 +98,7 @@ export async function getCreditAgingReport(
   asOfDate?: string,
 ): Promise<CreditAgingReportResponse> {
   await assertAuthorized(trx, { permission: 'crm:report:read' });
+  const ccy = await resolveTenantBaseCurrency(trx);
 
   const asOf = asOfDate ? new Date(asOfDate) : new Date();
   const asOfStr = asOf.toISOString().slice(0, 10);
@@ -110,11 +123,11 @@ export async function getCreditAgingReport(
     .orderBy('customers.name', 'asc')
     .execute();
 
-  let summaryCurrentMoney = Money.zero('LKR');
-  let summaryDays1To30Money = Money.zero('LKR');
-  let summaryDays31To60Money = Money.zero('LKR');
-  let summaryDays61To90Money = Money.zero('LKR');
-  let summaryDays90PlusMoney = Money.zero('LKR');
+  let summaryCurrentMoney = Money.zero(ccy);
+  let summaryDays1To30Money = Money.zero(ccy);
+  let summaryDays31To60Money = Money.zero(ccy);
+  let summaryDays61To90Money = Money.zero(ccy);
+  let summaryDays90PlusMoney = Money.zero(ccy);
 
   const customerItems: CustomerAgingReportItem[] = [];
 
@@ -128,14 +141,14 @@ export async function getCreditAgingReport(
       .where(sql`unpaid_amount::numeric`, '>', 0)
       .execute();
 
-    let curMoney = Money.zero('LKR');
-    let d1to30Money = Money.zero('LKR');
-    let d31to60Money = Money.zero('LKR');
-    let d61to90Money = Money.zero('LKR');
-    let d90plusMoney = Money.zero('LKR');
+    let curMoney = Money.zero(ccy);
+    let d1to30Money = Money.zero(ccy);
+    let d31to60Money = Money.zero(ccy);
+    let d61to90Money = Money.zero(ccy);
+    let d90plusMoney = Money.zero(ccy);
 
     for (const tx of txs) {
-      const unpaidMoney = Money.fromDecimalString(String(tx.unpaid_amount), 'LKR');
+      const unpaidMoney = Money.fromDecimalString(String(tx.unpaid_amount), ccy);
       const dueDate = tx.due_date ? new Date(tx.due_date) : new Date(tx.transaction_date);
       const diffTime = asOf.getTime() - dueDate.getTime();
       const overdueDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
@@ -214,6 +227,7 @@ export async function getCustomerCreditStatement(
   endDate?: string,
 ): Promise<CustomerStatementResponse> {
   await assertAuthorized(trx, { permission: 'crm:report:read' });
+  const ccy = await resolveTenantBaseCurrency(trx);
 
   const account = await trx.db
     .selectFrom('customer_credit_accounts')
@@ -265,9 +279,9 @@ export async function getCustomerCreditStatement(
     .where('transaction_date', '<', sDate)
     .executeTakeFirst();
 
-  const dBeforeMoney = Money.fromDecimalString(debitsBefore?.total ?? '0', 'LKR');
-  const cBeforeMoney = Money.fromDecimalString(creditsBefore?.total ?? '0', 'LKR');
-  const openingBalMoney = dBeforeMoney.compare(cBeforeMoney) > 0 ? dBeforeMoney.subtract(cBeforeMoney) : Money.zero('LKR');
+  const dBeforeMoney = Money.fromDecimalString(debitsBefore?.total ?? '0', ccy);
+  const cBeforeMoney = Money.fromDecimalString(creditsBefore?.total ?? '0', ccy);
+  const openingBalMoney = dBeforeMoney.compare(cBeforeMoney) > 0 ? dBeforeMoney.subtract(cBeforeMoney) : Money.zero(ccy);
 
   // 2. Fetch transactions in date range
   const txRows = await trx.db
@@ -280,11 +294,11 @@ export async function getCustomerCreditStatement(
     .orderBy('posting_date', 'asc')
     .execute();
 
-  let totalDebitsMoney = Money.zero('LKR');
-  let totalCreditsMoney = Money.zero('LKR');
+  let totalDebitsMoney = Money.zero(ccy);
+  let totalCreditsMoney = Money.zero(ccy);
 
   const transactions: CustomerCreditTransactionResponse[] = txRows.map((r) => {
-    const amtMoney = Money.fromDecimalString(String(r.amount), 'LKR');
+    const amtMoney = Money.fromDecimalString(String(r.amount), ccy);
     if (r.entry_direction === 'DEBIT') {
       totalDebitsMoney = totalDebitsMoney.add(amtMoney);
     } else {
@@ -346,14 +360,14 @@ export async function getCustomerCreditStatement(
   });
 
   // 4. Aging
-  let curM = Money.zero('LKR');
-  let d1to30M = Money.zero('LKR');
-  let d31to60M = Money.zero('LKR');
-  let d61to90M = Money.zero('LKR');
-  let d90plusM = Money.zero('LKR');
+  let curM = Money.zero(ccy);
+  let d1to30M = Money.zero(ccy);
+  let d31to60M = Money.zero(ccy);
+  let d61to90M = Money.zero(ccy);
+  let d90plusM = Money.zero(ccy);
 
   for (const u of unpaidInvoices) {
-    const amt = Money.fromDecimalString(u.unpaidAmount, 'LKR');
+    const amt = Money.fromDecimalString(u.unpaidAmount, ccy);
     if (u.daysOverdue === 0) curM = curM.add(amt);
     else if (u.daysOverdue <= 30) d1to30M = d1to30M.add(amt);
     else if (u.daysOverdue <= 60) d31to60M = d31to60M.add(amt);
@@ -374,7 +388,7 @@ export async function getCustomerCreditStatement(
     openingBalance: openingBalMoney.toDecimalString(),
     totalDebits: totalDebitsMoney.toDecimalString(),
     totalCredits: totalCreditsMoney.toDecimalString(),
-    closingBalance: (closingBalMoney.isNegative() ? Money.zero('LKR') : closingBalMoney).toDecimalString(),
+    closingBalance: (closingBalMoney.isNegative() ? Money.zero(ccy) : closingBalMoney).toDecimalString(),
     transactions,
     unpaidInvoices,
     aging: {

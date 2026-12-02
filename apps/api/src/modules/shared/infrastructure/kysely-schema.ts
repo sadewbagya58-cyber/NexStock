@@ -519,6 +519,12 @@ export interface PlatformAdminAccountsTable {
   totp_enabled: Generated<boolean>;
   totp_secret_base32: string | null;
   mfa_verified_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  pin_hash: string | null;
+  pin_salt: string | null;
+  pin_failed_attempts: Generated<number>;
+  pin_locked_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  pin_verified_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  pin_updated_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_login_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by_user_id: string | null;
   created_at: Generated<Date>;
@@ -533,6 +539,7 @@ export interface SubscriptionNotificationsTable {
     | 'TRIAL_STARTED'
     | 'TRIAL_ENDING_SOON'
     | 'RENEWAL_APPROACHING'
+    | 'PAYMENT_INITIATED'
     | 'PAYMENT_SUBMITTED'
     | 'PAYMENT_VERIFIED'
     | 'PAYMENT_REJECTED'
@@ -545,6 +552,9 @@ export interface SubscriptionNotificationsTable {
     | 'RENEWAL_COMPLETED'
     | 'SUBSCRIPTION_SUSPENDED'
     | 'SUBSCRIPTION_RESTORED'
+    | 'BRANCH_ADDON_PURCHASED'
+    | 'CANCELLATION_SCHEDULED'
+    | 'PLAN_OVERRIDDEN'
     | 'ENTERPRISE_QUOTED'
     | 'ENTERPRISE_QUOTE_ACCEPTED'
     | 'ENTERPRISE_QUOTE_DECLINED';
@@ -557,6 +567,74 @@ export interface SubscriptionNotificationsTable {
   read_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   read_by_user_id: string | null;
   created_at: Generated<Date>;
+}
+
+export interface DevicePushSubscriptionsTable {
+  id: string;
+  tenant_id: string | null;
+  user_id: string;
+  endpoint: string;
+  p256dh_key: string;
+  auth_key: string;
+  platform_source: Generated<'WEB' | 'MOBILE_WEB' | 'ANDROID_TWA' | 'DESKTOP'>;
+  device_label: string | null;
+  permission_state: Generated<'GRANTED' | 'DENIED' | 'DEFAULT'>;
+  status: Generated<'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'FAILED'>;
+  failure_count: Generated<number>;
+  last_error: string | null;
+  last_delivered_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface PlatformAnnouncementsTable {
+  id: string;
+  scope: 'GLOBAL' | 'TARGETED';
+  title: string;
+  message: string;
+  severity: Generated<'INFO' | 'WARNING' | 'CRITICAL' | 'SUCCESS'>;
+  is_active: Generated<boolean>;
+  recipient_count: Generated<number>;
+  created_by_user_id: string;
+  published_at: Generated<Date>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: Generated<Date>;
+}
+
+export interface PlatformAnnouncementTargetsTable {
+  id: string;
+  announcement_id: string;
+  tenant_id: string;
+  created_at: Generated<Date>;
+}
+
+export interface NotificationUserReadsTable {
+  id: string;
+  tenant_id: string;
+  user_id: string;
+  source_kind: 'SUBSCRIPTION' | 'ANNOUNCEMENT';
+  source_id: string;
+  read_at: Generated<Date>;
+}
+
+export interface NotificationDeliveryLogsTable {
+  id: string;
+  tenant_id: string | null;
+  user_id: string | null;
+  push_subscription_id: string | null;
+  notification_kind: 'SUBSCRIPTION' | 'ANNOUNCEMENT';
+  notification_id: string;
+  event_type: string;
+  delivery_channel: 'WEB_PUSH' | 'REALTIME_SSE' | 'IN_APP_ONLY';
+  delivery_status:
+    | 'PENDING'
+    | 'DELIVERED'
+    | 'FAILED'
+    | 'EXPIRED_SUBSCRIPTION'
+    | 'SKIPPED_UNCONFIGURED';
+  provider_status_code: number | null;
+  error_message: string | null;
+  attempted_at: Generated<Date>;
 }
 
 export interface SubscriptionPlanConfigHistoryTable {
@@ -2478,6 +2556,11 @@ export interface NexStockDatabase {
   subscription_gateway_webhook_logs: SubscriptionGatewayWebhookLogsTable;
   platform_admin_accounts: PlatformAdminAccountsTable;
   subscription_notifications: SubscriptionNotificationsTable;
+  device_push_subscriptions: DevicePushSubscriptionsTable;
+  platform_announcements: PlatformAnnouncementsTable;
+  platform_announcement_targets: PlatformAnnouncementTargetsTable;
+  notification_user_reads: NotificationUserReadsTable;
+  notification_delivery_logs: NotificationDeliveryLogsTable;
   subscription_plan_config_history: SubscriptionPlanConfigHistoryTable;
   platform_audit_logs: PlatformAuditLogsTable;
   platform_system_alerts: PlatformSystemAlertsTable;

@@ -14,6 +14,10 @@ import {
   mergePlanAndCustomFeatures,
   assertValidLifecycleTransition,
 } from '../domain/entitlement-matrix.js';
+import {
+  emitSubscriptionNotificationAndSchedulePush,
+  getNotificationDispatchDb,
+} from './notification.service.js';
 
 export type SubscriptionPlanCode =
   | 'STARTER'
@@ -309,6 +313,23 @@ export async function provisionTenantSubscription(
       trialEndsAt: trialEndsAt ? trialEndsAt.toISOString() : null,
     },
   });
+
+  if (status === 'TRIALING' && trialEndsAt) {
+    await emitSubscriptionNotificationAndSchedulePush(
+      trx,
+      getNotificationDispatchDb(),
+      {
+        tenantId: trx.tenantId,
+        subscriptionId,
+        eventType: 'TRIAL_STARTED',
+        dedupeKey: `TRIAL_STARTED:${subscriptionId}`,
+        severity: 'INFO',
+        title: `${plan.name} Free Trial Started`,
+        message: `Your ${trialDays}-day ${plan.name} free trial is active until ${trialEndsAt.toISOString().slice(0, 10)}.`,
+        metadata: { planCode: plan.code, trialDays },
+      },
+    );
+  }
 
   const entitlement: SubscriptionEntitlementDto = {
     subscriptionId,

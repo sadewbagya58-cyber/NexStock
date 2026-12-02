@@ -80,6 +80,7 @@ export const ErrorCodeSchema = Type.Union([
   Type.Literal('SUB_PLATFORM_ADMIN_REQUIRED'),
   Type.Literal('SUB_READ_ONLY_MODE'),
   Type.Literal('SUB_PLATFORM_MFA_REQUIRED'),
+  Type.Literal('SUB_PLATFORM_PIN_REQUIRED'),
   Type.Literal('SUBSCRIPTION_PLAN_REQUIRED'),
   Type.Literal('SUB_ENTERPRISE_CONTACT_REQUIRED'),
   Type.Literal('SUB_DOWNGRADE_USAGE_EXCEEDS_LIMITS'),
@@ -2002,6 +2003,11 @@ export const SalesInvoiceResponseSchema = Type.Object({
   branchId: UuidSchema,
   branchCode: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   branchName: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  shopDisplayName: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  branchAddress: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  branchPhone: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  branchCity: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  branchEmail: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   warehouseId: UuidSchema,
   registerId: UuidSchema,
   registerCode: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -2761,6 +2767,9 @@ export const AuthUserSummarySchema = Type.Object({
   platformRole: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   mfaEnforced: Type.Optional(Type.Boolean()),
   totpEnabled: Type.Optional(Type.Boolean()),
+  pinRequired: Type.Optional(Type.Boolean()),
+  pinConfigured: Type.Optional(Type.Boolean()),
+  pinVerified: Type.Optional(Type.Boolean()),
 });
 export type AuthUserSummary = Static<typeof AuthUserSummarySchema>;
 
@@ -7928,4 +7937,172 @@ export const ReviewAccountDeletionRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 export type ReviewAccountDeletionRequest = Static<typeof ReviewAccountDeletionRequestSchema>;
+
+// ============================================================================
+// Platform Super Admin PIN Security, Announcements & Device Push Notifications
+// ============================================================================
+
+export const PlatformPinVerifyRequestSchema = Type.Object(
+  {
+    pin: Type.String({ minLength: 6, maxLength: 32 }),
+  },
+  { additionalProperties: false },
+);
+export type PlatformPinVerifyRequest = Static<typeof PlatformPinVerifyRequestSchema>;
+
+export const PlatformPinChangeRequestSchema = Type.Object(
+  {
+    currentPin: Type.String({ minLength: 6, maxLength: 32 }),
+    newPin: Type.String({ minLength: 6, maxLength: 32 }),
+  },
+  { additionalProperties: false },
+);
+export type PlatformPinChangeRequest = Static<typeof PlatformPinChangeRequestSchema>;
+
+export const AnnouncementScopeSchema = Type.Union([
+  Type.Literal('GLOBAL'),
+  Type.Literal('TARGETED'),
+]);
+export type AnnouncementScope = Static<typeof AnnouncementScopeSchema>;
+
+export const CreatePlatformAnnouncementRequestSchema = Type.Object(
+  {
+    scope: AnnouncementScopeSchema,
+    title: Type.String({ minLength: 2, maxLength: 180 }),
+    message: Type.String({ minLength: 4, maxLength: 2000 }),
+    severity: Type.Optional(SubscriptionNotificationSeveritySchema),
+    targetTenantIds: Type.Optional(Type.Array(UuidSchema, { maxLength: 500 })),
+    expiresAt: Type.Optional(IsoTimestampSchema),
+  },
+  { additionalProperties: false },
+);
+export type CreatePlatformAnnouncementRequest = Static<
+  typeof CreatePlatformAnnouncementRequestSchema
+>;
+
+export const PlatformAnnouncementResponseSchema = Type.Object({
+  id: UuidSchema,
+  scope: AnnouncementScopeSchema,
+  title: Type.String(),
+  message: Type.String(),
+  severity: SubscriptionNotificationSeveritySchema,
+  isActive: Type.Boolean(),
+  recipientCount: Type.Integer({ minimum: 0 }),
+  targetTenantIds: Type.Array(UuidSchema),
+  createdByUserId: UuidSchema,
+  publishedAt: IsoTimestampSchema,
+  expiresAt: Type.Union([IsoTimestampSchema, Type.Null()]),
+  deliverySummary: Type.Optional(
+    Type.Object({
+      inAppAudienceTenants: Type.Integer({ minimum: 0 }),
+      pushAttempted: Type.Integer({ minimum: 0 }),
+      pushDelivered: Type.Integer({ minimum: 0 }),
+      pushFailed: Type.Integer({ minimum: 0 }),
+      pushSkippedUnconfigured: Type.Integer({ minimum: 0 }),
+    }),
+  ),
+});
+export type PlatformAnnouncementResponse = Static<
+  typeof PlatformAnnouncementResponseSchema
+>;
+
+export const PreviewAnnouncementRecipientsResponseSchema = Type.Object({
+  scope: AnnouncementScopeSchema,
+  recipientCount: Type.Integer({ minimum: 0 }),
+  eligibleDeviceSubscriptionsCount: Type.Integer({ minimum: 0 }),
+});
+export type PreviewAnnouncementRecipientsResponse = Static<
+  typeof PreviewAnnouncementRecipientsResponseSchema
+>;
+
+export const NotificationSourceKindSchema = Type.Union([
+  Type.Literal('SUBSCRIPTION'),
+  Type.Literal('ANNOUNCEMENT'),
+]);
+export type NotificationSourceKind = Static<typeof NotificationSourceKindSchema>;
+
+export const UnifiedNotificationItemSchema = Type.Object({
+  id: UuidSchema,
+  sourceKind: NotificationSourceKindSchema,
+  eventType: Type.String(),
+  severity: SubscriptionNotificationSeveritySchema,
+  title: Type.String(),
+  message: Type.String(),
+  isRead: Type.Boolean(),
+  readAt: Type.Union([IsoTimestampSchema, Type.Null()]),
+  createdAt: IsoTimestampSchema,
+  scope: Type.Optional(AnnouncementScopeSchema),
+});
+export type UnifiedNotificationItem = Static<typeof UnifiedNotificationItemSchema>;
+
+export const UnifiedNotificationListResponseSchema = Type.Object({
+  items: Type.Array(UnifiedNotificationItemSchema),
+  unreadCount: Type.Integer({ minimum: 0 }),
+});
+export type UnifiedNotificationListResponse = Static<
+  typeof UnifiedNotificationListResponseSchema
+>;
+
+export const PushPlatformSourceSchema = Type.Union([
+  Type.Literal('WEB'),
+  Type.Literal('MOBILE_WEB'),
+  Type.Literal('ANDROID_TWA'),
+  Type.Literal('DESKTOP'),
+]);
+export type PushPlatformSource = Static<typeof PushPlatformSourceSchema>;
+
+export const PushSubscriptionRegisterRequestSchema = Type.Object(
+  {
+    endpoint: Type.String({ minLength: 10, maxLength: 2048 }),
+    keys: Type.Object(
+      {
+        p256dh: Type.String({ minLength: 16, maxLength: 512 }),
+        auth: Type.String({ minLength: 8, maxLength: 256 }),
+      },
+      { additionalProperties: false },
+    ),
+    platformSource: Type.Optional(PushPlatformSourceSchema),
+    deviceLabel: Type.Optional(Type.String({ maxLength: 120 })),
+    permissionState: Type.Optional(
+      Type.Union([Type.Literal('GRANTED'), Type.Literal('DENIED'), Type.Literal('DEFAULT')]),
+    ),
+  },
+  { additionalProperties: false },
+);
+export type PushSubscriptionRegisterRequest = Static<
+  typeof PushSubscriptionRegisterRequestSchema
+>;
+
+export const PushSubscriptionResponseSchema = Type.Object({
+  id: UuidSchema,
+  userId: UuidSchema,
+  tenantId: Type.Union([UuidSchema, Type.Null()]),
+  endpoint: Type.String(),
+  platformSource: PushPlatformSourceSchema,
+  deviceLabel: Type.Union([Type.String(), Type.Null()]),
+  status: Type.Union([
+    Type.Literal('ACTIVE'),
+    Type.Literal('EXPIRED'),
+    Type.Literal('REVOKED'),
+    Type.Literal('FAILED'),
+  ]),
+  failureCount: Type.Integer({ minimum: 0 }),
+  lastDeliveredAt: Type.Union([IsoTimestampSchema, Type.Null()]),
+  createdAt: IsoTimestampSchema,
+});
+export type PushSubscriptionResponse = Static<typeof PushSubscriptionResponseSchema>;
+
+export const PushConfigResponseSchema = Type.Object({
+  webPushConfigured: Type.Boolean(),
+  vapidPublicKey: Type.Union([Type.String(), Type.Null()]),
+  activeSubscriptionsCount: Type.Integer({ minimum: 0 }),
+});
+export type PushConfigResponse = Static<typeof PushConfigResponseSchema>;
+
+export const ReportExportFormatSchema = Type.Union([
+  Type.Literal('csv'),
+  Type.Literal('excel'),
+  Type.Literal('json'),
+]);
+export type ReportExportFormat = Static<typeof ReportExportFormatSchema>;
 

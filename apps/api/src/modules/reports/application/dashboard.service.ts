@@ -378,6 +378,7 @@ export async function getDashboardSummary(
             'invoice_line_id',
             'return_qty',
             'normalized_base_qty',
+            'restocked_base_qty',
             'restock_condition',
           ])
           .where('tenant_id', '=', trx.tenantId)
@@ -537,12 +538,18 @@ export async function getDashboardSummary(
   }
 
   for (const rl of returnLines) {
-    if (rl.restock_condition !== 'RESELLABLE') continue;
+    const restockedQtyCol = Number(rl.restocked_base_qty || 0);
+    const isResellable = rl.restock_condition === 'RESELLABLE';
+    if (!isResellable && restockedQtyCol <= 0) continue;
     const branchId = returnBranchById.get(rl.pos_return_id);
     const origLine = invoiceLineById.get(rl.invoice_line_id);
     const unitCost = Number(origLine?.unit_cost_snapshot ?? 0);
     if (unitCost <= 0) continue;
-    const restockQty = Number(rl.normalized_base_qty ?? rl.return_qty ?? 0);
+    const restockQty =
+      restockedQtyCol > 0
+        ? restockedQtyCol
+        : Number(rl.normalized_base_qty ?? rl.return_qty ?? 0);
+    if (restockQty <= 0) continue;
     const restockCogs = restockQty * unitCost;
     totalConfirmedCogs -= restockCogs;
     if (branchId) {

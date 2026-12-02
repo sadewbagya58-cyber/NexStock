@@ -152,6 +152,7 @@ export async function withPlatformAdminTransaction<T>(
       | 'ANALYST'
     )[] | undefined;
     readonly requireMfaStepUp?: boolean | undefined;
+    readonly requirePinStepUp?: boolean | undefined;
     readonly jwtAal?: string | undefined;
     readonly jwtAmr?: readonly string[] | undefined;
   },
@@ -202,6 +203,7 @@ export async function withPlatformAdminTransaction<T>(
         'mfa_enforced',
         'totp_enabled',
         'mfa_verified_until',
+        'pin_verified_until',
       ])
       .where('user_id', '=', ctx.userId)
       .executeTakeFirst()
@@ -226,27 +228,19 @@ export async function withPlatformAdminTransaction<T>(
       });
     }
 
-    const mfaRequired =
-      Boolean(ctx.requireMfaStepUp) &&
-      (Boolean(adminAcct?.mfa_enforced) ||
-        effectiveRole === 'SUPER_ADMIN' ||
-        process.env['NEXSTOCK_REQUIRE_PLATFORM_MFA'] === 'true');
+    const pinRequired = Boolean(ctx.requirePinStepUp ?? ctx.requireMfaStepUp);
+    if (pinRequired) {
+      const hasVerifiedPin =
+        Boolean(adminAcct?.pin_verified_until) &&
+        new Date(adminAcct!.pin_verified_until!).getTime() > Date.now();
 
-    if (mfaRequired) {
-      const hasJwtMfa =
-        ctx.jwtAal === 'aal2' || Boolean(ctx.jwtAmr?.includes('totp'));
-      const hasBackendMfa =
-        Boolean(adminAcct?.totp_enabled) &&
-        Boolean(adminAcct?.mfa_verified_until) &&
-        new Date(adminAcct!.mfa_verified_until!).getTime() > Date.now();
-
-      if (!hasJwtMfa && !hasBackendMfa) {
+      if (!hasVerifiedPin) {
         throw new AppError({
           statusCode: 403,
-          errorCode: 'SUB_PLATFORM_MFA_REQUIRED',
-          title: 'Multi-Factor Verification Required',
+          errorCode: 'SUB_PLATFORM_PIN_REQUIRED',
+          title: 'Super Admin PIN Verification Required',
           detail:
-            'Sensitive Platform Super Admin operations require an active TOTP/MFA step-up verification.',
+            'Super Admin Panel actions require an active PIN verification.',
         });
       }
     }

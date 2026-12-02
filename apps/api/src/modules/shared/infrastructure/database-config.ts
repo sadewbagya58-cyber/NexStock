@@ -697,6 +697,13 @@ export function loadLegalComplianceConsentsAndDeletionMigrationSql(): string {
   return sqlText;
 }
 
+export function loadNotificationsPushAdminPinAndAnnouncementsMigrationSql(): string {
+  const filename = '0039_notifications_push_admin_pin_and_announcements.sql';
+  const sqlText = readFileSync(resolve(migrationsDir, filename), 'utf-8');
+  assertPostgresMigrationSqlCompatible(sqlText, filename);
+  return sqlText;
+}
+
 export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[] {
   return [
     {
@@ -964,6 +971,13 @@ export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[]
       name: '0038_legal_compliance_consents_and_deletion',
       filename: '0038_legal_compliance_consents_and_deletion.sql',
       sql: loadLegalComplianceConsentsAndDeletionMigrationSql(),
+    },
+    {
+      dialect: 'postgres',
+      version: 39,
+      name: '0039_notifications_push_admin_pin_and_announcements',
+      filename: '0039_notifications_push_admin_pin_and_announcements.sql',
+      sql: loadNotificationsPushAdminPinAndAnnouncementsMigrationSql(),
     },
   ];
 }

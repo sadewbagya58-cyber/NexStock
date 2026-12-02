@@ -138,6 +138,57 @@ export class SqliteOfflineStorageAdapter implements OfflineStoragePort {
     };
   }
 
+  getBranchReceiptMeta(params: {
+    readonly tenantId: string;
+    readonly branchId: string;
+  }): {
+    readonly shopDisplayName: string | null;
+    readonly branchCode: string | null;
+    readonly branchName: string | null;
+    readonly branchAddress: string | null;
+    readonly branchPhone: string | null;
+    readonly branchCity: string | null;
+    readonly branchEmail: string | null;
+  } | null {
+    const br = this.db
+      .prepare(
+        `SELECT lb.code, lb.name, lbc.address, lbc.phone, lbc.city, lbc.email
+         FROM local_branches lb
+         LEFT JOIN local_branch_contacts lbc
+           ON lbc.branch_id = lb.id AND lbc.tenant_id = lb.tenant_id
+         WHERE lb.tenant_id = ? AND lb.id = ?`,
+      )
+      .get(params.tenantId, params.branchId) as
+      | {
+          code: string;
+          name: string;
+          address?: string | null;
+          phone?: string | null;
+          city?: string | null;
+          email?: string | null;
+        }
+      | undefined;
+
+    const brand = this.db
+      .prepare(
+        `SELECT shop_display_name
+         FROM local_tenant_branding
+         WHERE tenant_id = ?`,
+      )
+      .get(params.tenantId) as { shop_display_name: string | null } | undefined;
+
+    if (!br && !brand) return null;
+    return {
+      shopDisplayName: brand?.shop_display_name ?? null,
+      branchCode: br?.code ?? null,
+      branchName: br?.name ?? null,
+      branchAddress: br?.address?.trim() ? br.address.trim() : null,
+      branchPhone: br?.phone?.trim() ? br.phone.trim() : null,
+      branchCity: br?.city?.trim() ? br.city.trim() : null,
+      branchEmail: br?.email?.trim() ? br.email.trim() : null,
+    };
+  }
+
   saveDeviceContext(ctx: OfflineDeviceContext): void {
     const now = new Date().toISOString();
     this.db.exec('BEGIN IMMEDIATE');
@@ -450,7 +501,31 @@ export class SqliteOfflineStorageAdapter implements OfflineStoragePort {
              (id, tenant_id, code, name, is_main_branch, is_active, default_warehouse_id, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(br.id, tenantId, br.code, br.name, br.isMainBranch ? 1 : 0, br.isActive ? 1 : 0, br.defaultWarehouseId, now);
+          .run(
+            br.id,
+            tenantId,
+            br.code,
+            br.name,
+            br.isMainBranch ? 1 : 0,
+            br.isActive ? 1 : 0,
+            br.defaultWarehouseId,
+            now,
+          );
+        this.db
+          .prepare(
+            `INSERT OR REPLACE INTO local_branch_contacts
+             (branch_id, tenant_id, address, phone, city, email, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            br.id,
+            tenantId,
+            br.address ?? null,
+            br.phone ?? null,
+            br.city ?? null,
+            br.email ?? null,
+            now,
+          );
       }
 
       for (const wh of snapshot.warehouses ?? []) {

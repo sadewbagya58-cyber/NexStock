@@ -721,7 +721,12 @@ export async function getUserProfileAndMemberships(
         .executeTakeFirst(),
       trx
         .selectFrom('platform_admin_accounts')
-        .select(['platform_role', 'status', 'mfa_enforced', 'totp_enabled'])
+        .select([
+          'platform_role',
+          'status',
+          'pin_hash',
+          'pin_verified_until',
+        ])
         .where('user_id', '=', userId)
         .executeTakeFirst()
         .catch(() => undefined),
@@ -761,6 +766,17 @@ export async function getUserProfileAndMemberships(
       Boolean(userRow?.is_platform_admin) &&
       platformAdminAcct?.status !== 'SUSPENDED';
 
+    const pinConfigured = Boolean(
+      platformAdminAcct?.pin_hash ||
+        (process.env['SUPER_ADMIN_PIN']?.trim() &&
+          process.env['SUPER_ADMIN_PIN']?.trim() !== 'SET_IN_LOCAL_ENV'),
+    );
+    const pinVerified = Boolean(
+      isPlatformAdmin &&
+        platformAdminAcct?.pin_verified_until &&
+        new Date(platformAdminAcct.pin_verified_until).getTime() > Date.now(),
+    );
+
     const user: AuthUserSummary = {
       id: userRow?.id ?? userId,
       email: userRow?.email ?? '',
@@ -769,8 +785,11 @@ export async function getUserProfileAndMemberships(
       platformRole: isPlatformAdmin
         ? (platformAdminAcct?.platform_role ?? 'SUPER_ADMIN')
         : null,
-      mfaEnforced: Boolean(platformAdminAcct?.mfa_enforced),
-      totpEnabled: Boolean(platformAdminAcct?.totp_enabled),
+      mfaEnforced: false,
+      totpEnabled: false,
+      pinRequired: isPlatformAdmin,
+      pinConfigured,
+      pinVerified,
     };
 
     if (membershipRows.length === 0) {

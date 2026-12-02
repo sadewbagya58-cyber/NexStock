@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import type {
   PlatformAnalyticsQuery,
   PlatformProvisionAdminRequest,
@@ -20,81 +20,111 @@ import {
   calculateTenantStorageUsageBytes,
   getTenantSubscriptionUsage,
 } from './billing.service.js';
+import {
+  emitSubscriptionNotificationAndSchedulePush,
+  getNotificationDispatchDb,
+} from './notification.service.js';
 
 // ============================================================================
-// RFC 6238 TOTP & Base32 Helpers (MFA for Platform Super Admin)
+// Platform Super Admin PIN Hashing, Rate Limiting & Verification (QA-ADMIN-01)
 // ============================================================================
 
-const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const PIN_STEP_UP_TTL_MS = 30 * 60_000;
+const PIN_MAX_FAILED_ATTEMPTS = 5;
+const PIN_LOCKOUT_MS = 15 * 60_000;
+const pinIpAttempts = new Map<string, { failures: number; windowResetAt: number }>();
 
-function encodeBase32(buf: Buffer): string {
-  let bits = 0;
-  let value = 0;
-  let output = '';
-  for (const byte of buf) {
-    value = (value << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) {
-    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
-  }
-  return output;
+function scryptAsync(pin: string, saltHex: string): Promise<string> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    scrypt(pin, Buffer.from(saltHex, 'hex'), 32, { N: 16384, r: 8, p: 1 }, (err, derived) => {
+      if (err) return rejectPromise(err);
+      resolvePromise(derived.toString('hex'));
+    });
+  });
 }
 
-function decodeBase32(input: string): Buffer {
-  const clean = input.toUpperCase().replace(/[^A-Z2-7]/g, '');
-  let bits = 0;
-  let value = 0;
-  const bytes: number[] = [];
-  for (const ch of clean) {
-    const idx = BASE32_ALPHABET.indexOf(ch);
-    if (idx === -1) continue;
-    value = (value << 5) | idx;
-    bits += 5;
-    if (bits >= 8) {
-      bytes.push((value >>> (bits - 8)) & 255);
-      bits -= 8;
-    }
+function getConfiguredEnvSuperAdminPin(): string | null {
+  const raw = process.env['SUPER_ADMIN_PIN']?.trim();
+  if (!raw || raw === 'SET_IN_LOCAL_ENV') {
+    return null;
   }
-  return Buffer.from(bytes);
+  return raw;
 }
 
-export function generateTotpCodeForStep(secretBase32: string, stepCounter: number): string {
-  const key = decodeBase32(secretBase32);
-  const msg = Buffer.alloc(8);
-  msg.writeBigUInt64BE(BigInt(stepCounter), 0);
-  const hmac = createHmac('sha1', key).update(msg).digest();
-  const offset = (hmac[hmac.length - 1] ?? 0) & 0x0f;
-  const codeInt =
-    (((hmac[offset] ?? 0) & 0x7f) << 24) |
-    (((hmac[offset + 1] ?? 0) & 0xff) << 16) |
-    (((hmac[offset + 2] ?? 0) & 0xff) << 8) |
-    ((hmac[offset + 3] ?? 0) & 0xff);
-  return String(codeInt % 1_000_000).padStart(6, '0');
+function constantTimeStringMatch(a: string, b: string): boolean {
+  const digestA = createHash('sha256').update(a, 'utf8').digest();
+  const digestB = createHash('sha256').update(b, 'utf8').digest();
+  return timingSafeEqual(digestA, digestB);
 }
 
-export function verifyTotpCode(
-  secretBase32: string,
-  submittedCode: string,
-  nowMs = Date.now(),
-): boolean {
-  const currentStep = Math.floor(nowMs / 30_000);
-  const submittedBuf = Buffer.from(submittedCode.trim(), 'utf-8');
-  for (const delta of [-1, 0, 1]) {
-    const expected = generateTotpCodeForStep(secretBase32, currentStep + delta);
-    const expectedBuf = Buffer.from(expected, 'utf-8');
-    if (
-      submittedBuf.length === expectedBuf.length &&
-      timingSafeEqual(submittedBuf, expectedBuf)
-    ) {
-      return true;
-    }
+function validateNewPinStrength(newPin: string, currentPin?: string): string {
+  const trimmed = newPin.trim();
+  if (trimmed.length < 6 || trimmed.length > 32) {
+    throw new AppError({
+      statusCode: 400,
+      errorCode: 'ERR_VALIDATION_FAILED',
+      title: 'Invalid PIN Length',
+      detail: 'Super Admin PIN must be between 6 and 32 characters without spaces.',
+    });
   }
-  return false;
+  if (/\s/.test(trimmed)) {
+    throw new AppError({
+      statusCode: 400,
+      errorCode: 'ERR_VALIDATION_FAILED',
+      title: 'Invalid PIN Format',
+      detail: 'Super Admin PIN cannot contain whitespace.',
+    });
+  }
+  if (/^(.)\1+$/.test(trimmed) || ['123456', '012345', '654321', '12345678'].includes(trimmed)) {
+    throw new AppError({
+      statusCode: 400,
+      errorCode: 'ERR_VALIDATION_FAILED',
+      title: 'Weak Super Admin PIN',
+      detail: 'Choose a stronger PIN that is not a repeated digit or simple sequence.',
+    });
+  }
+  if (currentPin !== undefined && trimmed === currentPin.trim()) {
+    throw new AppError({
+      statusCode: 400,
+      errorCode: 'ERR_VALIDATION_FAILED',
+      title: 'PIN Unchanged',
+      detail: 'New PIN must be different from your current PIN.',
+    });
+  }
+  return trimmed;
+}
+
+function assertPinIpNotRateLimited(clientIp: string | undefined): void {
+  if (!clientIp) return;
+  const entry = pinIpAttempts.get(clientIp);
+  if (!entry) return;
+  if (Date.now() > entry.windowResetAt) {
+    pinIpAttempts.delete(clientIp);
+    return;
+  }
+  if (entry.failures >= PIN_MAX_FAILED_ATTEMPTS * 2) {
+    throw new AppError({
+      statusCode: 429,
+      errorCode: 'ERR_CONFLICT',
+      title: 'Too Many PIN Verification Attempts',
+      detail: 'Too many failed PIN attempts from this network address. Please try again later.',
+    });
+  }
+}
+
+function recordPinIpFailure(clientIp: string | undefined): void {
+  if (!clientIp) return;
+  const now = Date.now();
+  const existing = pinIpAttempts.get(clientIp);
+  if (!existing || now > existing.windowResetAt) {
+    pinIpAttempts.set(clientIp, { failures: 1, windowResetAt: now + PIN_LOCKOUT_MS });
+  } else {
+    existing.failures += 1;
+  }
+}
+
+function clearPinIpFailures(clientIp: string | undefined): void {
+  if (clientIp) pinIpAttempts.delete(clientIp);
 }
 
 // ============================================================================
@@ -183,8 +213,36 @@ export async function recordSystemAlertSafe(
 }
 
 // ============================================================================
-// Platform Super Admin Security, Roles & TOTP MFA Management
+// Platform Super Admin Security, Roles & PIN-Only Verification (QA-ADMIN-01)
 // ============================================================================
+
+async function verifySubmittedPinMatchesAccount(
+  submittedPin: string,
+  acct: {
+    readonly pin_hash: string | null;
+    readonly pin_salt: string | null;
+  } | undefined,
+): Promise<{ readonly matched: boolean; readonly matchedEnvBootstrap: boolean }> {
+  if (acct?.pin_hash && acct?.pin_salt) {
+    const computed = await scryptAsync(submittedPin, acct.pin_salt);
+    const a = Buffer.from(computed, 'hex');
+    const b = Buffer.from(acct.pin_hash, 'hex');
+    if (a.length !== b.length) {
+      return { matched: false, matchedEnvBootstrap: false };
+    }
+    return { matched: timingSafeEqual(a, b), matchedEnvBootstrap: false };
+  }
+
+  const envPin = getConfiguredEnvSuperAdminPin();
+  if (envPin) {
+    return {
+      matched: constantTimeStringMatch(submittedPin, envPin),
+      matchedEnvBootstrap: true,
+    };
+  }
+
+  return { matched: false, matchedEnvBootstrap: false };
+}
 
 export async function getPlatformAdminSecurityProfile(
   trx: TenantTransactionContext,
@@ -201,10 +259,11 @@ export async function getPlatformAdminSecurityProfile(
       'user_id',
       'platform_role',
       'status',
-      'mfa_enforced',
-      'totp_enabled',
-      'totp_secret_base32',
-      'mfa_verified_until',
+      'pin_hash',
+      'pin_failed_attempts',
+      'pin_locked_until',
+      'pin_verified_until',
+      'pin_updated_at',
       'last_login_at',
       'created_at',
     ])
@@ -219,7 +278,7 @@ export async function getPlatformAdminSecurityProfile(
         email: userRow.email,
         platform_role: 'SUPER_ADMIN',
         status: 'ACTIVE',
-        mfa_enforced: true,
+        mfa_enforced: false,
         totp_enabled: false,
       })
       .onConflict((oc) => oc.column('user_id').doNothing())
@@ -227,10 +286,11 @@ export async function getPlatformAdminSecurityProfile(
         'user_id',
         'platform_role',
         'status',
-        'mfa_enforced',
-        'totp_enabled',
-        'totp_secret_base32',
-        'mfa_verified_until',
+        'pin_hash',
+        'pin_failed_attempts',
+        'pin_locked_until',
+        'pin_verified_until',
+        'pin_updated_at',
         'last_login_at',
         'created_at',
       ])
@@ -238,21 +298,24 @@ export async function getPlatformAdminSecurityProfile(
   }
 
   const platformRole = acct?.platform_role ?? 'SUPER_ADMIN';
-  const mfaEnforced = Boolean(acct?.mfa_enforced || platformRole === 'SUPER_ADMIN');
-  const totpEnabled = Boolean(acct?.totp_enabled);
-  const hasPendingSecret = !totpEnabled && Boolean(acct?.totp_secret_base32);
-  const mfaStepUpActive = Boolean(
-    totpEnabled &&
-      acct?.mfa_verified_until &&
-      new Date(acct.mfa_verified_until).getTime() > Date.now(),
+  const envPinConfigured = Boolean(getConfiguredEnvSuperAdminPin());
+  const pinConfigured = Boolean(acct?.pin_hash) || envPinConfigured;
+  const nowMs = Date.now();
+  const isLocked = Boolean(
+    acct?.pin_locked_until && new Date(acct.pin_locked_until).getTime() > nowMs,
   );
-  const mfaState = mfaStepUpActive
-    ? 'VERIFIED'
-    : totpEnabled
-      ? 'ENABLED_STEP_UP_REQUIRED'
-      : hasPendingSecret
-        ? 'PENDING_VERIFICATION'
-        : 'DISABLED';
+  const pinVerified = Boolean(
+    !isLocked &&
+      acct?.pin_verified_until &&
+      new Date(acct.pin_verified_until).getTime() > nowMs,
+  );
+  const pinState = isLocked
+    ? ('LOCKED' as const)
+    : pinVerified
+      ? ('VERIFIED' as const)
+      : pinConfigured
+        ? ('PIN_REQUIRED' as const)
+        : ('PIN_UNCONFIGURED' as const);
 
   return {
     userId: userRow.id,
@@ -261,150 +324,211 @@ export async function getPlatformAdminSecurityProfile(
     platformRole,
     role: platformRole,
     status: acct?.status ?? 'ACTIVE',
-    mfaEnforced,
-    totpEnabled,
-    hasPendingSecret,
-    mfaStepUpActive,
-    mfaVerified: mfaStepUpActive,
-    mfaState,
-    mfaVerifiedUntil: acct?.mfa_verified_until
-      ? new Date(acct.mfa_verified_until).toISOString()
+    pinRequired: true,
+    pinConfigured,
+    pinVerified,
+    pinState,
+    pinVerifiedUntil: acct?.pin_verified_until
+      ? new Date(acct.pin_verified_until).toISOString()
+      : null,
+    pinLockedUntil: acct?.pin_locked_until
+      ? new Date(acct.pin_locked_until).toISOString()
+      : null,
+    pinFailedAttempts: Number(acct?.pin_failed_attempts ?? 0),
+    pinUpdatedAt: acct?.pin_updated_at
+      ? new Date(acct.pin_updated_at).toISOString()
+      : null,
+    // Deprecated TOTP fields kept false cleanly for transition compatibility
+    mfaEnforced: false,
+    totpEnabled: false,
+    hasPendingSecret: false,
+    mfaStepUpActive: pinVerified,
+    mfaVerified: pinVerified,
+    mfaState: pinVerified ? 'VERIFIED' : 'PIN_REQUIRED',
+    mfaVerifiedUntil: acct?.pin_verified_until
+      ? new Date(acct.pin_verified_until).toISOString()
       : null,
   };
 }
 
-export async function setupPlatformAdminTotp(
+export async function verifyPlatformAdminPinOutcome(
   trx: TenantTransactionContext,
-  options?: { readonly currentCode?: string | undefined; readonly rotate?: boolean | undefined },
+  submittedPin: string,
+  clientIp?: string,
 ) {
+  try {
+    assertPinIpNotRateLimited(clientIp);
+  } catch (err) {
+    if (err instanceof AppError) {
+      return {
+        ok: false as const,
+        error: {
+          statusCode: err.statusCode,
+          errorCode: err.errorCode,
+          title: err.title,
+          detail: err.message,
+          ...(err.extensions ? { extensions: err.extensions } : {}),
+        },
+      };
+    }
+    throw err;
+  }
+  const trimmedPin = submittedPin.trim();
   const userRow = await trx.db
     .selectFrom('users')
-    .select(['id', 'email'])
+    .select(['id', 'email', 'is_platform_admin'])
     .where('id', '=', trx.userId)
     .executeTakeFirstOrThrow();
 
-  const existing = await trx.db
+  let acct = await trx.db
     .selectFrom('platform_admin_accounts')
     .select([
       'user_id',
       'platform_role',
-      'mfa_enforced',
-      'totp_enabled',
-      'totp_secret_base32',
-      'mfa_verified_until',
+      'status',
+      'pin_hash',
+      'pin_salt',
+      'pin_failed_attempts',
+      'pin_locked_until',
+      'pin_verified_until',
     ])
     .where('user_id', '=', trx.userId)
     .executeTakeFirst();
 
-  const isStepUpActive = Boolean(
-    existing?.totp_enabled &&
-      existing.mfa_verified_until &&
-      new Date(existing.mfa_verified_until).getTime() > Date.now(),
-  );
-
-  // If rotating an already-enabled 2FA secret, require either an active verified step-up session
-  // or a valid current 6-digit TOTP code so unauthenticated/unverified sessions cannot overwrite 2FA.
-  if (existing?.totp_enabled && !isStepUpActive) {
-    const code = options?.currentCode?.trim() ?? '';
-    if (!code || !existing.totp_secret_base32 || !verifyTotpCode(existing.totp_secret_base32, code)) {
-      throw new AppError({
-        statusCode: 403,
-        errorCode: 'SUB_PLATFORM_MFA_REQUIRED',
-        title: 'Current 2FA Verification Required',
-        detail:
-          'Verify your current 6-digit authenticator code (or have an active verified 2FA session) before rotating your TOTP secret.',
-      });
-    }
+  if (!acct && userRow.is_platform_admin) {
+    acct = await trx.db
+      .insertInto('platform_admin_accounts')
+      .values({
+        user_id: userRow.id,
+        email: userRow.email,
+        platform_role: 'SUPER_ADMIN',
+        status: 'ACTIVE',
+        mfa_enforced: false,
+        totp_enabled: false,
+      })
+      .onConflict((oc) => oc.column('user_id').doNothing())
+      .returning([
+        'user_id',
+        'platform_role',
+        'status',
+        'pin_hash',
+        'pin_salt',
+        'pin_failed_attempts',
+        'pin_locked_until',
+        'pin_verified_until',
+      ])
+      .executeTakeFirst();
   }
 
-  const secretBase32 = encodeBase32(randomBytes(20));
   const now = new Date();
-  const effectiveRole = existing?.platform_role ?? trx.platformRole ?? 'SUPER_ADMIN';
-  const shouldEnforce = Boolean(existing?.mfa_enforced || effectiveRole === 'SUPER_ADMIN');
+  if (acct?.pin_locked_until && new Date(acct.pin_locked_until).getTime() > now.getTime()) {
+    const retrySeconds = Math.max(
+      1,
+      Math.ceil((new Date(acct.pin_locked_until).getTime() - now.getTime()) / 1000),
+    );
+    return {
+      ok: false as const,
+      error: {
+        statusCode: 429,
+        errorCode: 'ERR_CONFLICT' as const,
+        title: 'Super Admin PIN Temporarily Locked',
+        detail: `Too many failed PIN attempts. Try again in ${Math.ceil(retrySeconds / 60)} minute(s).`,
+        extensions: { retryAfterSeconds: retrySeconds },
+      },
+    };
+  }
 
-  if (existing) {
+  if (!acct?.pin_hash && !getConfiguredEnvSuperAdminPin()) {
+    return {
+      ok: false as const,
+      error: {
+        statusCode: 503,
+        errorCode: 'ERR_INTERNAL_SERVER_ERROR' as const,
+        title: 'Super Admin PIN Not Configured',
+        detail: 'SUPER_ADMIN_PIN is not configured on the server runtime environment.',
+      },
+    };
+  }
+
+  const check = await verifySubmittedPinMatchesAccount(trimmedPin, acct);
+  if (!check.matched) {
+    recordPinIpFailure(clientIp);
+    const nextFailures = Number(acct?.pin_failed_attempts ?? 0) + 1;
+    const lockedUntil =
+      nextFailures >= PIN_MAX_FAILED_ATTEMPTS
+        ? new Date(now.getTime() + PIN_LOCKOUT_MS)
+        : null;
+
     await trx.db
       .updateTable('platform_admin_accounts')
       .set({
-        totp_secret_base32: secretBase32,
-        totp_enabled: false,
-        mfa_enforced: shouldEnforce,
-        mfa_verified_until: null,
+        pin_failed_attempts: nextFailures,
+        ...(lockedUntil ? { pin_locked_until: lockedUntil } : {}),
         updated_at: now,
       })
       .where('user_id', '=', trx.userId)
       .execute();
-  } else {
-    await trx.db
-      .insertInto('platform_admin_accounts')
-      .values({
-        user_id: trx.userId,
-        email: userRow.email,
-        platform_role: effectiveRole,
-        status: 'ACTIVE',
-        totp_secret_base32: secretBase32,
-        totp_enabled: false,
-        mfa_enforced: shouldEnforce,
-        mfa_verified_until: null,
-      })
-      .execute();
-  }
 
-  await recordPlatformAudit(trx, {
-    action: options?.rotate ? 'PLATFORM_MFA_TOTP_ROTATED' : 'PLATFORM_MFA_TOTP_INITIATED',
-    resourceType: 'PLATFORM_ADMIN_ACCOUNT',
-    resourceId: trx.userId,
-    metadata: { email: userRow.email, mfaEnforced: shouldEnforce },
-  });
-
-  const otpauthUri = `otpauth://totp/NexStock%20Platform:${encodeURIComponent(userRow.email)}?secret=${secretBase32}&issuer=NexStock%20Platform&algorithm=SHA1&digits=6&period=30`;
-
-  return {
-    secretBase32,
-    otpauthUri,
-    totpEnabled: false,
-    mfaEnforced: shouldEnforce,
-    mfaState: 'PENDING_VERIFICATION' as const,
-  };
-}
-
-export async function verifyPlatformAdminTotp(
-  trx: TenantTransactionContext,
-  code: string,
-) {
-  const acct = await trx.db
-    .selectFrom('platform_admin_accounts')
-    .select(['user_id', 'totp_secret_base32', 'totp_enabled', 'mfa_enforced'])
-    .where('user_id', '=', trx.userId)
-    .executeTakeFirst();
-
-  if (!acct || !acct.totp_secret_base32) {
-    throw new AppError({
-      statusCode: 400,
-      errorCode: 'ERR_VALIDATION_FAILED',
-      title: 'TOTP Not Enrolled',
-      detail: 'Enroll a TOTP secret first using MFA setup.',
+    await recordPlatformAudit(trx, {
+      action: lockedUntil ? 'PLATFORM_PIN_LOCKED' : 'PLATFORM_PIN_FAILED',
+      resourceType: 'PLATFORM_ADMIN_ACCOUNT',
+      resourceId: trx.userId,
+      metadata: {
+        failedAttempts: nextFailures,
+        lockedUntil: lockedUntil ? lockedUntil.toISOString() : null,
+      },
+      ipAddress: clientIp ?? null,
     });
+
+    if (lockedUntil) {
+      return {
+        ok: false as const,
+        error: {
+          statusCode: 429,
+          errorCode: 'ERR_CONFLICT' as const,
+          title: 'Super Admin PIN Locked',
+          detail: 'Maximum failed PIN attempts reached. Access temporarily locked for 15 minutes.',
+          extensions: { retryAfterSeconds: Math.ceil(PIN_LOCKOUT_MS / 1000) },
+        },
+      };
+    }
+
+    const remaining = Math.max(1, PIN_MAX_FAILED_ATTEMPTS - nextFailures);
+    return {
+      ok: false as const,
+      error: {
+        statusCode: 401,
+        errorCode: 'SUB_PLATFORM_PIN_REQUIRED' as const,
+        title: 'Invalid Super Admin PIN',
+        detail: `Incorrect Super Admin PIN. ${remaining} attempt(s) remaining before temporary lockout.`,
+      },
+    };
   }
 
-  if (!verifyTotpCode(acct.totp_secret_base32, code)) {
-    throw new AppError({
-      statusCode: 401,
-      errorCode: 'SUB_PLATFORM_MFA_REQUIRED',
-      title: 'Invalid MFA Verification Code',
-      detail: 'The 6-digit authenticator verification code is invalid or expired.',
-    });
-  }
+  clearPinIpFailures(clientIp);
+  const verifiedUntil = new Date(now.getTime() + PIN_STEP_UP_TTL_MS);
 
-  const now = new Date();
-  const verifiedUntil = new Date(now.getTime() + 30 * 60_000);
+  // Materialize an individual salted scrypt hash in DB if bootstrapping from runtime env PIN
+  let pinHashUpdate: Record<string, unknown> = {};
+  if (check.matchedEnvBootstrap && (!acct?.pin_hash || !acct?.pin_salt)) {
+    const freshSalt = randomBytes(16).toString('hex');
+    const freshHash = await scryptAsync(trimmedPin, freshSalt);
+    pinHashUpdate = {
+      pin_hash: freshHash,
+      pin_salt: freshSalt,
+      pin_updated_at: now,
+    };
+  }
 
   await trx.db
     .updateTable('platform_admin_accounts')
     .set({
-      totp_enabled: true,
-      mfa_enforced: true,
-      mfa_verified_until: verifiedUntil,
+      ...pinHashUpdate,
+      mfa_enforced: false,
+      totp_enabled: false,
+      pin_failed_attempts: 0,
+      pin_locked_until: null,
+      pin_verified_until: verifiedUntil,
       last_login_at: now,
       updated_at: now,
     })
@@ -412,24 +536,111 @@ export async function verifyPlatformAdminTotp(
     .execute();
 
   await recordPlatformAudit(trx, {
-    action: 'PLATFORM_MFA_STEP_UP_VERIFIED',
+    action: 'PLATFORM_PIN_VERIFIED',
     resourceType: 'PLATFORM_ADMIN_ACCOUNT',
     resourceId: trx.userId,
     newState: {
-      totpEnabled: true,
-      mfaEnforced: true,
-      mfaVerifiedUntil: verifiedUntil.toISOString(),
+      pinVerifiedUntil: verifiedUntil.toISOString(),
     },
+    ipAddress: clientIp ?? null,
   });
 
   return {
+    ok: true as const,
+    payload: {
+      verified: true,
+      pinVerified: true,
+      pinConfigured: true,
+      pinState: 'VERIFIED' as const,
+      pinVerifiedUntil: verifiedUntil.toISOString(),
+    },
+  };
+}
+
+export async function verifyPlatformAdminPin(
+  trx: TenantTransactionContext,
+  submittedPin: string,
+  clientIp?: string,
+) {
+  const outcome = await verifyPlatformAdminPinOutcome(trx, submittedPin, clientIp);
+  if (!outcome.ok) {
+    throw new AppError(outcome.error);
+  }
+  return outcome.payload;
+}
+
+export async function changePlatformAdminPin(
+  trx: TenantTransactionContext,
+  input: {
+    readonly currentPin: string;
+    readonly newPin: string;
+    readonly clientIp?: string | undefined;
+  },
+) {
+  const validatedNewPin = validateNewPinStrength(input.newPin, input.currentPin);
+  const acct = await trx.db
+    .selectFrom('platform_admin_accounts')
+    .select(['user_id', 'pin_hash', 'pin_salt', 'pin_locked_until'])
+    .where('user_id', '=', trx.userId)
+    .executeTakeFirst();
+
+  if (!acct) {
+    throw new AppError({
+      statusCode: 404,
+      errorCode: 'ERR_NOT_FOUND',
+      title: 'Platform Admin Account Not Found',
+      detail: 'Authenticated Platform Admin account record was not found.',
+    });
+  }
+
+  const check = await verifySubmittedPinMatchesAccount(input.currentPin.trim(), acct);
+  if (!check.matched) {
+    throw new AppError({
+      statusCode: 401,
+      errorCode: 'SUB_PLATFORM_PIN_REQUIRED',
+      title: 'Current PIN Incorrect',
+      detail: 'Current Super Admin PIN is incorrect.',
+    });
+  }
+
+  const now = new Date();
+  const nextSalt = randomBytes(16).toString('hex');
+  const nextHash = await scryptAsync(validatedNewPin, nextSalt);
+  const verifiedUntil = new Date(now.getTime() + PIN_STEP_UP_TTL_MS);
+
+  await trx.db
+    .updateTable('platform_admin_accounts')
+    .set({
+      pin_hash: nextHash,
+      pin_salt: nextSalt,
+      pin_failed_attempts: 0,
+      pin_locked_until: null,
+      pin_verified_until: verifiedUntil,
+      pin_updated_at: now,
+      updated_at: now,
+    })
+    .where('user_id', '=', trx.userId)
+    .execute();
+
+  await recordPlatformAudit(trx, {
+    action: 'PLATFORM_PIN_CHANGED',
+    resourceType: 'PLATFORM_ADMIN_ACCOUNT',
+    resourceId: trx.userId,
+    newState: {
+      pinUpdatedAt: now.toISOString(),
+      pinVerifiedUntil: verifiedUntil.toISOString(),
+    },
+    ipAddress: input.clientIp ?? null,
+  });
+
+  return {
+    changed: true,
     verified: true,
-    totpEnabled: true,
-    mfaEnforced: true,
-    mfaStepUpActive: true,
-    mfaVerified: true,
-    mfaState: 'VERIFIED' as const,
-    mfaVerifiedUntil: verifiedUntil.toISOString(),
+    pinVerified: true,
+    pinConfigured: true,
+    pinState: 'VERIFIED' as const,
+    pinUpdatedAt: now.toISOString(),
+    pinVerifiedUntil: verifiedUntil.toISOString(),
   };
 }
 
@@ -443,22 +654,33 @@ export async function listPlatformAdminAccounts(trx: TenantTransactionContext) {
       'users.full_name',
       'platform_admin_accounts.platform_role',
       'platform_admin_accounts.status',
-      'platform_admin_accounts.mfa_enforced',
-      'platform_admin_accounts.totp_enabled',
+      'platform_admin_accounts.pin_verified_until',
+      'platform_admin_accounts.pin_updated_at',
+      'platform_admin_accounts.pin_locked_until',
       'platform_admin_accounts.created_at',
       'platform_admin_accounts.updated_at',
     ])
     .orderBy('platform_admin_accounts.created_at', 'asc')
     .execute();
 
+  const envPinConfigured = Boolean(getConfiguredEnvSuperAdminPin());
+  const nowMs = Date.now();
   return rows.map((r) => ({
     userId: r.user_id,
     email: r.email,
     fullName: r.full_name,
     platformRole: r.platform_role,
     status: r.status,
-    mfaEnforced: r.mfa_enforced || r.platform_role === 'SUPER_ADMIN',
-    totpEnabled: r.totp_enabled,
+    pinRequired: true,
+    pinConfigured: Boolean(r.pin_updated_at) || envPinConfigured,
+    pinVerified: Boolean(
+      r.pin_verified_until && new Date(r.pin_verified_until).getTime() > nowMs,
+    ),
+    pinLockedUntil: r.pin_locked_until
+      ? new Date(r.pin_locked_until).toISOString()
+      : null,
+    mfaEnforced: false,
+    totpEnabled: false,
     createdAt: new Date(r.created_at).toISOString(),
     updatedAt: new Date(r.updated_at).toISOString(),
   }));
@@ -503,9 +725,7 @@ export async function provisionPlatformAdminAccount(
       .set({
         platform_role: input.platformRole,
         status: 'ACTIVE',
-        ...(input.mfaEnforced !== undefined
-          ? { mfa_enforced: input.mfaEnforced }
-          : {}),
+        mfa_enforced: false,
         updated_at: now,
       })
       .where('user_id', '=', targetUser.id)
@@ -518,7 +738,7 @@ export async function provisionPlatformAdminAccount(
         email: targetUser.email,
         platform_role: input.platformRole,
         status: 'ACTIVE',
-        mfa_enforced: input.platformRole === 'SUPER_ADMIN' ? true : (input.mfaEnforced ?? false),
+        mfa_enforced: false,
         totp_enabled: false,
         created_by_user_id: trx.userId,
       })
@@ -534,7 +754,7 @@ export async function provisionPlatformAdminAccount(
       email: targetUser.email,
       platformRole: input.platformRole,
       status: 'ACTIVE',
-      mfaEnforced: input.platformRole === 'SUPER_ADMIN' ? true : (input.mfaEnforced ?? false),
+      pinRequired: true,
     },
   });
 
@@ -972,21 +1192,20 @@ export async function suspendPlatformBusiness(
     })
     .execute();
 
-  await trx.db
-    .insertInto('subscription_notifications')
-    .values({
-      id: generateUuidV7(),
-      tenant_id: targetTenantId,
-      subscription_id: subRow.id,
-      event_type: 'SUBSCRIPTION_SUSPENDED',
-      dedupe_key: `SUSPENDED:${now.toISOString().slice(0, 16)}:${subRow.id}`,
+  await emitSubscriptionNotificationAndSchedulePush(
+    trx,
+    getNotificationDispatchDb(),
+    {
+      tenantId: targetTenantId,
+      subscriptionId: subRow.id,
+      eventType: 'SUBSCRIPTION_SUSPENDED',
+      dedupeKey: `SUSPENDED:${now.toISOString().slice(0, 16)}:${subRow.id}`,
       severity: 'CRITICAL',
       title: 'Business Account Suspended',
       message: `Account suspended by Platform Administration: ${reason.trim()}`,
-      metadata_json: JSON.stringify({ reason: reason.trim() }),
-    })
-    .onConflict((oc) => oc.columns(['tenant_id', 'dedupe_key']).doNothing())
-    .execute();
+      metadata: { reason: reason.trim() },
+    },
+  );
 
   await recordPlatformAudit(trx, {
     targetTenantId,
@@ -1057,21 +1276,20 @@ export async function restorePlatformBusiness(
     })
     .execute();
 
-  await trx.db
-    .insertInto('subscription_notifications')
-    .values({
-      id: generateUuidV7(),
-      tenant_id: targetTenantId,
-      subscription_id: subRow.id,
-      event_type: 'SUBSCRIPTION_RESTORED',
-      dedupe_key: `RESTORED:${now.toISOString().slice(0, 16)}:${subRow.id}`,
+  await emitSubscriptionNotificationAndSchedulePush(
+    trx,
+    getNotificationDispatchDb(),
+    {
+      tenantId: targetTenantId,
+      subscriptionId: subRow.id,
+      eventType: 'SUBSCRIPTION_RESTORED',
+      dedupeKey: `RESTORED:${now.toISOString().slice(0, 16)}:${subRow.id}`,
       severity: 'SUCCESS',
       title: 'Business Access Restored',
       message: `Your subscription access was restored to ${input.targetStatus}: ${input.reason.trim()}`,
-      metadata_json: JSON.stringify({ targetStatus: input.targetStatus }),
-    })
-    .onConflict((oc) => oc.columns(['tenant_id', 'dedupe_key']).doNothing())
-    .execute();
+      metadata: { targetStatus: input.targetStatus },
+    },
+  );
 
   await recordPlatformAudit(trx, {
     targetTenantId,
@@ -1270,6 +1488,24 @@ export async function adminOverrideBusinessSubscription(
     tenantId: targetTenantId,
     tenantContext: { ...trx.tenantContext, tenantId: targetTenantId },
   });
+  await emitSubscriptionNotificationAndSchedulePush(
+    scopedTrx,
+    getNotificationDispatchDb(),
+    {
+      tenantId: targetTenantId,
+      subscriptionId: existing.id,
+      eventType: 'PLAN_OVERRIDDEN',
+      dedupeKey: `PLAN_OVERRIDDEN:${now.toISOString().slice(0, 16)}:${existing.id}`,
+      severity: 'INFO',
+      title: 'Subscription Plan Updated by Administration',
+      message: `Your subscription settings were updated (${nextStatus}): ${input.reason.trim()}`,
+      metadata: {
+        planId: nextPlanId,
+        status: nextStatus,
+        reason: input.reason.trim(),
+      },
+    },
+  );
   scopedTrx._trxCache?.delete(`subEntitlement:${targetTenantId}`);
   return getTenantSubscriptionEntitlement(scopedTrx);
 }

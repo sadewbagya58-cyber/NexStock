@@ -209,6 +209,9 @@ describe('@nexstock/offline-engine — Phase 9.1 & 9.2 Shared Cross-Platform Fou
             id: BRANCH_1,
             code: 'CMB-01',
             name: 'Colombo Main',
+            address: '42 Galle Road',
+            city: 'Colombo',
+            phone: '+94112345678',
             isMainBranch: true,
             isActive: true,
             defaultWarehouseId: WH_1,
@@ -389,6 +392,10 @@ describe('@nexstock/offline-engine — Phase 9.1 & 9.2 Shared Cross-Platform Fou
       expect(saleRes.invoice.taxAmount).toBe('70.0000');
       expect(saleRes.invoice.grandTotal).toBe('770.0000');
       expect(saleRes.invoice.changeGiven).toBe('230.0000');
+      expect(saleRes.receiptPayload.branchName).toBe('Colombo Main');
+      expect(saleRes.receiptPayload.branchAddress).toBe('42 Galle Road');
+      expect(saleRes.receiptPayload.branchCity).toBe('Colombo');
+      expect(saleRes.receiptPayload.branchPhone).toBe('+94112345678');
 
       // Option A check: serverQuantity stayed 22.000000 while localPendingDelta became -2.000000 -> availableQuantity 20.000000
       const [prodAfter] = await reopened.engine.searchProducts({
@@ -414,6 +421,13 @@ describe('@nexstock/offline-engine — Phase 9.1 & 9.2 Shared Cross-Platform Fou
       expect(recovered2.localInvoices).toHaveLength(1);
       expect(recovered2.localInvoices[0]!.syncState).toBe('PENDING_SYNC');
       expect(recovered2.localInvoices[0]!.serverConfirmed).toBe(false);
+      const persistedBranchMeta = await thirdBoot.storage.getBranchReceiptMeta({
+        tenantId: TENANT_ID,
+        branchId: BRANCH_1,
+      });
+      expect(persistedBranchMeta?.branchAddress).toBe('42 Galle Road');
+      expect(persistedBranchMeta?.branchCity).toBe('Colombo');
+      expect(persistedBranchMeta?.branchPhone).toBe('+94112345678');
       expect(recovered2.pendingOutbox).toHaveLength(1);
       expect(recovered2.pendingOutbox[0]!.commandType).toBe('POS_RECORD_SALE');
       thirdBoot.db.close();
