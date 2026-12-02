@@ -1,9 +1,10 @@
 /* global self, caches, fetch, URL */
-const CACHE_NAME = 'nexstock-app-shell-v9';
+const CACHE_NAME = 'nexstock-app-shell-v10';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
   '/nexstock-offline-client.js',
+  '/legal-center-data.js',
   '/manifest.webmanifest',
 ];
 

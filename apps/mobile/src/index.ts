@@ -13,8 +13,17 @@ import {
   initializeLocalSqliteDatabase,
 } from '@nexstock/sqlite-schema';
 import {
+  BUSINESS_LEGAL_IDENTITY,
+  GOOGLE_PLAY_DATA_SAFETY_MATRIX,
+  LEGAL_CENTER_BUNDLE,
+  LEGAL_CENTER_VERSION,
+  LEGAL_DOCUMENTS,
+  type LegalDocumentDefinition,
+  type LegalLanguageCode,
   type StatusBannerDescriptor,
   createSyncStatusBannerDescriptor,
+  getLegalDocumentById,
+  getLegalDocumentsByCategory,
 } from '@nexstock/ui';
 
 export {
@@ -158,4 +167,78 @@ export class MobileOfflinePosRuntime {
       lookup,
     };
   }
+}
+
+export {
+  BUSINESS_LEGAL_IDENTITY,
+  GOOGLE_PLAY_DATA_SAFETY_MATRIX,
+  LEGAL_CENTER_BUNDLE,
+  LEGAL_CENTER_VERSION,
+  LEGAL_DOCUMENTS,
+};
+
+/**
+ * Canonical mobile target runtime honesty descriptor and web deep-links
+ * for Google Play / App Store metadata and PWA shell integration.
+ */
+export const MOBILE_LEGAL_WEB_PATHS = {
+  legalCenter: '/legal',
+  privacyPolicy: '/privacy-policy',
+  termsOfService: '/terms',
+  accountDeletion: '/account-deletion',
+  cookieNotice: '/cookie-notice',
+} as const;
+
+export const MOBILE_RUNTIME_LEGAL_METADATA = {
+  package: '@nexstock/mobile',
+  distributionTarget: 'MOBILE_PWA_AND_SHARED_TS_RUNTIME',
+  nativeAndroidBinaryPresent: false,
+  nativeIosBinaryPresent: false,
+  legalCenterVersion: LEGAL_CENTER_VERSION,
+  supportEmail: BUSINESS_LEGAL_IDENTITY.legalContactEmail,
+  playDataSafetyRowsCount: GOOGLE_PLAY_DATA_SAFETY_MATRIX.length,
+} as const;
+
+export function getMobileLegalCatalog(language: LegalLanguageCode = 'si'): {
+  readonly version: string;
+  readonly language: LegalLanguageCode;
+  readonly identity: typeof BUSINESS_LEGAL_IDENTITY;
+  readonly categories: {
+    readonly general: readonly LegalDocumentDefinition[];
+    readonly privacy: readonly LegalDocumentDefinition[];
+    readonly billing: readonly LegalDocumentDefinition[];
+  };
+  readonly documents: readonly LegalDocumentDefinition[];
+} {
+  return {
+    version: LEGAL_CENTER_VERSION,
+    language,
+    identity: BUSINESS_LEGAL_IDENTITY,
+    categories: {
+      general: getLegalDocumentsByCategory('general'),
+      privacy: getLegalDocumentsByCategory('privacy'),
+      billing: getLegalDocumentsByCategory('billing'),
+    },
+    documents: LEGAL_DOCUMENTS,
+  };
+}
+
+export function getMobileLegalDocument(
+  docId: string,
+): LegalDocumentDefinition | null {
+  return getLegalDocumentById(docId);
+}
+
+export function buildMobileLegalAcceptancePayload(
+  languageCode: LegalLanguageCode = 'si',
+  platformSource: 'MOBILE_WEB' | 'ANDROID' = 'MOBILE_WEB',
+) {
+  return {
+    termsAccepted: true,
+    privacyAccepted: true,
+    termsVersion: LEGAL_CENTER_VERSION,
+    privacyVersion: LEGAL_CENTER_VERSION,
+    languageCode,
+    platformSource,
+  };
 }

@@ -26,6 +26,10 @@ import {
   SYSTEM_ROLE_DEFINITIONS,
   type SystemRoleCode,
 } from '../domain/system-roles.js';
+import {
+  assertValidAcceptedLegalBundle,
+  recordAcceptedLegalBundleForUser,
+} from './legal.service.js';
 
 export interface AuthServiceConfig {
   readonly supabaseUrl?: string | undefined;
@@ -156,6 +160,8 @@ export async function handleSignUp(
       detail: 'Password must be at least 8 characters long.',
     });
   }
+
+  assertValidAcceptedLegalBundle(input.acceptedLegal);
 
   const supabaseUrl = config.supabaseUrl ?? process.env['SUPABASE_URL'] ?? DEFAULT_SUPABASE_URL;
   const anonKey = config.supabaseAnonKey ?? process.env['SUPABASE_ANON_KEY'] ?? process.env['SUPABASE_PUBLISHABLE_KEY'];
@@ -316,6 +322,14 @@ export async function handleSignUp(
     const refreshToken = data.refresh_token;
     const requiresEmailVerification = !token;
 
+    if (input.acceptedLegal) {
+      await recordAcceptedLegalBundleForUser(db, {
+        userId,
+        acceptedLegal: input.acceptedLegal,
+        traceId: currentTraceId,
+      });
+    }
+
     return {
       userId,
       email: normalizedEmail,
@@ -340,6 +354,14 @@ export async function handleSignUp(
     },
     currentTraceId,
   );
+
+  if (input.acceptedLegal) {
+    await recordAcceptedLegalBundleForUser(db, {
+      userId,
+      acceptedLegal: input.acceptedLegal,
+      traceId: currentTraceId,
+    });
+  }
 
   const token = signDevJwt({
     userId,

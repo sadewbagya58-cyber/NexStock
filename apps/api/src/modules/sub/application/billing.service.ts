@@ -1851,7 +1851,7 @@ export async function getPlatformBankSettings(
       onlineGatewayProvider: 'PAYHERE_LK',
       gracePeriodDays: 7,
       trialDaysDefault: 30,
-      supportEmail: 'support@nexstock.app',
+      supportEmail: 'sadewbagya58@gmail.com',
       supportPhone: '+94 11 200 0000',
       supportHours: 'Mon-Sat 08:30-18:00 IST',
     };
@@ -3577,7 +3577,7 @@ export async function getTenantSupportOptions(trx: TenantTransactionContext) {
     planCode: ent.planCode,
     planName: ent.planName,
     supportTier: supportLevel,
-    supportEmail: settings.supportEmail ?? 'support@nexstock.app',
+    supportEmail: settings.supportEmail ?? 'sadewbagya58@gmail.com',
     supportHours: settings.supportHours ?? 'Mon-Sat 08:30-18:00 IST',
     priorityQueueEnabled: isPriority,
     dedicatedPhoneAvailable: isDedicated,

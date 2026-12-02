@@ -5,8 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  MOBILE_LEGAL_WEB_PATHS,
+  MOBILE_RUNTIME_LEGAL_METADATA,
   MobileOfflinePosRuntime,
+  buildMobileLegalAcceptancePayload,
   getMobileConnectionBanner,
+  getMobileLegalCatalog,
+  getMobileLegalDocument,
   parseMobileCameraBarcodeScan,
 } from '../src/index.js';
 
@@ -215,5 +220,33 @@ describe('@nexstock/mobile — Phase 9.4 Mobile Offline POS Engine & Camera Scan
         // Ignore transient Windows file handle delay
       }
     }
+  });
+
+  it('3. Exposes synchronized Legal & Compliance Center catalog and Play Store metadata honestly without fabricating native binaries', () => {
+    expect(MOBILE_RUNTIME_LEGAL_METADATA.nativeAndroidBinaryPresent).toBe(false);
+    expect(MOBILE_RUNTIME_LEGAL_METADATA.nativeIosBinaryPresent).toBe(false);
+    expect(MOBILE_RUNTIME_LEGAL_METADATA.supportEmail).toBe('sadewbagya58@gmail.com');
+    expect(MOBILE_LEGAL_WEB_PATHS.privacyPolicy).toBe('/privacy-policy');
+    expect(MOBILE_LEGAL_WEB_PATHS.accountDeletion).toBe('/account-deletion');
+
+    const catalogSi = getMobileLegalCatalog('si');
+    expect(catalogSi.documents).toHaveLength(15);
+    expect(catalogSi.categories.general.length).toBeGreaterThan(0);
+    expect(catalogSi.categories.privacy.length).toBeGreaterThan(0);
+    expect(catalogSi.categories.billing.length).toBeGreaterThan(0);
+
+    const deletionDoc = getMobileLegalDocument('account-deletion');
+    expect(deletionDoc?.supportsInteractiveDeletion).toBe(true);
+    expect(getMobileLegalDocument('missing-doc')).toBeNull();
+
+    const consentPayload = buildMobileLegalAcceptancePayload('si', 'MOBILE_WEB');
+    expect(consentPayload).toEqual({
+      termsAccepted: true,
+      privacyAccepted: true,
+      termsVersion: MOBILE_RUNTIME_LEGAL_METADATA.legalCenterVersion,
+      privacyVersion: MOBILE_RUNTIME_LEGAL_METADATA.legalCenterVersion,
+      languageCode: 'si',
+      platformSource: 'MOBILE_WEB',
+    });
   });
 });

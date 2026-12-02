@@ -2568,6 +2568,42 @@ export interface NexStockDatabase {
   waste_logs: WasteLogsTable;
   waste_log_lines: WasteLogLinesTable;
   pos_return_dispositions: PosReturnDispositionsTable;
+  user_legal_consents: UserLegalConsentsTable;
+  account_deletion_requests: AccountDeletionRequestsTable;
+}
+
+export interface UserLegalConsentsTable {
+  id: Generated<string>;
+  user_id: string;
+  tenant_id: string | null;
+  document_type:
+    | 'TERMS_OF_SERVICE'
+    | 'PRIVACY_POLICY'
+    | 'ACCOUNT_DELETION_POLICY'
+    | 'SUBSCRIPTION_PAYMENT_DISCLOSURE';
+  document_version: string;
+  language_code: Generated<'si' | 'en'>;
+  platform_source: Generated<'WEB' | 'MOBILE_WEB' | 'ANDROID' | 'DESKTOP'>;
+  user_agent: string | null;
+  accepted_at: Generated<Date>;
+}
+
+export interface AccountDeletionRequestsTable {
+  id: Generated<string>;
+  user_id: string;
+  tenant_id: string | null;
+  request_scope: 'USER_ACCOUNT' | 'BUSINESS_WORKSPACE';
+  requester_email: string;
+  business_name: string | null;
+  status: Generated<'SUBMITTED' | 'UNDER_REVIEW' | 'COMPLETED' | 'REJECTED' | 'CANCELLED'>;
+  reason: string | null;
+  acknowledged_consequences: Generated<boolean>;
+  platform_source: Generated<'WEB' | 'MOBILE_WEB' | 'ANDROID' | 'DESKTOP'>;
+  resolution_notes: string | null;
+  reviewed_by_user_id: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  requested_at: Generated<Date>;
+  updated_at: Generated<Date>;
 }
 
 export interface ProductBranchAssignmentsTable {

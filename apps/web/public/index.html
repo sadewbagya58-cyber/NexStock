@@ -6,6 +6,7 @@
   <title>NexStock — Universal Inventory &amp; POS SaaS</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <script src="/nexstock-offline-client.js"></script>
+  <script src="/legal-center-data.js"></script>
   <style>
     :root {
       --bg-primary: #F8FAFC;
@@ -3752,6 +3753,235 @@
       }
     }
 
+    /* Legal & Compliance Center Styles */
+    .legal-center-shell {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      overflow-wrap: anywhere;
+    }
+    .legal-hero-card {
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.08), rgba(16, 185, 129, 0.05));
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 18px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .legal-lang-toggle {
+      display: inline-flex;
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      background: var(--surface-card);
+      padding: 3px;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .legal-lang-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 8px 14px;
+      min-height: 40px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .legal-lang-btn.active {
+      background: var(--accent-primary);
+      color: #FFFFFF;
+    }
+    .legal-identity-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border-subtle);
+      width: 100%;
+    }
+    .legal-identity-item {
+      background: var(--surface-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 10px 12px;
+      min-width: 0;
+    }
+    .legal-identity-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--text-secondary);
+      font-weight: 700;
+      margin-bottom: 3px;
+    }
+    .legal-identity-val {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+    .legal-category-section {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .legal-doc-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .legal-doc-card {
+      background: var(--surface-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.15s, transform 0.12s, box-shadow 0.15s;
+      min-width: 0;
+    }
+    .legal-doc-card:hover {
+      border-color: var(--accent-primary);
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+      transform: translateY(-1px);
+    }
+    .legal-reader-topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .legal-reader-section {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .legal-reader-section:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+    .legal-review-banner {
+      background: rgba(217, 119, 6, 0.08);
+      border: 1px solid rgba(217, 119, 6, 0.35);
+      border-left: 4px solid var(--status-warning);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--text-primary);
+      margin-top: 10px;
+    }
+    .legal-checkbox-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 12px;
+      margin: 12px 0;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      background: var(--bg-primary);
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--text-primary);
+    }
+    .legal-checkbox-card input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      min-width: 18px;
+      margin-top: 2px;
+      cursor: pointer;
+    }
+    .legal-reaccept-banner {
+      background: rgba(37, 99, 235, 0.08);
+      border: 1px solid rgba(37, 99, 235, 0.25);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .legal-matrix-table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      margin-top: 10px;
+    }
+    .legal-matrix-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      min-width: 540px;
+    }
+    .legal-matrix-table th,
+    .legal-matrix-table td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      text-align: left;
+      vertical-align: top;
+    }
+    .legal-matrix-table th {
+      background: var(--bg-primary);
+      font-weight: 700;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    @media (max-width: 768px) {
+      .legal-doc-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .legal-hero-card {
+        padding: 14px;
+      }
+      .legal-lang-btn {
+        min-height: 44px;
+        padding: 8px 16px;
+      }
+      .legal-doc-card {
+        min-height: 44px;
+      }
+    }
+    @media (max-width: 480px) {
+      .legal-identity-strip {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      header.topbar {
+        padding: 0 10px;
+        gap: 6px;
+      }
+      #topbarAuthActions {
+        gap: 4px !important;
+        min-width: 0;
+      }
+      #topbarAuthActions .btn-sm {
+        padding: 6px 8px;
+        font-size: 11.5px;
+        white-space: nowrap;
+      }
+      .legal-public-hide-xs {
+        display: none !important;
+      }
+    }
+
     /* Print Styles (BUG-043: Enhanced Report & Receipt Printing) */
     /* Placed AFTER all responsive @media queries to prevent mobile/tablet cascade overrides */
     @page {
@@ -4358,17 +4588,45 @@
       'accept-invitation',
       'roles-permissions',
       'org-settings',
-      'platform-admin'
+      'platform-admin',
+      'legal',
+      'privacy-policy',
+      'terms',
+      'account-deletion',
+      'cookie-notice'
     ];
+
+    const PUBLIC_LEGAL_VIEWS = [
+      'legal',
+      'privacy-policy',
+      'terms',
+      'account-deletion',
+      'cookie-notice'
+    ];
+
+    function normalizePublicLegalRoute(routeSegment) {
+      const clean = String(routeSegment || '').trim().toLowerCase();
+      if (!clean) return null;
+      if (clean === 'legal' || clean === 'legal-center') return 'legal';
+      if (clean === 'privacy-policy' || clean === 'privacy') return 'privacy-policy';
+      if (clean === 'terms' || clean === 'terms-of-service') return 'terms';
+      if (clean === 'account-deletion' || clean === 'delete-account' || clean === 'data-deletion') return 'account-deletion';
+      if (clean === 'cookie-notice' || clean === 'cookies') return 'cookie-notice';
+      return null;
+    }
 
     function getRouteFromLocation() {
       if (typeof window === 'undefined' || !window.location) return null;
       const rawHash = (window.location.hash || '').replace(/^#\/?/, '').trim();
       const hashView = rawHash.split('?')[0].trim();
+      const normalizedHashLegal = normalizePublicLegalRoute(hashView);
+      if (normalizedHashLegal) return normalizedHashLegal;
       if (hashView && VALID_VIEWS.includes(hashView)) {
         return hashView;
       }
       const pathname = (window.location.pathname || '').replace(/^\//, '').split('?')[0].trim();
+      const normalizedPathLegal = normalizePublicLegalRoute(pathname);
+      if (normalizedPathLegal) return normalizedPathLegal;
       if (pathname && VALID_VIEWS.includes(pathname)) {
         return pathname;
       }
@@ -4384,6 +4642,12 @@
       tenantId: storedActiveTenantId,
       isInitializing: Boolean(storedSessionToken || storedRefreshToken),
       pendingTargetView: null,
+      legalLanguage: (typeof localStorage !== 'undefined' && (localStorage.getItem('nexstock_legal_lang') === 'en' ? 'en' : 'si')) || 'si',
+      legalSelectedDocId: null,
+      legalDeletionRequests: [],
+      legalDeletionLoading: false,
+      legalConsentStatus: null,
+      legalBannerDismissed: false,
       tenantName: '',
       currency: (typeof localStorage !== 'undefined' && localStorage.getItem('nexstock_active_currency')) || 'USD',
       countryCode: (typeof localStorage !== 'undefined' && localStorage.getItem('nexstock_active_country')) || 'US',
@@ -5877,6 +6141,7 @@
               </div>
             `,
             footerHtml: `
+              <button class="btn btn-secondary" onclick="closeModal(); openLegalCenterFromProfile('legal');">⚖️ Legal &amp; Account Deletion</button>
               <button class="btn btn-secondary" onclick="closeModal()">Close</button>
             `
           });
@@ -5954,6 +6219,7 @@
           maxWidth: '560px',
           bodyHtml,
           footerHtml: `
+            <button class="btn btn-secondary" onclick="closeModal(); openLegalCenterFromProfile('legal');">⚖️ Legal &amp; Account Deletion</button>
             <button class="btn btn-secondary" onclick="closeModal()">Close</button>
           `
         });
@@ -5976,7 +6242,7 @@
     // Phase 5.0 Authentication & Session Management
     // =========================================================================
 
-    const AUTH_VIEWS = ['welcome', 'login', 'signup', 'forgot-password', 'onboard-business', 'tenant-select', 'accept-invitation', 'membership-restricted'];
+    const AUTH_VIEWS = ['welcome', 'login', 'signup', 'forgot-password', 'onboard-business', 'tenant-select', 'accept-invitation', 'membership-restricted', 'legal', 'privacy-policy', 'terms', 'account-deletion', 'cookie-notice'];
 
     // Background non-blocking hydration for fallback warehouse & POS register (BUG-048)
     async function hydrateTenantLocationContext(targetTenantId) {
@@ -6930,7 +7196,7 @@
     };
 
     function canAccessView(viewName) {
-      if (AUTH_VIEWS.includes(viewName)) return true;
+      if (AUTH_VIEWS.includes(viewName) || PUBLIC_LEGAL_VIEWS.includes(viewName)) return true;
       if (viewName === 'platform-admin') {
         return Boolean(state.user && state.user.isPlatformAdmin === true);
       }
@@ -7482,7 +7748,8 @@
         }
       }
 
-      const isAuthView = AUTH_VIEWS.includes(viewName);
+      const isPublicLegalStandalone = PUBLIC_LEGAL_VIEWS.includes(viewName) && (!state.token || !state.tenantId);
+      const isAuthView = isPublicLegalStandalone || (AUTH_VIEWS.includes(viewName) && !PUBLIC_LEGAL_VIEWS.includes(viewName));
       const sidebar = document.querySelector('aside.sidebar');
       const topbarContext = document.getElementById('topbarContext');
       const topbarAuthActions = document.getElementById('topbarAuthActions');
@@ -7516,7 +7783,16 @@
       if (isAuthView) {
         if (sidebar) sidebar.style.display = 'none';
         if (topbarContext) topbarContext.style.display = 'none';
-        if (viewName === 'onboard-business' || viewName === 'tenant-select' || viewName === 'membership-restricted') {
+        if (isPublicLegalStandalone) {
+          if (topbarAuthActions) {
+            topbarAuthActions.style.display = 'flex';
+            topbarAuthActions.innerHTML = `
+              <button type="button" class="btn btn-secondary btn-sm" onclick="renderView('welcome')">Home</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="renderView('login')">Sign In</button>
+              <button type="button" class="btn btn-primary btn-sm legal-public-hide-xs" onclick="renderView('signup')">Get Started</button>
+            `;
+          }
+        } else if (viewName === 'onboard-business' || viewName === 'tenant-select' || viewName === 'membership-restricted') {
           if (topbarAuthActions) {
             topbarAuthActions.style.display = 'flex';
             topbarAuthActions.innerHTML = `
@@ -7613,10 +7889,18 @@
         case 'roles-permissions': renderRolesPermissionsView(); break;
         case 'org-settings': renderOrgSettingsView(options); break;
         case 'platform-admin': renderPlatformAdminView(); break;
+        case 'legal': renderLegalCenterView(options.docId || null); break;
+        case 'privacy-policy': renderLegalCenterView('privacy-policy'); break;
+        case 'terms': renderLegalCenterView('terms-of-service'); break;
+        case 'account-deletion': renderLegalCenterView('account-deletion'); break;
+        case 'cookie-notice': renderLegalCenterView('cookie-notice'); break;
         default: renderDashboardView();
       }
       if (typeof renderGlobalSubscriptionBanner === 'function') {
         renderGlobalSubscriptionBanner();
+      }
+      if (typeof renderGlobalLegalReacceptanceBanner === 'function') {
+        renderGlobalLegalReacceptanceBanner();
       }
     }
 
@@ -7645,11 +7929,11 @@
           return;
         }
 
-        if (!state.token) {
+        if (!state.token && !PUBLIC_LEGAL_VIEWS.includes(view)) {
           renderView('welcome');
           return;
         }
-        if (!state.tenantId) {
+        if (!state.tenantId && !PUBLIC_LEGAL_VIEWS.includes(view)) {
           renderView('onboard-business');
           return;
         }
@@ -7660,7 +7944,7 @@
     window.addEventListener('hashchange', () => {
       const hashView = getRouteFromLocation();
       if (hashView && hashView !== state.activeView) {
-        if (AUTH_VIEWS.includes(hashView)) {
+        if (AUTH_VIEWS.includes(hashView) || PUBLIC_LEGAL_VIEWS.includes(hashView)) {
           renderView(hashView);
         } else if (state.token && state.tenantId) {
           renderView(hashView);
@@ -7690,22 +7974,19 @@
     }
 
     function openLandingLegalModal(kind) {
-      const titles = {
-        terms: 'Terms of Service (V1 Summary)',
-        privacy: 'Privacy & Tenant Isolation',
-        cancellation: 'Subscription Cancellation & Refund Policy'
+      const docMap = {
+        terms: 'terms-of-service',
+        privacy: 'privacy-policy',
+        cancellation: 'subscription-billing',
+        deletion: 'account-deletion',
+        cookies: 'cookie-notice'
       };
-      const bodies = {
-        terms: '<p style="font-size:13px;line-height:1.6;color:var(--text-secondary);">NexStock V1 workspaces begin with a 30-day free trial. Paid plans (Starter, Growth, Scale) and custom Enterprise agreements are governed by active workspace subscription limits, role-based access rules, and verified bank transfer settlements.</p>',
-        privacy: '<p style="font-size:13px;line-height:1.6;color:var(--text-secondary);">Tenant operational data is isolated per workspace using PostgreSQL Row-Level Security (RLS) policies and scoped JWT session authentication. Payment transfer proofs uploaded by subscribers are stored privately and restricted to authorized workspace owners and billing reviewers.</p>',
-        cancellation: '<p style="font-size:13px;line-height:1.6;color:var(--text-secondary);">Active monthly or annual subscriptions may be scheduled for cancellation at period end from Settings &rarr; Subscription without immediate loss of current-period access. Downgrades apply cleanly on the next billing cycle when active usage fits target plan quotas.</p>'
-      };
-      openModal({
-        title: titles[kind] || 'NexStock Information',
-        bodyHtml: bodies[kind] || bodies.terms,
-        footerHtml: '<button class="btn btn-primary" onclick="closeModal()">Close</button>',
-        maxWidth: '520px'
-      });
+      const targetDocId = docMap[kind] || kind || 'terms-of-service';
+      if (typeof openLegalDocumentModal === 'function' && window.NEXSTOCK_LEGAL_CENTER) {
+        openLegalDocumentModal(targetDocId);
+        return;
+      }
+      renderView('legal', { docId: targetDocId });
     }
 
     function renderWelcomeView() {
@@ -8019,14 +8300,17 @@
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path></svg>
               <span>NexStock SaaS</span>
             </div>
-            <div style="display: flex; gap: 14px; flex-wrap: wrap; align-items: center;">
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="renderView('legal')">Legal Center</button>
               <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="openLandingLegalModal('terms')">Terms</button>
-              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="openLandingLegalModal('privacy')">Privacy &amp; Security</button>
-              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="openLandingLegalModal('cancellation')">Cancellations</button>
-              <span>support@nexstock.app &bull; Mon–Sat 08:30–18:00 IST</span>
+              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="openLandingLegalModal('privacy')">Privacy</button>
+              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="renderView('account-deletion')">Data Deletion</button>
+              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="openLandingLegalModal('cookies')">Web Storage</button>
+              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="openLandingLegalModal('cancellation')">Billing &amp; Cancellations</button>
+              <a href="mailto:sadewbagya58@gmail.com" style="color: var(--accent-primary); font-weight: 600; text-decoration: none;">sadewbagya58@gmail.com</a>
             </div>
             <div>
-              &copy; 2026 NexStock Universal Retail Technologies. All rights reserved.
+              &copy; 2026 NexStock &bull; Individual / Sole Owner (Unregistered) &bull; Mon–Sat 08:30–18:00 IST
             </div>
           </footer>
         </div>
@@ -8133,6 +8417,10 @@
 
         showToast('Signed in successfully!', 'success');
 
+        if (typeof checkLegalConsentStatusSilently === 'function') {
+          checkLegalConsentStatusSilently();
+        }
+
         const activeMemberships = (state.memberships || []).filter(m => m.membershipStatus === 'ACTIVE' || (!m.membershipStatus && m.status === 'ACTIVE'));
 
         if (state.memberships.length === 0) {
@@ -8197,6 +8485,21 @@
                 <input class="form-input" id="signupPassword" type="password" required autocomplete="new-password" minlength="8" placeholder="At least 8 characters">
                 <span style="font-size: 11px; color: var(--text-secondary); margin-top: 4px; display: block;">Must be at least 8 characters.</span>
               </div>
+              <label class="legal-checkbox-card" for="signupLegalAccept">
+                <input type="checkbox" id="signupLegalAccept">
+                <div>
+                  <div>
+                    I agree to the
+                    <a href="javascript:void(0)" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('terms-of-service');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Terms of Service</a>
+                    and
+                    <a href="javascript:void(0)" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('privacy-policy');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Privacy Policy</a>
+                    <span style="color: var(--status-danger);">*</span>
+                  </div>
+                  <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">
+                    NexStock සේවා නියමයන් සහ පෞද්ගලිකත්ව ප්‍රතිපත්තිය මම කියවා එකඟ වෙමි.
+                  </div>
+                </div>
+              </label>
               <button class="btn btn-primary" id="signupSubmitBtn" type="submit" style="width: 100%; justify-content: center; padding: 10px; margin-top: 8px;">
                 Create Account &amp; Continue
               </button>
@@ -8293,16 +8596,27 @@
         return;
       }
 
+      const legalAccepted = Boolean(document.getElementById('signupLegalAccept')?.checked);
+      if (!legalAccepted) {
+        if (alertEl) {
+          alertEl.innerText = 'Please review and accept the Terms of Service and Privacy Policy before creating an account.';
+          alertEl.style.display = 'block';
+        }
+        return;
+      }
+
       if (submitBtn) {
         submitBtn.disabled = true;
         submitBtn.innerText = 'Creating account...';
       }
 
+      const acceptedLegal = typeof buildAcceptedLegalPayload === 'function' ? buildAcceptedLegalPayload() : undefined;
+
       try {
         const res = await fetch(`${state.apiBaseUrl}/v1/auth/signup`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password, fullName })
+          body: JSON.stringify({ email, password, fullName, ...(acceptedLegal ? { acceptedLegal } : {}) })
         });
 
         let data = {};
@@ -22606,6 +22920,7 @@
                 <option value="pos" ${activeTab === 'pos' ? 'selected' : ''}>⚡ POS Automation</option>
                 <option value="pref" ${activeTab === 'pref' ? 'selected' : ''}>⚙️ Preferences &amp; Barcodes</option>
                 ${isModuleEnabled('hrm') ? `<option value="hrm" ${activeTab === 'hrm' ? 'selected' : ''}>👥 Attendance &amp; Payroll</option>` : ''}
+                <option value="legal" ${activeTab === 'legal' ? 'selected' : ''}>⚖️ Legal &amp; Compliance</option>
               </select>
             </div>
             <!-- Left Sidebar Navigation (Desktop) / Segmented Strip (Tablet & Mobile) -->
@@ -22636,6 +22951,10 @@
                   <span>Attendance &amp; Payroll</span>
                 </button>
               ` : ''}
+              <button type="button" class="settings-nav-item ${activeTab === 'legal' ? 'active' : ''}" data-tab="legal" onclick="switchOrgSettingsTab('legal')">
+                <span>⚖️</span>
+                <span>Legal &amp; Compliance</span>
+              </button>
             </aside>
 
             <!-- Right Content Panels -->
@@ -23041,6 +23360,11 @@
                 </div>
               </div>
               ` : ''}
+
+              <!-- Category 7: Legal & Compliance Center -->
+              <div class="settings-tab-panel" id="orgTab_legal" data-tab="legal" style="display: ${activeTab === 'legal' ? 'block' : 'none'};">
+                <div id="orgLegalCenterMount">${renderLegalCenterMarkup({ embeddedInSettings: true })}</div>
+              </div>
             </main>
           </div>
         `;
@@ -23058,6 +23382,7 @@
       if (cleanTab === 'pos-auto') cleanTab = 'pos';
       if (cleanTab === 'generator') cleanTab = 'pref';
       if (cleanTab === 'payroll') cleanTab = 'hrm';
+      if (cleanTab === 'compliance' || cleanTab === 'privacy' || cleanTab === 'terms') cleanTab = 'legal';
       state.orgSettingsActiveTab = cleanTab;
 
       const mobileSel = document.getElementById('settingsMobileSectionSelect');
@@ -23081,6 +23406,10 @@
         const panelTab = panel.getAttribute('data-tab');
         panel.style.display = panelTab === cleanTab ? 'block' : 'none';
       });
+
+      if (cleanTab === 'legal') {
+        refreshLegalCenterSurface();
+      }
     }
 
     // =========================================================================
@@ -24101,7 +24430,7 @@
 
     function renderSubPortalNotificationsAndSupportMarkup(cache) {
       const notifications = Array.isArray(cache.notifications) ? cache.notifications : [];
-      const support = cache.support || { supportTier: 'Email Support (24h SLA)', slaResponseTarget: '24 Business Hours Email Support', supportEmail: 'support@nexstock.app', supportHours: 'Mon-Sat 08:30-18:00 IST' };
+      const support = cache.support || { supportTier: 'Email Support (24h SLA)', slaResponseTarget: '24 Business Hours Email Support', supportEmail: 'sadewbagya58@gmail.com', supportHours: 'Mon-Sat 08:30-18:00 IST' };
       const plans = (Array.isArray(cache.plans) && cache.plans.length > 0) ? cache.plans : getSubFallbackCatalog();
       const matrixFeatures = [
         { key: 'onlinePos', label: 'Online POS & Sales Register' },
@@ -24117,8 +24446,11 @@
         { key: 'advancedAccessPolicies', label: 'Enterprise Access & SLA Controls' }
       ];
       const unreadCount = notifications.filter(n => !n.isRead).length;
+      const resolvedSupportEmail = (!support.supportEmail || support.supportEmail === 'support@nexstock.app')
+        ? 'sadewbagya58@gmail.com'
+        : support.supportEmail;
       const supportChannels = [
-        { label: 'Email & Ticket Desk', value: support.supportEmail || 'support@nexstock.app', enabled: true },
+        { label: 'Email & Ticket Desk', value: resolvedSupportEmail, enabled: true },
         { label: 'Operating Hours', value: support.supportHours || 'Mon-Sat 08:30-18:00 IST', enabled: true },
         { label: 'Priority Support Queue', value: support.priorityQueueEnabled ? 'Enabled (Growth / Scale+)' : 'Available on Growth plan or higher', enabled: Boolean(support.priorityQueueEnabled) },
         { label: 'Dedicated Phone Hotline', value: support.dedicatedPhoneAvailable ? (support.supportPhone || '+94 11 200 0000') : 'Available on Enterprise plan', enabled: Boolean(support.dedicatedPhoneAvailable) },
@@ -24222,6 +24554,10 @@
                   <span class="badge-pill ${ch.enabled ? 'badge-green' : 'badge-yellow'}">${ch.enabled ? 'Available' : 'Upgrade Plan'}</span>
                 </div>
               `).join('')}
+            </div>
+            <div style="margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="openLegalDocumentModal('subscription-billing')">⚖️ Subscription &amp; Billing Disclosure</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="openLegalDocumentModal('app-store-billing')">📱 Play / App Store Billing Disclosure</button>
             </div>
           </div>
         </div>
@@ -37791,10 +38127,26 @@
                 <input type="password" class="form-input" id="invitePassword" placeholder="••••••••" required minlength="8">
               </div>
 
-              <div class="form-group" style="margin-bottom: 20px;">
+              <div class="form-group" style="margin-bottom: 14px;">
                 <label class="form-label">Confirm Password *</label>
                 <input type="password" class="form-input" id="inviteConfirmPassword" placeholder="••••••••" required minlength="8">
               </div>
+
+              <label class="legal-checkbox-card" for="acceptInvLegalAccept">
+                <input type="checkbox" id="acceptInvLegalAccept">
+                <div>
+                  <div>
+                    I agree to the
+                    <a href="javascript:void(0)" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('terms-of-service');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Terms of Service</a>
+                    and
+                    <a href="javascript:void(0)" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('privacy-policy');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Privacy Policy</a>
+                    <span style="color: var(--status-danger);">*</span>
+                  </div>
+                  <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">
+                    NexStock සේවා නියමයන් සහ පෞද්ගලිකත්ව ප්‍රතිපත්තිය මම කියවා එකඟ වෙමි.
+                  </div>
+                </div>
+              </label>
 
               <button type="submit" class="btn btn-primary" id="btnSubmitAcceptInvite" style="width: 100%; padding: 12px; font-size: 14px; font-weight: 600;">
                 Activate Account &amp; Join Team
@@ -37851,16 +38203,26 @@
         if (alertEl) { alertEl.innerText = 'Passwords do not match.'; alertEl.style.display = 'block'; }
         return;
       }
+      const invLegalAccepted = Boolean(document.getElementById('acceptInvLegalAccept')?.checked);
+      if (!invLegalAccepted) {
+        if (alertEl) {
+          alertEl.innerText = 'Please review and accept the Terms of Service and Privacy Policy before joining.';
+          alertEl.style.display = 'block';
+        }
+        return;
+      }
 
       try {
         if (btn) { btn.disabled = true; btn.innerText = 'Activating Account...'; }
 
+        const acceptedLegal = typeof buildAcceptedLegalPayload === 'function' ? buildAcceptedLegalPayload() : undefined;
         const payload = {
           code: code || undefined,
           token: token || undefined,
           email,
           password,
-          fullName: fullName || email.split('@')[0]
+          fullName: fullName || email.split('@')[0],
+          ...(acceptedLegal ? { acceptedLegal } : {})
         };
 
         const res = await apiFetch('/v1/auth/invitations/accept', {
@@ -38908,7 +39270,7 @@
         const targetRoute = state.pendingTargetView || getRouteFromLocation();
         state.pendingTargetView = null;
         setAppInitPhase(APP_INIT_STATES.READY);
-        if (targetRoute && AUTH_VIEWS.includes(targetRoute)) {
+        if (targetRoute && (AUTH_VIEWS.includes(targetRoute) || PUBLIC_LEGAL_VIEWS.includes(targetRoute))) {
           renderView(targetRoute);
         } else {
           renderView('welcome');
@@ -39110,6 +39472,9 @@
             }
             renderView(targetRoute);
           }
+          if (typeof checkLegalConsentStatusSilently === 'function') {
+            checkLegalConsentStatusSilently();
+          }
           setAppInitPhase(APP_INIT_STATES.READY);
           window._appPerf.mark('fully_ready');
           return;
@@ -39127,7 +39492,7 @@
           state.token = '';
           showToast('Your session has expired. Please sign in again.', 'warning');
           setAppInitPhase(APP_INIT_STATES.READY);
-          if (targetRoute && AUTH_VIEWS.includes(targetRoute)) {
+          if (targetRoute && (AUTH_VIEWS.includes(targetRoute) || PUBLIC_LEGAL_VIEWS.includes(targetRoute))) {
             renderView(targetRoute);
           } else {
             renderView('welcome');
@@ -42993,6 +43358,827 @@
     window.submitSaleReturnDispositions = submitSaleReturnDispositions;
     window.handlePosReturnConditionChange = handlePosReturnConditionChange;
     window.refreshPosReturnWasteReasonPanel = refreshPosReturnWasteReasonPanel;
+
+    // =========================================================================
+    // LEGAL & COMPLIANCE CENTER ENGINE (WEB + MOBILE PWA, BILINGUAL SI/EN)
+    // =========================================================================
+
+    function getLegalBundle() {
+      if (typeof window !== 'undefined' && window.NEXSTOCK_LEGAL_CENTER) {
+        return window.NEXSTOCK_LEGAL_CENTER;
+      }
+      if (typeof globalThis !== 'undefined' && globalThis.NEXSTOCK_LEGAL_CENTER) {
+        return globalThis.NEXSTOCK_LEGAL_CENTER;
+      }
+      return {
+        version: '2026-12-01.v1',
+        effectiveDate: '2026-12-01',
+        lastUpdated: '2026-12-01',
+        businessIdentity: {
+          brandName: 'NexStock',
+          ownershipStatus: 'Individual / Sole Owner',
+          ownershipStatusSi: 'තනි පුද්ගල අයිතිය (Individual / Sole Owner)',
+          registrationStatus: 'Not registered as an incorporated company',
+          registrationStatusSi: 'සමාගමක් ලෙස ලියාපදිංචි කර නොමැත',
+          legalContactEmail: 'sadewbagya58@gmail.com',
+          supportContactEmail: 'sadewbagya58@gmail.com',
+          physicalAddressPolicyEn: 'Not publicly disclosed. Inquiries are handled via official email.',
+          physicalAddressPolicySi: 'භෞතික ලිපිනය ප්‍රසිද්ධ කර නොමැත.'
+        },
+        categories: {},
+        documents: [],
+        googlePlayDataSafetyMatrix: [],
+        applePrivacyMatrix: [],
+        webStorageInventory: []
+      };
+    }
+
+    function resolveLegalDocById(docId, bundle) {
+      const b = bundle || getLegalBundle();
+      const docs = Array.isArray(b.documents) ? b.documents : [];
+      const clean = String(docId || '').trim().toLowerCase();
+      const aliasMap = {
+        terms: 'subscription-payments-terms',
+        'terms-of-service': 'subscription-payments-terms',
+        'subscription-billing': 'subscription-payments-terms',
+        cancellation: 'subscription-payments-terms',
+        privacy: 'privacy-policy',
+        'privacy-policy': 'privacy-policy',
+        deletion: 'account-deletion',
+        'account-deletion': 'account-deletion',
+        'cookie-notice': 'web-cookie-notice',
+        cookies: 'web-cookie-notice',
+        'web-cookie-notice': 'web-cookie-notice',
+        'play-data-safety': 'google-play-data-safety',
+        'google-play-data-safety': 'google-play-data-safety',
+        'apple-app-privacy': 'apple-app-store-privacy',
+        'apple-app-store-privacy': 'apple-app-store-privacy',
+        'app-store-billing': 'subscription-payment-disclosure',
+        'subscription-payment-disclosure': 'subscription-payment-disclosure'
+      };
+      const resolved = aliasMap[clean] || clean;
+      return docs.find(d => d.id === resolved) || null;
+    }
+
+    function getLegalLang() {
+      return state.legalLanguage === 'en' ? 'en' : 'si';
+    }
+
+    function pickLegalText(entry, lang = getLegalLang()) {
+      if (!entry) return '';
+      if (typeof entry === 'string') return entry;
+      return entry[lang] || entry.en || entry.si || '';
+    }
+
+    function detectLegalPlatformSource() {
+      if (typeof window === 'undefined' || typeof navigator === 'undefined') return 'WEB';
+      const ua = navigator.userAgent || '';
+      if (/Android/i.test(ua)) return 'MOBILE_WEB';
+      if (window.innerWidth && window.innerWidth <= 768) return 'MOBILE_WEB';
+      return 'WEB';
+    }
+
+    function buildAcceptedLegalPayload() {
+      const bundle = getLegalBundle();
+      const ver = bundle.version || '2026-12-01.v1';
+      return {
+        termsAccepted: true,
+        privacyAccepted: true,
+        termsVersion: ver,
+        privacyVersion: ver,
+        languageCode: getLegalLang(),
+        platformSource: detectLegalPlatformSource()
+      };
+    }
+
+    function setLegalLanguage(lang) {
+      const next = lang === 'en' ? 'en' : 'si';
+      state.legalLanguage = next;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('nexstock_legal_lang', next);
+        }
+      } catch {}
+      refreshLegalCenterSurface();
+      const modalRoot = document.getElementById('legalModalReaderRoot');
+      if (modalRoot && state._activeModalLegalDocId) {
+        modalRoot.innerHTML = renderLegalModalReaderInner(state._activeModalLegalDocId);
+      }
+    }
+
+    function selectLegalDocument(docId) {
+      state.legalSelectedDocId = docId || null;
+      refreshLegalCenterSurface();
+      if (docId === 'account-deletion' && state.token) {
+        loadUserDeletionRequestsIfNeeded(true);
+      }
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+
+    function refreshLegalCenterSurface() {
+      const settingsMount = document.getElementById('orgLegalCenterMount');
+      if (settingsMount && state.activeView === 'org-settings') {
+        settingsMount.innerHTML = renderLegalCenterMarkup({ embeddedInSettings: true });
+      }
+      if (PUBLIC_LEGAL_VIEWS.includes(state.activeView)) {
+        const container = document.getElementById('mainContainer');
+        if (container) {
+          container.innerHTML = `<div style="padding: 16px 8px 40px;">${renderLegalCenterMarkup({ embeddedInSettings: false })}</div>`;
+        }
+      }
+    }
+
+    function openLegalCenterFromProfile(targetView = 'legal') {
+      state.legalSelectedDocId = targetView === 'account-deletion' ? 'account-deletion' : null;
+      renderView(targetView);
+    }
+
+    function renderLegalLangSwitchHtml(lang) {
+      return `
+        <div class="legal-lang-toggle" role="group" aria-label="Document Language">
+          <button type="button" class="legal-lang-btn ${lang === 'si' ? 'active' : ''}" onclick="setLegalLanguage('si')">සිංහල (SI)</button>
+          <button type="button" class="legal-lang-btn ${lang === 'en' ? 'active' : ''}" onclick="setLegalLanguage('en')">English (EN)</button>
+        </div>
+      `;
+    }
+
+    function renderLegalStructuredMatricesHtml(docId, bundle, lang) {
+      const playMatrix = bundle.googlePlayDataSafetyMatrix || bundle.playDataSafetyMatrix;
+      if (docId === 'google-play-data-safety' && Array.isArray(playMatrix) && playMatrix.length > 0) {
+        return `
+          <div style="margin-top: 14px;">
+            <div style="font-size: 13px; font-weight: 700; margin-bottom: 6px;">
+              ${lang === 'si' ? 'Google Play Data Safety සාරාංශ වගුව' : 'Google Play Data Safety Verified Mapping'}
+            </div>
+            <div class="legal-matrix-table-wrap">
+              <table class="legal-matrix-table">
+                <thead>
+                  <tr>
+                    <th>Category</th>
+                    <th>Data Type</th>
+                    <th>Collected</th>
+                    <th>Shared</th>
+                    <th>Transit / Component</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${playMatrix.map(r => `
+                    <tr>
+                      <td><strong>${escapeHtml(r.category)}</strong></td>
+                      <td>${escapeHtml(r.dataType)}<div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">${escapeHtml(r.purpose)}</div></td>
+                      <td><span class="badge-pill ${r.collected ? 'badge-blue' : 'badge-green'}">${r.collected ? escapeHtml(r.ephemerality) : 'Not Collected'}</span></td>
+                      <td>${r.shared ? 'Yes' : 'No'}</td>
+                      <td style="font-size:11px;">${escapeHtml(r.encryptedInTransit)} &bull; ${escapeHtml(r.componentOrSdk)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+      const appleMatrix = bundle.applePrivacyMatrix || bundle.appleAppPrivacyMatrix;
+      if (docId === 'apple-app-store-privacy' && Array.isArray(appleMatrix) && appleMatrix.length > 0) {
+        return `
+          <div style="margin-top: 14px;">
+            <div style="font-size: 13px; font-weight: 700; margin-bottom: 6px;">
+              ${lang === 'si' ? 'Apple App Store Privacy සාරාංශ වගුව' : 'Apple App Privacy Future Binary Mapping'}
+            </div>
+            <div class="legal-matrix-table-wrap">
+              <table class="legal-matrix-table">
+                <thead>
+                  <tr>
+                    <th>Category</th>
+                    <th>Data Type</th>
+                    <th>Linked to User</th>
+                    <th>Tracking</th>
+                    <th>Verification Note</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${appleMatrix.map(r => `
+                    <tr>
+                      <td><strong>${escapeHtml(r.category)}</strong></td>
+                      <td>${escapeHtml(r.dataType)}<div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">${escapeHtml(r.purpose)}</div></td>
+                      <td>${r.linkedToUser ? 'Yes' : 'No'}</td>
+                      <td>${r.usedForTracking ? 'Yes' : 'No (Zero Tracking)'}</td>
+                      <td style="font-size:11px;">${escapeHtml(r.verificationNote)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+      if (docId === 'web-cookie-notice' && Array.isArray(bundle.webStorageInventory) && bundle.webStorageInventory.length > 0) {
+        return `
+          <div style="margin-top: 14px;">
+            <div style="font-size: 13px; font-weight: 700; margin-bottom: 6px;">
+              ${lang === 'si' ? 'වෙබ් ගබඩා සහ Cookie පරීක්ෂණ වගුව' : 'Verified Browser Storage & Cookie Audit'}
+            </div>
+            <div class="legal-matrix-table-wrap">
+              <table class="legal-matrix-table">
+                <thead>
+                  <tr>
+                    <th>Mechanism</th>
+                    <th>Identifier / Scope</th>
+                    <th>Currently Used</th>
+                    <th>Purpose</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${bundle.webStorageInventory.map(r => `
+                    <tr>
+                      <td><code>${escapeHtml(r.mechanism)}</code></td>
+                      <td><code>${escapeHtml(r.nameOrPattern)}</code></td>
+                      <td><span class="badge-pill ${r.currentlyUsed ? 'badge-blue' : 'badge-green'}">${r.currentlyUsed ? 'Active (Essential)' : 'None Used'}</span></td>
+                      <td>${escapeHtml(pickLegalText(r.purpose, lang))}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+      return '';
+    }
+
+    function isCurrentUserWorkspaceOwner() {
+      const roles = Array.isArray(state.roles) ? state.roles : [];
+      return state.userRole === 'TENANT_OWNER' || roles.includes('TENANT_OWNER');
+    }
+
+    function renderAccountDeletionInteractiveCard(lang) {
+      const bundle = getLegalBundle();
+      const idn = bundle.businessIdentity || bundle.identity || {};
+      const supportEmail = idn.legalContactEmail || 'sadewbagya58@gmail.com';
+      const isSignedIn = Boolean(state.token);
+      const hasTenant = Boolean(state.tenantId);
+      const isOwner = isCurrentUserWorkspaceOwner();
+      const list = Array.isArray(state.legalDeletionRequests) ? state.legalDeletionRequests : [];
+
+      if (!isSignedIn) {
+        return `
+          <div class="card" style="margin-top: 16px; border: 1px solid rgba(220, 38, 38, 0.25); background: rgba(220, 38, 38, 0.03);">
+            <div class="card-title" style="color: var(--status-danger);">
+              ${lang === 'si' ? 'ගිණුම සහ දත්ත මකාදැමීමේ ඉල්ලීම් (Account Deletion Request)' : 'Submit an Account or Business Deletion Request'}
+            </div>
+            <p style="font-size: 13px; line-height: 1.6; color: var(--text-secondary); margin-bottom: 12px;">
+              ${lang === 'si'
+                ? 'ගිණුම මකාදැමීමේ ඉල්ලීමක් ඉදිරිපත් කිරීමට ඔබට ඔබේ NexStock ගිණුමට පිවිස (Sign In) සෘජුවම ඉල්ලීම ඉදිරිපත් කළ හැකිය, නැතහොත් ඔබේ ලියාපදිංචි විද්‍යුත් තැපෑලෙන් අපගේ නිල ලිපිනයට ලිඛිත ඉල්ලීමක් එවිය හැකිය.'
+                : 'To request permanent deletion of your NexStock personal account or owned business workspace, sign in and submit directly inside NexStock, or email your request from your registered email address.'}
+            </p>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-primary btn-sm" onclick="renderView('login')">
+                ${lang === 'si' ? 'පිවිස ඉල්ලීම ඉදිරිපත් කරන්න (Sign In)' : 'Sign In to Request In-App'}
+              </button>
+              <a class="btn btn-secondary btn-sm" href="mailto:${escapeHtml(supportEmail)}?subject=NexStock%20Account%20Deletion%20Request">
+                ${lang === 'si' ? `ඊමේල් මගින් ඉල්ලන්න (${escapeHtml(supportEmail)})` : `Email Request (${escapeHtml(supportEmail)})`}
+              </a>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="card" id="accountDeletionRequestPanel" style="margin-top: 16px; border: 1px solid rgba(220, 38, 38, 0.28);">
+          <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--status-danger);">
+            <span>${lang === 'si' ? 'ගිණුම හෝ ව්‍යාපාර වැඩබිම මකාදැමීමේ ඉල්ලීම' : 'Request Account or Workspace Deletion'}</span>
+            <span class="badge-pill badge-red">Audited Request Queue</span>
+          </div>
+
+          <div id="legalDeletionAlert" class="auth-alert auth-alert-error" style="display: none; margin-bottom: 12px;"></div>
+
+          <div class="form-group">
+            <label class="form-label" for="legalDeletionScope">${lang === 'si' ? 'මකාදැමීමේ විෂය පථය (Request Scope)' : 'Deletion Scope *'}</label>
+            <select id="legalDeletionScope" class="form-select">
+              <option value="USER_ACCOUNT">
+                ${lang === 'si' ? `පුද්ගලික පරිශීලක ගිණුම (${escapeHtml(state.userEmail || 'My Login')})` : `Personal User Account (${escapeHtml(state.userEmail || 'My Login')})`}
+              </option>
+              ${hasTenant ? `
+                <option value="BUSINESS_WORKSPACE" ${isOwner ? '' : 'disabled'}>
+                  ${isOwner
+                    ? (lang === 'si' ? `සම්පූර්ණ ව්‍යාපාර වැඩබිම (${escapeHtml(state.tenantName || state.tenantId)})` : `Entire Business Workspace (${escapeHtml(state.tenantName || 'Active Business')})`)
+                    : (lang === 'si' ? 'ව්‍යාපාර වැඩබිම (හිමිකරුට පමණක් සීමා වේ / Owner Only)' : 'Entire Business Workspace (Business Owner Only)')}
+                </option>
+              ` : ''}
+            </select>
+            ${hasTenant && !isOwner ? `
+              <div style="font-size: 11.5px; color: var(--status-warning); margin-top: 4px;">
+                ${lang === 'si'
+                  ? 'සටහන: කාර්ය මණ්ඩල සාමාජිකයින්ට සම්පූර්ණ ව්‍යාපාර වැඩබිම මකාදැමීමට අවසර නොමැත. ව්‍යාපාර හිමිකරුට (TENANT_OWNER) පමණක් එය කළ හැක.'
+                  : 'Staff members cannot delete a shared business workspace. Only the Business Owner (TENANT_OWNER) holds workspace closure authority.'}
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="legalDeletionReason">${lang === 'si' ? 'හේතුව (විකල්ප / Optional)' : 'Reason / Details (Optional)'}</label>
+            <textarea id="legalDeletionReason" class="form-input" rows="3" maxlength="1000" placeholder="${lang === 'si' ? 'ඔබේ ඉල්ලීම පිළිබඳ කෙටි විස්තරයක්...' : 'Optional notes about account closure or data export status...'}"></textarea>
+          </div>
+
+          <label class="legal-checkbox-card" for="legalDeletionAck">
+            <input type="checkbox" id="legalDeletionAck">
+            <div>
+              ${lang === 'si'
+                ? 'සත්‍යාපනයෙන් පසු ගිණුම් ප්‍රවේශය නැති වන බවත්, නීතිමය හෝ බදු නඩත්තු කාලසීමාවට යටත් නොවන දත්ත ස්ථිරව ඉවත් කෙරෙන බවත් මම තේරුම් ගනිමි.'
+                : 'I understand that approved deletion permanently revokes account access and removes eligible data, while statutory audit/financial records may follow applicable legal retention rules.'}
+            </div>
+          </label>
+
+          <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+            <button type="button" id="btnSubmitDeletionRequest" class="btn btn-primary" style="background: var(--status-danger); border-color: var(--status-danger);" onclick="submitAccountDeletionRequestFromUi()">
+              ${lang === 'si' ? 'මකාදැමීමේ ඉල්ලීම ඉදිරිපත් කරන්න' : 'Submit Deletion Request'}
+            </button>
+            <a class="btn btn-secondary btn-sm" href="mailto:${escapeHtml(supportEmail)}?subject=NexStock%20Deletion%20Support">
+              ${escapeHtml(supportEmail)}
+            </a>
+          </div>
+
+          <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-subtle);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; flex-wrap: wrap;">
+              <strong style="font-size: 13px;">${lang === 'si' ? 'ඔබේ මකාදැමීමේ ඉල්ලීම් ඉතිහාසය' : 'Your Deletion Requests'}</strong>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="loadUserDeletionRequestsIfNeeded(true)">↻ Refresh</button>
+            </div>
+            ${state.legalDeletionLoading ? `
+              <div style="font-size: 12px; color: var(--text-secondary);">Loading requests...</div>
+            ` : list.length === 0 ? `
+              <div style="font-size: 12px; color: var(--text-secondary);">
+                ${lang === 'si' ? 'තවම කිසිදු මකාදැමීමේ ඉල්ලීමක් ඉදිරිපත් කර නොමැත.' : 'No deletion requests recorded yet.'}
+              </div>
+            ` : `
+              <div style="display: flex; flex-direction: column; gap: 8px;">
+                ${list.map(req => {
+                  const statusBadge = req.status === 'COMPLETED'
+                    ? 'badge-green'
+                    : (req.status === 'REJECTED' || req.status === 'CANCELLED' ? 'badge-red' : 'badge-yellow');
+                  const canCancel = (req.status === 'SUBMITTED' || req.status === 'UNDER_REVIEW') && req.userId === (state.user?.id || state.userId || req.userId);
+                  return `
+                    <div style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap;">
+                      <div style="min-width: 0; flex: 1;">
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                          <strong>${escapeHtml(req.requestScope === 'BUSINESS_WORKSPACE' ? (req.businessName || 'Business Workspace') : 'Personal Account')}</strong>
+                          <span class="badge-pill ${statusBadge}" style="font-size: 11px;">${escapeHtml(req.status)}</span>
+                        </div>
+                        <div style="font-size: 11.5px; color: var(--text-secondary); margin-top: 3px;">
+                          Requested: ${escapeHtml(new Date(req.requestedAt).toLocaleString())} &bull; ${escapeHtml(req.platformSource)}
+                        </div>
+                        ${req.reason ? `<div style="font-size: 12px; margin-top: 4px; color: var(--text-primary);">Reason: ${escapeHtml(req.reason)}</div>` : ''}
+                        ${req.resolutionNotes ? `<div style="font-size: 12px; margin-top: 4px; color: var(--status-info);">Reviewer Note: ${escapeHtml(req.resolutionNotes)}</div>` : ''}
+                      </div>
+                      ${canCancel ? `
+                        <button type="button" class="btn btn-secondary btn-sm" style="color: var(--status-danger);" onclick="cancelAccountDeletionRequestFromUi('${escapeHtml(req.id)}')">
+                          Cancel
+                        </button>
+                      ` : ''}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderLegalDocumentReaderMarkup(doc, lang, bundle, embeddedInSettings) {
+      const idn = bundle.businessIdentity || bundle.identity || {};
+      const supportEmail = idn.legalContactEmail || 'sadewbagya58@gmail.com';
+      const docs = Array.isArray(bundle.documents) ? bundle.documents : [];
+      const relatedDocs = (doc.relatedDocIds || [])
+        .map(id => docs.find(d => d.id === id))
+        .filter(Boolean);
+
+      return `
+        <div class="legal-center-shell">
+          <div class="card" style="padding: 18px 20px;">
+            <div class="legal-reader-topbar">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="selectLegalDocument(null)">
+                  &larr; ${lang === 'si' ? 'සියලු නීතිමය ලේඛන' : 'All Legal Documents'}
+                </button>
+                <span class="badge-pill badge-blue">${escapeHtml(doc.sectionNumber)}</span>
+                <span class="badge-pill badge-green">v${escapeHtml(doc.version)}</span>
+                ${doc.requiresLegalReview ? `<span class="badge-pill badge-yellow">${lang === 'si' ? 'නීති උපදේශන සමාලෝචනය සලකුණු කර ඇත' : 'Legal Review Note'}</span>` : ''}
+              </div>
+              ${renderLegalLangSwitchHtml(lang)}
+            </div>
+
+            <div style="margin-top: 14px;">
+              <h2 style="font-size: 20px; font-weight: 700; color: var(--text-primary); margin: 0 0 6px 0;">
+                ${escapeHtml(pickLegalText(doc.title, lang))}
+              </h2>
+              <div style="font-size: 12px; color: var(--text-secondary);">
+                ${lang === 'si' ? 'බලාත්මක දිනය' : 'Effective'}: <strong>${escapeHtml(doc.effectiveDate)}</strong> &bull;
+                ${lang === 'si' ? 'අවසන් යාවත්කාලීනය' : 'Last Updated'}: <strong>${escapeHtml(doc.lastUpdated)}</strong> &bull;
+                <a href="mailto:${escapeHtml(supportEmail)}" style="color: var(--accent-primary); font-weight: 600;">${escapeHtml(supportEmail)}</a>
+              </div>
+            </div>
+
+            <div style="margin-top: 10px;">
+              ${(doc.sections || []).map(sec => `
+                <section class="legal-reader-section">
+                  <h3 style="font-size: 15px; font-weight: 700; color: var(--text-primary); margin: 0 0 8px 0;">
+                    ${escapeHtml(pickLegalText(sec.heading, lang))}
+                  </h3>
+                  ${(sec.paragraphs || []).map(p => `
+                    <p style="font-size: 13.5px; line-height: 1.68; color: var(--text-secondary); margin: 0 0 8px 0;">
+                      ${escapeHtml(pickLegalText(p, lang))}
+                    </p>
+                  `).join('')}
+                  ${Array.isArray(sec.bullets) && sec.bullets.length > 0 ? `
+                    <ul style="margin: 6px 0 6px 18px; padding: 0; font-size: 13px; line-height: 1.65; color: var(--text-secondary);">
+                      ${sec.bullets.map(b => `<li style="margin-bottom: 4px;">${escapeHtml(pickLegalText(b, lang))}</li>`).join('')}
+                    </ul>
+                  ` : ''}
+                  ${sec.legalReviewNote ? `
+                    <div class="legal-review-banner">
+                      <strong>${lang === 'si' ? '⚖️ නීති සමාලෝචන සටහන:' : '⚖️ Legal Counsel Review Note:'}</strong>
+                      ${escapeHtml(pickLegalText(sec.legalReviewNote, lang))}
+                    </div>
+                  ` : ''}
+                </section>
+              `).join('')}
+            </div>
+
+            ${renderLegalStructuredMatricesHtml(doc.id, bundle, lang)}
+            ${doc.supportsInteractiveDeletion ? renderAccountDeletionInteractiveCard(lang) : ''}
+
+            ${relatedDocs.length > 0 ? `
+              <div style="margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border-subtle);">
+                <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 8px;">
+                  ${lang === 'si' ? 'අදාළ ලේඛන' : 'Related Legal Documents'}
+                </div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                  ${relatedDocs.map(rd => `
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="selectLegalDocument('${escapeHtml(rd.id)}')">
+                      ${escapeHtml(rd.sectionNumber)} &bull; ${escapeHtml(pickLegalText(rd.title, lang))}
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            ${!embeddedInSettings ? `
+              <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--text-secondary);">
+                <span>${escapeHtml(idn.brandName || 'NexStock')} &bull; ${escapeHtml(lang === 'si' ? (idn.ownershipStatusSi || idn.ownershipStatus) : idn.ownershipStatus)}</span>
+                <a href="mailto:${escapeHtml(supportEmail)}" style="color: var(--accent-primary); font-weight: 600;">${escapeHtml(supportEmail)}</a>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderLegalOverviewMarkup(lang, bundle, embeddedInSettings) {
+      const idn = bundle.businessIdentity || bundle.identity || {};
+      const docs = Array.isArray(bundle.documents) ? bundle.documents : [];
+      const categories = bundle.categories || {};
+      const catOrder = ['general', 'privacy', 'billing'];
+
+      return `
+        <div class="legal-center-shell">
+          <div class="legal-hero-card">
+            <div style="flex: 1; min-width: 240px;">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+                <span class="badge-pill badge-blue">${lang === 'si' ? 'නීති හා අනුකූලතා මධ්‍යස්ථානය' : 'Legal & Compliance Center'}</span>
+                <span class="badge-pill badge-green">v${escapeHtml(bundle.version || '2026-12-01.v1')}</span>
+              </div>
+              <h2 style="font-size: 20px; font-weight: 700; margin: 0 0 6px 0; color: var(--text-primary);">
+                ${lang === 'si' ? 'NexStock නීතිමය ලේඛන, පෞද්ගලිකත්වය සහ වේදිකා හෙළිදරව් කිරීම්' : 'NexStock Legal Policies, Privacy & Platform Disclosures'}
+              </h2>
+              <p style="font-size: 13px; color: var(--text-secondary); margin: 0; line-height: 1.55;">
+                ${lang === 'si'
+                  ? 'NexStock සේවා නියමයන්, දත්ත අයිතිය, ගිණුම් මකාදැමීමේ පටිපාටිය, දායකත්ව බිල්පත් නීති, සහ Google Play / Apple / Web හෙළිදරව් කිරීම් එකම තැනකින් කියවන්න.'
+                  : 'Complete bilingual access to Terms of Service, Privacy Policy, Account & Workspace Deletion, Subscription Billing Disclosures, and Google Play / Apple / Web platform notices.'}
+              </p>
+            </div>
+            ${renderLegalLangSwitchHtml(lang)}
+
+            <div class="legal-identity-strip">
+              <div class="legal-identity-item">
+                <div class="legal-identity-label">${lang === 'si' ? 'ව්‍යාපාර අයිතිය' : 'Ownership Status'}</div>
+                <div class="legal-identity-val">${escapeHtml(lang === 'si' ? (idn.ownershipStatusSi || idn.ownershipStatus) : (idn.ownershipStatus || 'Individual / Sole Owner'))}</div>
+              </div>
+              <div class="legal-identity-item">
+                <div class="legal-identity-label">${lang === 'si' ? 'ලියාපදිංචි තත්ත්වය' : 'Business Registration'}</div>
+                <div class="legal-identity-val">${escapeHtml(lang === 'si' ? (idn.registrationStatusSi || idn.registrationStatus) : (idn.registrationStatus || 'Not registered'))}</div>
+              </div>
+              <div class="legal-identity-item">
+                <div class="legal-identity-label">${lang === 'si' ? 'නිල විමසුම් ඊමේලය' : 'Legal & Support Email'}</div>
+                <div class="legal-identity-val"><a href="mailto:${escapeHtml(idn.legalContactEmail || 'sadewbagya58@gmail.com')}" style="color: var(--accent-primary); text-decoration: none;">${escapeHtml(idn.legalContactEmail || 'sadewbagya58@gmail.com')}</a></div>
+              </div>
+              <div class="legal-identity-item">
+                <div class="legal-identity-label">${lang === 'si' ? 'බලාත්මක දිනය' : 'Effective Date'}</div>
+                <div class="legal-identity-val">${escapeHtml(bundle.effectiveDate || '2026-12-01')}</div>
+              </div>
+            </div>
+          </div>
+
+          ${catOrder.map(catId => {
+            const catMeta = categories[catId] || { title: { si: catId, en: catId }, subtitle: { si: '', en: '' } };
+            const catDocs = docs.filter(d => d.category === catId);
+            if (catDocs.length === 0) return '';
+            return `
+              <div class="legal-category-section">
+                <div>
+                  <h3 style="font-size: 16px; font-weight: 700; margin: 0; color: var(--text-primary);">
+                    ${escapeHtml(pickLegalText(catMeta.title, lang))}
+                  </h3>
+                  ${catMeta.subtitle ? `<div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">${escapeHtml(pickLegalText(catMeta.subtitle, lang))}</div>` : ''}
+                </div>
+                <div class="legal-doc-grid">
+                  ${catDocs.map(doc => `
+                    <button type="button" class="legal-doc-card" data-legal-doc="${escapeHtml(doc.id)}" onclick="selectLegalDocument('${escapeHtml(doc.id)}')">
+                      <div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap;">
+                          <span class="badge-pill badge-blue" style="font-size: 11px;">${escapeHtml(doc.sectionNumber)}</span>
+                          ${doc.supportsInteractiveDeletion
+                            ? `<span class="badge-pill badge-red" style="font-size: 10.5px;">${lang === 'si' ? 'මකාදැමීමේ පෝරමය' : 'Interactive Form'}</span>`
+                            : (doc.requiresLegalReview
+                              ? `<span class="badge-pill badge-yellow" style="font-size: 10.5px;">${lang === 'si' ? 'නීති සමාලෝචනය' : 'Legal Review'}</span>`
+                              : `<span style="font-size: 11px; color: var(--text-secondary);">v${escapeHtml(doc.version)}</span>`)}
+                        </div>
+                        <div style="font-size: 14px; font-weight: 700; color: var(--text-primary); line-height: 1.35; margin-bottom: 5px;">
+                          ${escapeHtml(pickLegalText(doc.title, lang))}
+                        </div>
+                        <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.5;">
+                          ${escapeHtml(pickLegalText(doc.summary, lang))}
+                        </div>
+                      </div>
+                      <div style="font-size: 12px; font-weight: 600; color: var(--accent-primary);">
+                        ${lang === 'si' ? 'ලේඛනය කියවන්න' : 'Read Document'} &rarr;
+                      </div>
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+            `;
+          }).join('')}
+
+          ${embeddedInSettings ? '' : `
+            <div class="card" style="padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+              <div style="font-size: 12.5px; color: var(--text-secondary);">
+                ${lang === 'si' ? 'භෞතික ලිපිනය ප්‍රසිද්ධ කර නොමැත. නීතිමය හෝ පාරිභෝගික විමසීම් සඳහා:' : 'Physical address not publicly disclosed. For legal or account inquiries:'}
+                <strong style="color: var(--text-primary);">${escapeHtml(idn.legalContactEmail || 'sadewbagya58@gmail.com')}</strong>
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="selectLegalDocument('account-deletion')">
+                  ${lang === 'si' ? 'ගිණුම මකාදැමීමේ පිටුව' : 'Account Deletion Form'}
+                </button>
+              </div>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderLegalCenterMarkup(opts = {}) {
+      const bundle = getLegalBundle();
+      const lang = getLegalLang();
+      const docId = opts.forcedDocId !== undefined ? opts.forcedDocId : state.legalSelectedDocId;
+      const selectedDoc = docId ? resolveLegalDocById(docId, bundle) : null;
+      if (selectedDoc) {
+        return renderLegalDocumentReaderMarkup(selectedDoc, lang, bundle, Boolean(opts.embeddedInSettings));
+      }
+      return renderLegalOverviewMarkup(lang, bundle, Boolean(opts.embeddedInSettings));
+    }
+
+    function renderLegalCenterView(initialDocId = null) {
+      if (initialDocId !== undefined) {
+        state.legalSelectedDocId = initialDocId;
+      }
+      const container = document.getElementById('mainContainer');
+      if (!container) return;
+      container.innerHTML = `<div style="padding: 16px 8px 40px;">${renderLegalCenterMarkup({ embeddedInSettings: false })}</div>`;
+      const resolvedDoc = state.legalSelectedDocId ? resolveLegalDocById(state.legalSelectedDocId) : null;
+      if (resolvedDoc && resolvedDoc.supportsInteractiveDeletion && state.token) {
+        loadUserDeletionRequestsIfNeeded(true);
+      }
+    }
+
+    function renderLegalModalReaderInner(docId) {
+      const bundle = getLegalBundle();
+      const lang = getLegalLang();
+      const doc = resolveLegalDocById(docId, bundle) || (bundle.documents || [])[0];
+      if (!doc) {
+        return '<div style="padding: 16px; color: var(--text-secondary);">Legal document is not available offline.</div>';
+      }
+      return `
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--border-subtle); margin-bottom: 12px;">
+          <div style="font-size: 12px; color: var(--text-secondary);">
+            <span class="badge-pill badge-blue">${escapeHtml(doc.sectionNumber)}</span>
+            <span class="badge-pill badge-green">v${escapeHtml(doc.version)}</span>
+            &bull; ${escapeHtml(doc.effectiveDate)}
+          </div>
+          ${renderLegalLangSwitchHtml(lang)}
+        </div>
+        <h3 style="font-size: 17px; font-weight: 700; margin: 0 0 10px 0;">${escapeHtml(pickLegalText(doc.title, lang))}</h3>
+        <div style="max-height: 55vh; overflow-y: auto; padding-right: 4px;">
+          ${(doc.sections || []).map(sec => `
+            <div style="margin-bottom: 12px;">
+              <div style="font-size: 13.5px; font-weight: 700; margin-bottom: 4px; color: var(--text-primary);">${escapeHtml(pickLegalText(sec.heading, lang))}</div>
+              ${(sec.paragraphs || []).map(p => `<p style="font-size: 12.5px; line-height: 1.6; color: var(--text-secondary); margin: 0 0 6px 0;">${escapeHtml(pickLegalText(p, lang))}</p>`).join('')}
+              ${Array.isArray(sec.bullets) && sec.bullets.length > 0 ? `
+                <ul style="margin: 4px 0 6px 18px; padding: 0; font-size: 12.5px; line-height: 1.55; color: var(--text-secondary);">
+                  ${sec.bullets.map(b => `<li>${escapeHtml(pickLegalText(b, lang))}</li>`).join('')}
+                </ul>
+              ` : ''}
+            </div>
+          `).join('')}
+          ${renderLegalStructuredMatricesHtml(doc.id, bundle, lang)}
+        </div>
+      `;
+    }
+
+    function openLegalDocumentModal(docId = 'terms-of-service') {
+      state._activeModalLegalDocId = docId;
+      const bundle = getLegalBundle();
+      const lang = getLegalLang();
+      const doc = resolveLegalDocById(docId, bundle);
+      const modalTitle = doc ? pickLegalText(doc.title, lang) : 'NexStock Legal Policy';
+      openModal({
+        title: modalTitle,
+        maxWidth: '720px',
+        bodyHtml: `<div id="legalModalReaderRoot">${renderLegalModalReaderInner(docId)}</div>`,
+        footerHtml: `
+          <button type="button" class="btn btn-secondary" onclick="closeModal(); state.legalSelectedDocId = '${escapeHtml(docId)}'; renderView('legal');">Open Full Legal Center</button>
+          <button type="button" class="btn btn-primary" onclick="closeModal()">Close</button>
+        `
+      });
+    }
+
+    async function loadUserDeletionRequestsIfNeeded(force = false) {
+      if (!state.token) return;
+      if (state.legalDeletionLoading && !force) return;
+      state.legalDeletionLoading = true;
+      try {
+        const res = await apiFetch('/v1/legal/deletion-requests', { silent: true });
+        state.legalDeletionRequests = Array.isArray(res?.items) ? res.items : [];
+      } catch {
+        // Keep current cached array gracefully
+      } finally {
+        state.legalDeletionLoading = false;
+        refreshLegalCenterSurface();
+      }
+    }
+
+    async function submitAccountDeletionRequestFromUi() {
+      const alertEl = document.getElementById('legalDeletionAlert');
+      const scopeEl = document.getElementById('legalDeletionScope');
+      const reasonEl = document.getElementById('legalDeletionReason');
+      const ackEl = document.getElementById('legalDeletionAck');
+      const btnEl = document.getElementById('btnSubmitDeletionRequest');
+      const lang = getLegalLang();
+
+      if (alertEl) { alertEl.style.display = 'none'; alertEl.innerText = ''; }
+      if (!ackEl || !ackEl.checked) {
+        if (alertEl) {
+          alertEl.innerText = lang === 'si'
+            ? 'ඉදිරියට යාමට කරුණාකර ස්ථිර මකාදැමීමේ ප්‍රතිවිපාක පිළිගන්නා කොටුව සලකුණු කරන්න.'
+            : 'Please check the acknowledgement box confirming permanent account/workspace deletion consequences.';
+          alertEl.style.display = 'block';
+        }
+        return;
+      }
+
+      const requestScope = scopeEl?.value === 'BUSINESS_WORKSPACE' ? 'BUSINESS_WORKSPACE' : 'USER_ACCOUNT';
+      const reason = (reasonEl?.value || '').trim();
+
+      try {
+        if (btnEl) btnEl.disabled = true;
+        await apiFetch('/v1/legal/deletion-requests', {
+          method: 'POST',
+          body: JSON.stringify({
+            requestScope,
+            ...(reason ? { reason } : {}),
+            acknowledgedConsequences: true,
+            platformSource: detectLegalPlatformSource()
+          })
+        });
+        showToast(lang === 'si' ? 'මකාදැමීමේ ඉල්ලීම සාර්ථකව සටහන් කරන ලදී.' : 'Deletion request submitted.', 'success');
+        await loadUserDeletionRequestsIfNeeded(true);
+      } catch (err) {
+        if (alertEl) {
+          alertEl.innerText = err?.message || 'Failed to submit deletion request.';
+          alertEl.style.display = 'block';
+        }
+      } finally {
+        if (btnEl) btnEl.disabled = false;
+      }
+    }
+
+    async function cancelAccountDeletionRequestFromUi(requestId) {
+      if (!requestId || !state.token) return;
+      try {
+        await apiFetch(`/v1/legal/deletion-requests/${encodeURIComponent(requestId)}/cancel`, {
+          method: 'POST',
+          body: JSON.stringify({})
+        });
+        showToast('Deletion request cancelled.', 'success');
+        await loadUserDeletionRequestsIfNeeded(true);
+      } catch (err) {
+        showToast(err?.message || 'Could not cancel deletion request.', 'error');
+      }
+    }
+
+    async function checkLegalConsentStatusSilently() {
+      if (!state.token) return;
+      try {
+        const res = await apiFetch('/v1/legal/consents', { silent: true });
+        if (res && typeof res.requiresReacceptance === 'boolean') {
+          state.legalConsentStatus = res;
+          renderGlobalLegalReacceptanceBanner();
+        }
+      } catch {
+        // Non-blocking check: never interrupt workspace load if offline
+      }
+    }
+
+    function renderGlobalLegalReacceptanceBanner() {
+      const container = document.getElementById('mainContainer');
+      if (!container || !container.parentElement) return;
+      let bannerEl = document.getElementById('globalLegalConsentBanner');
+      const status = state.legalConsentStatus;
+      const shouldShow = Boolean(
+        state.token &&
+        status &&
+        status.requiresReacceptance === true &&
+        !state.legalBannerDismissed &&
+        !AUTH_VIEWS.includes(state.activeView) &&
+        !PUBLIC_LEGAL_VIEWS.includes(state.activeView)
+      );
+      if (!shouldShow) {
+        if (bannerEl) bannerEl.remove();
+        return;
+      }
+      if (!bannerEl) {
+        bannerEl = document.createElement('div');
+        bannerEl.id = 'globalLegalConsentBanner';
+        container.parentElement.insertBefore(bannerEl, container);
+      }
+      const lang = getLegalLang();
+      const ver = status.currentVersions?.TERMS_OF_SERVICE || '2026-12-01.v1';
+      bannerEl.className = 'legal-reaccept-banner';
+      bannerEl.innerHTML = `
+        <div style="flex: 1; min-width: 240px;">
+          <div style="font-size: 13.5px; font-weight: 700; color: var(--text-primary);">
+            ${lang === 'si' ? `නීතිමය නියමයන් සහ පෞද්ගලිකත්ව ප්‍රතිපත්තිය යාවත්කාලීන කර ඇත (v${escapeHtml(ver)})` : `Updated Terms of Service & Privacy Policy (v${escapeHtml(ver)})`}
+          </div>
+          <div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">
+            ${lang === 'si' ? 'කරුණාකර යාවත්කාලීන කළ නියමයන් කියවා ඔබේ අනුමැතිය තහවුරු කරන්න.' : 'Please review the current Terms of Service and Privacy Policy and confirm your acceptance.'}
+          </div>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="openLegalDocumentModal('terms-of-service')">Terms</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="openLegalDocumentModal('privacy-policy')">Privacy</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="acceptUpdatedLegalConsentsFromBanner()">
+            ${lang === 'si' ? 'පිළිගෙන තහවුරු කරන්න' : 'Accept Updated Policies'}
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="state.legalBannerDismissed = true; renderGlobalLegalReacceptanceBanner();">Later</button>
+        </div>
+      `;
+    }
+
+    async function acceptUpdatedLegalConsentsFromBanner() {
+      if (!state.token) return;
+      const status = state.legalConsentStatus;
+      const termsVer = status?.currentVersions?.TERMS_OF_SERVICE || getLegalBundle().version || '2026-12-01.v1';
+      const privacyVer = status?.currentVersions?.PRIVACY_POLICY || getLegalBundle().version || '2026-12-01.v1';
+      const lang = getLegalLang();
+      try {
+        const updated = await apiFetch('/v1/legal/consents', {
+          method: 'POST',
+          body: JSON.stringify({
+            platformSource: detectLegalPlatformSource(),
+            consents: [
+              { documentType: 'TERMS_OF_SERVICE', documentVersion: termsVer, languageCode: lang },
+              { documentType: 'PRIVACY_POLICY', documentVersion: privacyVer, languageCode: lang }
+            ]
+          })
+        });
+        state.legalConsentStatus = updated;
+        state.legalBannerDismissed = true;
+        renderGlobalLegalReacceptanceBanner();
+        showToast('Legal consent recorded for version ' + termsVer + '.', 'success');
+      } catch (err) {
+        showToast(err?.message || 'Failed to record legal consent acceptance.', 'error');
+      }
+    }
+
+    window.setLegalLanguage = setLegalLanguage;
+    window.selectLegalDocument = selectLegalDocument;
+    window.openLegalDocumentModal = openLegalDocumentModal;
+    window.openLegalCenterFromProfile = openLegalCenterFromProfile;
+    window.renderLegalCenterView = renderLegalCenterView;
+    window.submitAccountDeletionRequestFromUi = submitAccountDeletionRequestFromUi;
+    window.cancelAccountDeletionRequestFromUi = cancelAccountDeletionRequestFromUi;
+    window.acceptUpdatedLegalConsentsFromBanner = acceptUpdatedLegalConsentsFromBanner;
+    window.loadUserDeletionRequestsIfNeeded = loadUserDeletionRequestsIfNeeded;
 
     window.renderBusinessReportsView = renderBusinessReportsView;
     window.selectBusinessReportCategory = selectBusinessReportCategory;

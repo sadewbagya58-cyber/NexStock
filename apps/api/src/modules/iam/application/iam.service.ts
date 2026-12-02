@@ -35,6 +35,10 @@ import {
   ensureUserRecordDirect,
   getUserProfileAndMemberships,
 } from './auth.service.js';
+import {
+  assertValidAcceptedLegalBundle,
+  recordAcceptedLegalBundleForUser,
+} from './legal.service.js';
 
 export {
   type SystemRoleCode,
@@ -2584,6 +2588,8 @@ export async function acceptStaffInvitation(
     });
   }
 
+  assertValidAcceptedLegalBundle(input.acceptedLegal);
+
   // 1. Look up invitation using security definer function
   const rows = await sql<{
     id: string;
@@ -3199,6 +3205,15 @@ export async function acceptStaffInvitation(
 
   if (clientIp) {
     resetInvitationRateLimit(clientIp);
+  }
+
+  if (input.acceptedLegal) {
+    await recordAcceptedLegalBundleForUser(db, {
+      userId,
+      tenantId: invitation.tenant_id,
+      acceptedLegal: input.acceptedLegal,
+      traceId: currentTraceId,
+    });
   }
 
   // 4. Return authenticated session & user profile for staff member

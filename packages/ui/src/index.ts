@@ -331,3 +331,5 @@ export class BarcodeScannerBuffer {
     this.buffer = '';
   }
 }
+
+export * from './legal-center.js';

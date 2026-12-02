@@ -690,6 +690,13 @@ export function loadQaFixesSubscriptionQuotesAndCountryMigrationSql(): string {
   return sqlText;
 }
 
+export function loadLegalComplianceConsentsAndDeletionMigrationSql(): string {
+  const filename = '0038_legal_compliance_consents_and_deletion.sql';
+  const sqlText = readFileSync(resolve(migrationsDir, filename), 'utf-8');
+  assertPostgresMigrationSqlCompatible(sqlText, filename);
+  return sqlText;
+}
+
 export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[] {
   return [
     {
@@ -950,6 +957,13 @@ export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[]
       name: '0037_qa_fixes_subscription_quotes_and_country',
       filename: '0037_qa_fixes_subscription_quotes_and_country.sql',
       sql: loadQaFixesSubscriptionQuotesAndCountryMigrationSql(),
+    },
+    {
+      dialect: 'postgres',
+      version: 38,
+      name: '0038_legal_compliance_consents_and_deletion',
+      filename: '0038_legal_compliance_consents_and_deletion.sql',
+      sql: loadLegalComplianceConsentsAndDeletionMigrationSql(),
     },
   ];
 }

@@ -420,6 +420,11 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
           name: '0037_qa_fixes_subscription_quotes_and_country',
           filename: '0037_qa_fixes_subscription_quotes_and_country.sql',
         },
+        {
+          version: 38,
+          name: '0038_legal_compliance_consents_and_deletion',
+          filename: '0038_legal_compliance_consents_and_deletion.sql',
+        },
       ]);
     });
 
@@ -515,6 +520,7 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
         '0035_qa_product_quality_and_refund_reconciliation.sql',
         '0036_subscription_redesign_security_and_pricing.sql',
         '0037_qa_fixes_subscription_quotes_and_country.sql',
+        '0038_legal_compliance_consents_and_deletion.sql',
       ]);
 
       await expect(

@@ -1,12 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
+  APPLE_APP_PRIVACY_MATRIX,
+  BUSINESS_LEGAL_IDENTITY,
   BarcodeScannerBuffer,
+  GOOGLE_PLAY_DATA_SAFETY_MATRIX,
+  LEGAL_CENTER_BUNDLE,
+  LEGAL_CENTER_VERSION,
+  LEGAL_DOCUMENTS,
   NEXSTOCK_DARK_THEME_TOKENS,
   NEXSTOCK_LIGHT_THEME_TOKENS,
   POS_THERMAL_PRINT_CSS,
+  WEB_STORAGE_INVENTORY,
   createPosShiftStatusDescriptor,
   createStockLevelBadgeDescriptor,
   createSyncStatusBannerDescriptor,
+  getLegalDocumentById,
+  getLegalDocumentsByCategory,
 } from '../src/index.js';
 
 describe('@nexstock/ui — Presentation Tokens & View Descriptors', () => {
@@ -84,5 +93,37 @@ describe('@nexstock/ui — Presentation Tokens & View Descriptors', () => {
     }
     scanned = scanner.handleKeyDown({ key: 'Enter', timeStamp: t });
     expect(scanned).toBeNull();
+  });
+
+  it('exposes complete 15-document bilingual (si + en) Legal & Compliance Center with verified pricing and sole-owner facts', () => {
+    expect(LEGAL_CENTER_VERSION).toBe('2026-12-01.v1');
+    expect(BUSINESS_LEGAL_IDENTITY.brandName).toBe('NexStock');
+    expect(BUSINESS_LEGAL_IDENTITY.ownershipStatus).toBe('Individual / Sole Owner');
+    expect(BUSINESS_LEGAL_IDENTITY.legalContactEmail).toBe('sadewbagya58@gmail.com');
+    expect(BUSINESS_LEGAL_IDENTITY.physicalAddressDisclosed).toBe(false);
+
+    expect(LEGAL_DOCUMENTS).toHaveLength(15);
+    expect(LEGAL_CENTER_BUNDLE.documents).toHaveLength(15);
+
+    const generalDocs = getLegalDocumentsByCategory('general');
+    const privacyDocs = getLegalDocumentsByCategory('privacy');
+    const billingDocs = getLegalDocumentsByCategory('billing');
+    expect(generalDocs.length + privacyDocs.length + billingDocs.length).toBe(15);
+
+    expect(getLegalDocumentById('privacy-policy')?.consentDocumentType).toBe('PRIVACY_POLICY');
+    expect(getLegalDocumentById('terms-of-service')?.consentDocumentType).toBe('TERMS_OF_SERVICE');
+    expect(getLegalDocumentById('account-deletion')?.supportsInteractiveDeletion).toBe(true);
+    expect(getLegalDocumentById('non-existent')).toBeNull();
+
+    for (const doc of LEGAL_DOCUMENTS) {
+      expect(doc.title.si.trim().length).toBeGreaterThan(2);
+      expect(doc.title.en.trim().length).toBeGreaterThan(2);
+      expect(doc.sections.length).toBeGreaterThan(0);
+    }
+
+    expect(GOOGLE_PLAY_DATA_SAFETY_MATRIX.length).toBeGreaterThanOrEqual(5);
+    expect(APPLE_APP_PRIVACY_MATRIX.length).toBeGreaterThanOrEqual(4);
+    expect(WEB_STORAGE_INVENTORY.some((r) => r.mechanism === 'HTTP_COOKIE' && !r.currentlyUsed)).toBe(true);
+    expect(WEB_STORAGE_INVENTORY.some((r) => r.mechanism === 'INDEXED_DB' && r.currentlyUsed)).toBe(true);
   });
 });

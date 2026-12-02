@@ -2646,11 +2646,39 @@ export type ReviewStocktakeRequest = Static<
 // Phase 5.0 Schemas: Authentication & Business Foundation
 // ============================================================================
 
+export const LegalLanguageCodeSchema = Type.Union([
+  Type.Literal('si'),
+  Type.Literal('en'),
+]);
+export type LegalLanguageCode = Static<typeof LegalLanguageCodeSchema>;
+
+export const LegalPlatformSourceSchema = Type.Union([
+  Type.Literal('WEB'),
+  Type.Literal('MOBILE_WEB'),
+  Type.Literal('ANDROID'),
+  Type.Literal('DESKTOP'),
+]);
+export type LegalPlatformSource = Static<typeof LegalPlatformSourceSchema>;
+
+export const AcceptedLegalBundleSchema = Type.Object(
+  {
+    termsAccepted: Type.Boolean(),
+    privacyAccepted: Type.Boolean(),
+    termsVersion: Type.String({ minLength: 1, maxLength: 64 }),
+    privacyVersion: Type.String({ minLength: 1, maxLength: 64 }),
+    languageCode: Type.Optional(LegalLanguageCodeSchema),
+    platformSource: Type.Optional(LegalPlatformSourceSchema),
+  },
+  { additionalProperties: false },
+);
+export type AcceptedLegalBundle = Static<typeof AcceptedLegalBundleSchema>;
+
 export const SignUpRequestSchema = Type.Object(
   {
     email: Type.String({ minLength: 3, maxLength: 255 }),
     password: Type.String({ minLength: 8, maxLength: 128 }),
     fullName: Type.String({ minLength: 2, maxLength: 160 }),
+    acceptedLegal: Type.Optional(AcceptedLegalBundleSchema),
   },
   { additionalProperties: false },
 );
@@ -3570,6 +3598,7 @@ export const AcceptInvitationRequestSchema = Type.Object(
     token: Type.Optional(Type.String()),
     password: Type.String({ minLength: 8, maxLength: 128 }),
     fullName: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),
+    acceptedLegal: Type.Optional(AcceptedLegalBundleSchema),
   },
   { additionalProperties: false },
 );
@@ -7774,8 +7803,129 @@ export const ApplyPosReturnDispositionsRequestSchema = Type.Object(
 );
 export type ApplyPosReturnDispositionsRequest = Static<typeof ApplyPosReturnDispositionsRequestSchema>;
 
+// ============================================================================
+// Legal & Compliance Center Contracts (Consents & Account/Business Deletion)
+// ============================================================================
 
+export const NEXSTOCK_LEGAL_CENTER_VERSION = '2026-12-01.v1' as const;
+export const NEXSTOCK_SUPPORT_EMAIL = 'sadewbagya58@gmail.com' as const;
 
+export const CURRENT_LEGAL_DOCUMENT_VERSIONS = {
+  TERMS_OF_SERVICE: NEXSTOCK_LEGAL_CENTER_VERSION,
+  PRIVACY_POLICY: NEXSTOCK_LEGAL_CENTER_VERSION,
+  ACCOUNT_DELETION_POLICY: NEXSTOCK_LEGAL_CENTER_VERSION,
+  SUBSCRIPTION_PAYMENT_DISCLOSURE: NEXSTOCK_LEGAL_CENTER_VERSION,
+} as const;
 
+export const LegalDocumentTypeSchema = Type.Union([
+  Type.Literal('TERMS_OF_SERVICE'),
+  Type.Literal('PRIVACY_POLICY'),
+  Type.Literal('ACCOUNT_DELETION_POLICY'),
+  Type.Literal('SUBSCRIPTION_PAYMENT_DISCLOSURE'),
+]);
+export type LegalDocumentType = Static<typeof LegalDocumentTypeSchema>;
 
+export const LegalConsentItemInputSchema = Type.Object(
+  {
+    documentType: LegalDocumentTypeSchema,
+    documentVersion: Type.String({ minLength: 1, maxLength: 64 }),
+    languageCode: Type.Optional(LegalLanguageCodeSchema),
+  },
+  { additionalProperties: false },
+);
+
+export const RecordLegalConsentsRequestSchema = Type.Object(
+  {
+    consents: Type.Array(LegalConsentItemInputSchema, { minItems: 1, maxItems: 10 }),
+    platformSource: Type.Optional(LegalPlatformSourceSchema),
+  },
+  { additionalProperties: false },
+);
+export type RecordLegalConsentsRequest = Static<typeof RecordLegalConsentsRequestSchema>;
+
+export const LegalConsentRecordSchema = Type.Object({
+  id: UuidSchema,
+  userId: UuidSchema,
+  tenantId: Type.Union([UuidSchema, Type.Null()]),
+  documentType: LegalDocumentTypeSchema,
+  documentVersion: Type.String(),
+  languageCode: LegalLanguageCodeSchema,
+  platformSource: LegalPlatformSourceSchema,
+  acceptedAt: IsoTimestampSchema,
+});
+export type LegalConsentRecord = Static<typeof LegalConsentRecordSchema>;
+
+export const LegalConsentStatusResponseSchema = Type.Object({
+  currentVersions: Type.Object({
+    TERMS_OF_SERVICE: Type.String(),
+    PRIVACY_POLICY: Type.String(),
+  }),
+  requiresReacceptance: Type.Boolean(),
+  missingDocuments: Type.Array(LegalDocumentTypeSchema),
+  consents: Type.Array(LegalConsentRecordSchema),
+});
+export type LegalConsentStatusResponse = Static<typeof LegalConsentStatusResponseSchema>;
+
+export const DeletionRequestScopeSchema = Type.Union([
+  Type.Literal('USER_ACCOUNT'),
+  Type.Literal('BUSINESS_WORKSPACE'),
+]);
+export type DeletionRequestScope = Static<typeof DeletionRequestScopeSchema>;
+
+export const DeletionRequestStatusSchema = Type.Union([
+  Type.Literal('SUBMITTED'),
+  Type.Literal('UNDER_REVIEW'),
+  Type.Literal('COMPLETED'),
+  Type.Literal('REJECTED'),
+  Type.Literal('CANCELLED'),
+]);
+export type DeletionRequestStatus = Static<typeof DeletionRequestStatusSchema>;
+
+export const CreateAccountDeletionRequestSchema = Type.Object(
+  {
+    requestScope: DeletionRequestScopeSchema,
+    reason: Type.Optional(Type.String({ maxLength: 1000 })),
+    acknowledgedConsequences: Type.Literal(true),
+    platformSource: Type.Optional(LegalPlatformSourceSchema),
+  },
+  { additionalProperties: false },
+);
+export type CreateAccountDeletionRequest = Static<typeof CreateAccountDeletionRequestSchema>;
+
+export const AccountDeletionRequestResponseSchema = Type.Object({
+  id: UuidSchema,
+  userId: UuidSchema,
+  tenantId: Type.Union([UuidSchema, Type.Null()]),
+  requestScope: DeletionRequestScopeSchema,
+  requesterEmail: Type.String(),
+  businessName: Type.Union([Type.String(), Type.Null()]),
+  status: DeletionRequestStatusSchema,
+  reason: Type.Union([Type.String(), Type.Null()]),
+  acknowledgedConsequences: Type.Boolean(),
+  platformSource: LegalPlatformSourceSchema,
+  resolutionNotes: Type.Union([Type.String(), Type.Null()]),
+  reviewedByUserId: Type.Union([UuidSchema, Type.Null()]),
+  reviewedAt: Type.Union([IsoTimestampSchema, Type.Null()]),
+  requestedAt: IsoTimestampSchema,
+  updatedAt: IsoTimestampSchema,
+});
+export type AccountDeletionRequestResponse = Static<typeof AccountDeletionRequestResponseSchema>;
+
+export const ListAccountDeletionRequestsResponseSchema = Type.Object({
+  items: Type.Array(AccountDeletionRequestResponseSchema),
+});
+export type ListAccountDeletionRequestsResponse = Static<typeof ListAccountDeletionRequestsResponseSchema>;
+
+export const ReviewAccountDeletionRequestSchema = Type.Object(
+  {
+    status: Type.Union([
+      Type.Literal('UNDER_REVIEW'),
+      Type.Literal('COMPLETED'),
+      Type.Literal('REJECTED'),
+    ]),
+    resolutionNotes: Type.Optional(Type.String({ maxLength: 1000 })),
+  },
+  { additionalProperties: false },
+);
+export type ReviewAccountDeletionRequest = Static<typeof ReviewAccountDeletionRequestSchema>;
 

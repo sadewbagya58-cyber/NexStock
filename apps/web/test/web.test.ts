@@ -1,6 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
   BarcodeScannerBuffer,
@@ -4079,6 +4080,226 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('KWD &bull; Kuwait');
       expect(html).toContain('BHD &bull; Bahrain');
       expect(html).toContain('clamp(23px, 6.5vw, 28px)');
+    });
+  });
+
+  describe('26. Legal & Compliance Center (Web + Mobile PWA + Bilingual SI/EN + Consents + Deletion)', () => {
+    it('syncs single-source-of-truth @nexstock/ui legal bundle into public/legal-center-data.js with all 15 bilingual docs', () => {
+      interface LegalTextLike {
+        si: string;
+        en: string;
+      }
+      interface LegalSectionLike {
+        heading: LegalTextLike;
+        paragraphs: LegalTextLike[];
+        bullets?: LegalTextLike[];
+      }
+      interface LegalDocLike {
+        id: string;
+        title: LegalTextLike;
+        summary: LegalTextLike;
+        sections: LegalSectionLike[];
+      }
+      interface LegalBundleLike {
+        version: string;
+        businessIdentity: {
+          brandName: string;
+          ownershipStatus: string;
+          legalContactEmail: string;
+        };
+        documents: LegalDocLike[];
+      }
+
+      const legalJsPath = resolve(WEB_ROOT, 'public/legal-center-data.js');
+      const rawJs = readFileSync(legalJsPath, 'utf8');
+      expect(rawJs).toContain('NEXSTOCK_LEGAL_CENTER');
+
+      const sandbox: { window: Record<string, unknown>; globalThis?: unknown; NEXSTOCK_LEGAL_CENTER?: LegalBundleLike } = {
+        window: {},
+      };
+      sandbox.globalThis = sandbox;
+      vm.runInNewContext(rawJs, sandbox);
+
+      const bundle = sandbox.NEXSTOCK_LEGAL_CENTER;
+      expect(bundle).toBeDefined();
+      if (!bundle) throw new Error('Expected NEXSTOCK_LEGAL_CENTER bundle');
+      expect(bundle.version).toBe('2026-12-01.v1');
+      expect(bundle.businessIdentity.brandName).toBe('NexStock');
+      expect(bundle.businessIdentity.ownershipStatus).toContain('Individual / Sole Owner');
+      expect(bundle.businessIdentity.legalContactEmail).toBe('sadewbagya58@gmail.com');
+      expect(bundle.documents).toHaveLength(15);
+
+      for (const doc of bundle.documents) {
+        expect(doc.title.si.length).toBeGreaterThan(3);
+        expect(doc.title.en.length).toBeGreaterThan(3);
+        expect(doc.summary.si.length).toBeGreaterThan(10);
+        expect(doc.summary.en.length).toBeGreaterThan(10);
+        expect(Array.isArray(doc.sections)).toBe(true);
+        expect(doc.sections.length).toBeGreaterThan(0);
+        for (const sec of doc.sections) {
+          expect(sec.heading.si.length).toBeGreaterThan(1);
+          expect(sec.heading.en.length).toBeGreaterThan(1);
+          expect(sec.paragraphs.length).toBeGreaterThan(0);
+        }
+      }
+
+      const billingDoc = bundle.documents.find((d) => d.id === 'subscription-payments-terms');
+      expect(billingDoc).toBeDefined();
+      if (!billingDoc) throw new Error('Expected subscription-payments-terms document');
+      const billingEnText = billingDoc.sections
+        .flatMap((s) => [
+          s.heading.en,
+          ...s.paragraphs.map((p) => p.en),
+          ...(s.bullets || []).map((b) => b.en),
+        ])
+        .join(' ');
+      expect(billingEnText).toContain('2,490');
+      expect(billingEnText).toContain('4,990');
+      expect(billingEnText).toContain('9,990');
+      expect(billingEnText).toContain('19,990');
+      expect(billingEnText).toContain('USD 19');
+      expect(billingEnText).toContain('USD 39');
+      expect(billingEnText).toContain('USD 79');
+      expect(billingEnText).toContain('USD 199');
+      expect(billingEnText).toContain('30');
+      expect(billingEnText).toContain('15%');
+      expect(billingEnText).toContain('7');
+      expect(billingEnText).toContain('90');
+    });
+
+    it('integrates Legal Center into Settings, Landing Footer, Service Worker, Public Routes, and Unchecked Registration Checkboxes', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const sw = readFileSync(resolve(WEB_ROOT, 'public/sw.js'), 'utf8');
+
+      // Service worker & script inclusion
+      expect(sw).toContain("'/legal-center-data.js'");
+      expect(html).toContain('<script src="/legal-center-data.js"></script>');
+
+      // Public unauthenticated routes & aliases
+      for (const route of ['legal', 'privacy-policy', 'terms', 'account-deletion', 'cookie-notice']) {
+        expect(html).toContain(`'${route}'`);
+      }
+      expect(html).toContain('function normalizePublicLegalRoute(');
+      expect(html).toContain("normalizePublicLegalRoute(pathname)");
+
+      // Settings desktop/mobile tab integration
+      expect(html).toContain('<option value="legal"');
+      expect(html).toContain('data-tab="legal"');
+      expect(html).toContain('id="orgTab_legal"');
+      expect(html).toContain('id="orgLegalCenterMount"');
+
+      // Honest sole-owner branding & email in Landing Footer & Billing Support
+      expect(html).toContain('sadewbagya58@gmail.com');
+      expect(html).toContain('Individual / Sole Owner (Unregistered)');
+      expect(html).not.toContain('NexStock Universal Retail Technologies');
+
+      // Registration & staff invitation legal checkboxes (unchecked by default + modal preview preserving form state)
+      expect(html).toContain('id="signupLegalAccept"');
+      expect(html).not.toContain('id="signupLegalAccept" checked');
+      expect(html).toContain('id="acceptInvLegalAccept"');
+      expect(html).not.toContain('id="acceptInvLegalAccept" checked');
+      expect(html).toContain("openLegalDocumentModal('terms-of-service')");
+      expect(html).toContain("openLegalDocumentModal('privacy-policy')");
+      expect(html).toContain('if (!legalAccepted)');
+      expect(html).toContain('if (!invLegalAccepted)');
+      expect(html).toContain('acceptedLegal');
+
+      // Deletion & consent re-acceptance flows
+      expect(html).toContain('POST');
+      expect(html).toContain('/v1/legal/deletion-requests');
+      expect(html).toContain('/v1/legal/consents');
+      expect(html).toContain('id="legalDeletionScope"');
+      expect(html).toContain('id="legalDeletionAck"');
+
+      // Web Cookie & Storage honesty: zero cookie tracking writes or GA/Mixpanel pixels
+      expect(html).not.toMatch(/document\.cookie\s*=/);
+      expect(html).not.toContain('googletagmanager.com');
+      expect(html).not.toContain('connect.facebook.net');
+    });
+
+    it('renders interactive Legal Center Overview, switches Sinhala/English instantaneously, and opens Documents in sandboxed DOM', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const legalJs = readFileSync(resolve(WEB_ROOT, 'public/legal-center-data.js'), 'utf8');
+
+      // Extract legal center script slice & minimal runtime helpers cleanly
+      const engineStart = html.indexOf('// LEGAL & COMPLIANCE CENTER ENGINE');
+      const engineEnd = html.indexOf('window.renderBusinessReportsView = renderBusinessReportsView;');
+      expect(engineStart).toBeGreaterThan(-1);
+      expect(engineEnd).toBeGreaterThan(engineStart);
+      const engineCode = html.slice(engineStart, engineEnd);
+
+      const mainContainer = { innerHTML: '' };
+      const elements: Record<string, unknown> = {
+        mainContainer,
+        orgLegalCenterMount: null,
+        legalModalReaderRoot: null,
+      };
+      const localStore = new Map<string, string>();
+
+      const sandbox: Record<string, unknown> & {
+        window: Record<string, unknown>;
+        renderLegalCenterView?: (docId: string | null) => void;
+        setLegalLanguage?: (lang: string) => void;
+        selectLegalDocument?: (docId: string | null) => void;
+      } = {
+        window: {
+          scrollTo: () => {},
+        },
+        document: {
+          getElementById: (id: string) => elements[id] || null,
+          createElement: () => ({ id: '', className: '', innerHTML: '', remove: () => {} }),
+        },
+        localStorage: {
+          getItem: (k: string) => localStore.get(k) ?? null,
+          setItem: (k: string, v: string) => localStore.set(k, String(v)),
+        },
+        navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14)' },
+        PUBLIC_LEGAL_VIEWS: ['legal', 'privacy-policy', 'terms', 'account-deletion', 'cookie-notice'],
+        AUTH_VIEWS: ['welcome', 'login', 'signup', 'legal', 'privacy-policy', 'terms', 'account-deletion', 'cookie-notice'],
+        state: {
+          legalLanguage: 'si',
+          legalSelectedDocId: null,
+          activeView: 'legal',
+          token: '',
+          tenantId: '',
+          legalDeletionRequests: [],
+        },
+        escapeHtml: (s: unknown) =>
+          String(s ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;'),
+        openModal: () => {},
+        showToast: () => {},
+        apiFetch: async () => ({ items: [] }),
+        renderView: () => {},
+      };
+      sandbox.globalThis = sandbox;
+      sandbox.window.NEXSTOCK_LEGAL_CENTER = undefined;
+      vm.runInNewContext(legalJs, sandbox);
+      sandbox.window.NEXSTOCK_LEGAL_CENTER = sandbox.NEXSTOCK_LEGAL_CENTER;
+      vm.runInNewContext(engineCode, sandbox);
+
+      // 1. Default render in Sinhala (si) lists all 15 cards & sole owner identity
+      sandbox.renderLegalCenterView?.(null);
+      expect(mainContainer.innerHTML).toContain('NexStock නීතිමය ලේඛන');
+      expect(mainContainer.innerHTML).toContain('sadewbagya58@gmail.com');
+      expect((mainContainer.innerHTML.match(/data-legal-doc="/g) || []).length).toBe(15);
+
+      // 2. Toggle to English updates immediately in memory & persists preference
+      sandbox.setLegalLanguage?.('en');
+      expect(localStore.get('nexstock_legal_lang')).toBe('en');
+      expect(mainContainer.innerHTML).toContain('NexStock Legal Policies, Privacy & Platform Disclosures');
+
+      // 3. Open Account Deletion doc as public user
+      sandbox.selectLegalDocument?.('account-deletion');
+      expect(mainContainer.innerHTML).toContain('Submit an Account or Business Deletion Request');
+      expect(mainContainer.innerHTML).toContain('Sign In to Request In-App');
+
+      // 4. Switch back to Sinhala on open Account Deletion document
+      sandbox.setLegalLanguage?.('si');
+      expect(mainContainer.innerHTML).toContain('ගිණුම සහ දත්ත මකාදැමීමේ ඉල්ලීම්');
     });
   });
 });

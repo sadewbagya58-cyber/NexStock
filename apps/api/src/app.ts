@@ -5,6 +5,7 @@ import {
 } from '@fastify/type-provider-typebox';
 import {
   AcceptInvitationRequestSchema,
+  AccountDeletionRequestResponseSchema,
   AssignMemberRolesRequestSchema,
   AuthenticatedIdempotentHeadersSchema,
   AuthenticatedTenantHeadersSchema,
@@ -12,6 +13,12 @@ import {
   BranchResponseSchema,
   CategoryResponseSchema,
   ClosePosShiftRequestSchema,
+  CreateAccountDeletionRequestSchema,
+  DeletionRequestStatusSchema,
+  LegalConsentStatusResponseSchema,
+  ListAccountDeletionRequestsResponseSchema,
+  RecordLegalConsentsRequestSchema,
+  ReviewAccountDeletionRequestSchema,
   CreateBatchRequestSchema,
   CreateBranchRequestSchema,
   CreateCategoryRequestSchema,
@@ -416,6 +423,13 @@ import {
   validateStaffInvitation,
   validateStaffInvitationCode,
   verifySupabaseJwt,
+  cancelAccountDeletionRequest,
+  createAccountDeletionRequest,
+  getLegalConsentStatus,
+  listPlatformDeletionRequests,
+  listUserDeletionRequests,
+  recordUserLegalConsents,
+  reviewPlatformDeletionRequest,
 } from './modules/iam/index.js';
 import {
   createBatch,
@@ -1342,6 +1356,204 @@ export async function buildApp(
         request.body,
         traceId,
         request.ip,
+      );
+      return reply.send(result);
+    },
+  );
+
+  // ==========================================================================
+  // Legal & Compliance Center Endpoints (Consents & Account/Workspace Deletion)
+  // ==========================================================================
+
+  app.get(
+    '/v1/legal/consents',
+    {
+      schema: {
+        headers: Type.Object(
+          {
+            authorization: Type.Optional(Type.String()),
+          },
+          { additionalProperties: true },
+        ),
+        response: {
+          200: LegalConsentStatusResponseSchema,
+          401: ProblemDetailsSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      const result = await getLegalConsentStatus(
+        options.db,
+        principal.userId,
+        String(request.id),
+      );
+      return reply.send(result);
+    },
+  );
+
+  app.post(
+    '/v1/legal/consents',
+    {
+      schema: {
+        headers: Type.Object(
+          {
+            authorization: Type.Optional(Type.String()),
+            'x-tenant-id': Type.Optional(UuidSchema),
+          },
+          { additionalProperties: true },
+        ),
+        body: RecordLegalConsentsRequestSchema,
+        response: {
+          200: LegalConsentStatusResponseSchema,
+          400: ProblemDetailsSchema,
+          401: ProblemDetailsSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      const tenantIdHeader =
+        typeof request.headers['x-tenant-id'] === 'string'
+          ? request.headers['x-tenant-id']
+          : undefined;
+      const userAgentHeader =
+        typeof request.headers['user-agent'] === 'string'
+          ? request.headers['user-agent']
+          : undefined;
+      const result = await recordUserLegalConsents(
+        options.db,
+        principal.userId,
+        request.body,
+        String(request.id),
+        tenantIdHeader,
+        userAgentHeader,
+      );
+      return reply.send(result);
+    },
+  );
+
+  app.get(
+    '/v1/legal/deletion-requests',
+    {
+      schema: {
+        headers: Type.Object(
+          {
+            authorization: Type.Optional(Type.String()),
+            'x-tenant-id': Type.Optional(UuidSchema),
+          },
+          { additionalProperties: true },
+        ),
+        response: {
+          200: ListAccountDeletionRequestsResponseSchema,
+          401: ProblemDetailsSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      const tenantIdHeader =
+        typeof request.headers['x-tenant-id'] === 'string'
+          ? request.headers['x-tenant-id']
+          : undefined;
+      const result = await listUserDeletionRequests(
+        options.db,
+        principal.userId,
+        String(request.id),
+        tenantIdHeader,
+      );
+      return reply.send(result);
+    },
+  );
+
+  app.post(
+    '/v1/legal/deletion-requests',
+    {
+      schema: {
+        headers: Type.Object(
+          {
+            authorization: Type.Optional(Type.String()),
+            'x-tenant-id': Type.Optional(UuidSchema),
+          },
+          { additionalProperties: true },
+        ),
+        body: CreateAccountDeletionRequestSchema,
+        response: {
+          201: AccountDeletionRequestResponseSchema,
+          400: ProblemDetailsSchema,
+          401: ProblemDetailsSchema,
+          403: ProblemDetailsSchema,
+          404: ProblemDetailsSchema,
+          409: ProblemDetailsSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      const tenantIdHeader =
+        typeof request.headers['x-tenant-id'] === 'string'
+          ? request.headers['x-tenant-id']
+          : undefined;
+      const result = await createAccountDeletionRequest(
+        options.db,
+        principal.userId,
+        request.body,
+        String(request.id),
+        tenantIdHeader,
+      );
+      return reply.status(201).send(result);
+    },
+  );
+
+  app.post(
+    '/v1/legal/deletion-requests/:requestId/cancel',
+    {
+      schema: {
+        headers: Type.Object(
+          {
+            authorization: Type.Optional(Type.String()),
+          },
+          { additionalProperties: true },
+        ),
+        params: Type.Object(
+          { requestId: UuidSchema },
+          { additionalProperties: false },
+        ),
+        response: {
+          200: AccountDeletionRequestResponseSchema,
+          401: ProblemDetailsSchema,
+          404: ProblemDetailsSchema,
+          409: ProblemDetailsSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      const result = await cancelAccountDeletionRequest(
+        options.db,
+        principal.userId,
+        request.params.requestId,
+        String(request.id),
       );
       return reply.send(result);
     },
@@ -4727,6 +4939,73 @@ export async function buildApp(
         options.db,
         { userId: principal.userId, targetTenantId: request.query.tenantId, traceId: String(request.id), jwtAal: principal.aal, jwtAmr: principal.amr },
         (trx) => listPlatformAuditLogs(trx, request.query),
+      );
+    },
+  );
+
+  app.get(
+    '/v1/platform/legal/deletion-requests',
+    {
+      schema: {
+        headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
+        querystring: Type.Object(
+          {
+            status: Type.Optional(DeletionRequestStatusSchema),
+          },
+          { additionalProperties: false },
+        ),
+        response: {
+          200: ListAccountDeletionRequestsResponseSchema,
+          401: ProblemDetailsSchema,
+          403: ProblemDetailsSchema,
+        },
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
+      return withPlatformAdminTransaction(
+        options.db,
+        {
+          userId: principal.userId,
+          traceId: String(request.id),
+          allowedRoles: ['SUPER_ADMIN', 'SUPPORT_ADMIN'],
+          jwtAal: principal.aal,
+          jwtAmr: principal.amr,
+        },
+        (trx) => listPlatformDeletionRequests(trx, request.query.status),
+      );
+    },
+  );
+
+  app.patch(
+    '/v1/platform/legal/deletion-requests/:requestId',
+    {
+      schema: {
+        headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
+        params: Type.Object({ requestId: UuidSchema }, { additionalProperties: false }),
+        body: ReviewAccountDeletionRequestSchema,
+        response: {
+          200: AccountDeletionRequestResponseSchema,
+          401: ProblemDetailsSchema,
+          403: ProblemDetailsSchema,
+          404: ProblemDetailsSchema,
+          409: ProblemDetailsSchema,
+        },
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(request.headers.authorization, jwksProvider, jwtOptions);
+      return withPlatformAdminTransaction(
+        options.db,
+        {
+          userId: principal.userId,
+          traceId: String(request.id),
+          allowedRoles: ['SUPER_ADMIN', 'SUPPORT_ADMIN'],
+          requireMfaStepUp: true,
+          jwtAal: principal.aal,
+          jwtAmr: principal.amr,
+        },
+        (trx) => reviewPlatformDeletionRequest(trx, request.params.requestId, request.body),
       );
     },
   );
