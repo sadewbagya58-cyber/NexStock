@@ -315,11 +315,19 @@ describe('Phase 10.5-10.9 — Subscription Enforcement, Platform Super Admin, Bu
   });
 
   it('10.5 Deterministic 7-Day Grace Period -> Read-Only Mode Enforcement, Portal Reads, Notifications & Renewal Restoration', async () => {
+    // Ensure Tenant A is on STARTER before grace/renewal checks so Starter renewal pricing (2490) applies
+    const starterPlanRow = await harness.db
+      .selectFrom('subscription_plans')
+      .select(['id'])
+      .where('code', '=', 'STARTER')
+      .executeTakeFirstOrThrow();
+
     // 1. Set Tenant A period end to 2 days ago (within 7-day grace period)
     const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
     await harness.db
       .updateTable('tenant_subscriptions')
       .set({
+        plan_id: starterPlanRow.id,
         status: 'ACTIVE',
         current_period_start: new Date(Date.now() - 32 * 24 * 60 * 60 * 1000),
         current_period_end: twoDaysAgo,

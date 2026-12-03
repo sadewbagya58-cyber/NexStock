@@ -344,7 +344,7 @@ describe('Phase 5.0 — Authentication & Business Foundation Integration Suite',
       expect(tenantsBody.length).toBe(1);
       expect(tenantsBody[0].tenantId).toBe(body.tenant.id);
 
-      // 7. Verify GET /v1/subscriptions/entitlement returns active STARTER trial subscription
+      // 7. Verify GET /v1/subscriptions/entitlement returns active PROFESSIONAL trial subscription
       const subRes = await app.inject({
         method: 'GET',
         url: '/v1/subscriptions/entitlement',
@@ -355,9 +355,9 @@ describe('Phase 5.0 — Authentication & Business Foundation Integration Suite',
       });
       expect(subRes.statusCode).toBe(200);
       const subBody = subRes.json();
-      expect(subBody.planCode).toBe('STARTER');
+      expect(subBody.planCode).toBe('PROFESSIONAL');
       expect(subBody.status).toBe('TRIALING');
-      expect(subBody.limits.maxBranches).toBeGreaterThanOrEqual(1);
+      expect(subBody.limits.maxBranches).toBe(5);
 
       // 8. Verify domain endpoints (balances, products, registers) return HTTP 200 without Subscription 404
       const balancesRes = await app.inject({
@@ -746,7 +746,7 @@ describe('Phase 5.0 — Authentication & Business Foundation Integration Suite',
       expect(balancesRes.statusCode).toBe(200);
       expect(balancesRes.json().data).toEqual([]);
 
-      // Calling GET /v1/subscriptions/entitlement must return 200 with STARTER plan details
+      // Calling GET /v1/subscriptions/entitlement must return 200 with PROFESSIONAL plan details
       const entRes = await app.inject({
         method: 'GET',
         url: '/v1/subscriptions/entitlement',
@@ -758,7 +758,7 @@ describe('Phase 5.0 — Authentication & Business Foundation Integration Suite',
 
       expect(entRes.statusCode).toBe(200);
       const entBody = entRes.json();
-      expect(entBody.planCode).toBe('STARTER');
+      expect(entBody.planCode).toBe('PROFESSIONAL');
       expect(entBody.status).toBe('TRIALING');
     });
 

@@ -688,4 +688,266 @@ describe('Production QA Features — Notifications, Push, Admin PIN, Announcemen
     expect(excelRes.body).toContain('<Workbook');
     expect(excelRes.body).toContain("'=Organic Green Tea");
   });
+
+  it('QA-ANN-01/02, QA-ADMIN-03, QA-SUB-04: validates targeted announcements, push telemetry accuracy, admin limit queries, and Professional default trial', async () => {
+    const authB = { authorization: `Bearer ${ownerBToken}`, 'x-tenant-id': tenantBId };
+
+    // QA-ADMIN-03: Platform Admin analytics, plan history, and enterprise enquiries accept pagination limit cleanly
+    const [histRes, enqRes, analyticsLimitRes] = await Promise.all([
+      app.inject({
+        method: 'GET',
+        url: '/v1/platform/subscriptions/plans/history?limit=40',
+        headers: { authorization: `Bearer ${adminToken}` },
+      }),
+      app.inject({
+        method: 'GET',
+        url: '/v1/platform/subscriptions/enterprise-enquiries?limit=100&offset=0',
+        headers: { authorization: `Bearer ${adminToken}` },
+      }),
+      app.inject({
+        method: 'GET',
+        url: '/v1/platform/analytics/overview?limit=50',
+        headers: { authorization: `Bearer ${adminToken}` },
+      }),
+    ]);
+    expect(histRes.statusCode).toBe(200);
+    expect(enqRes.statusCode).toBe(200);
+    expect(analyticsLimitRes.statusCode).toBe(200);
+
+    // QA-ANN-01: Invalid non-UUID targetTenantIds rejected cleanly
+    const badPreview = await app.inject({
+      method: 'GET',
+      url: '/v1/platform/announcements/preview-recipients?scope=TARGETED&targetTenantIds=not-a-uuid',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(badPreview.statusCode).toBe(400);
+
+    const badPublish = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/announcements',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        scope: 'TARGETED',
+        title: 'Invalid Target ID',
+        message: 'Should fail UUID schema validation.',
+        severity: 'INFO',
+        targetTenantIds: ['not-a-uuid'],
+      },
+    });
+    expect(badPublish.statusCode).toBe(400);
+
+    // QA-ANN-01: Suspended / inactive target tenant is reported as ineligible and rejected rather than miscounted
+    const suspB = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/businesses/${tenantBId}/suspend`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { reason: 'QA targeting eligibility check' },
+    });
+    expect(suspB.statusCode).toBe(200);
+
+    const suspendedPreview = await app.inject({
+      method: 'GET',
+      url: `/v1/platform/announcements/preview-recipients?scope=TARGETED&targetTenantIds=${tenantBId}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(suspendedPreview.statusCode).toBe(200);
+    expect(suspendedPreview.json().recipientCount).toBe(0);
+    expect(suspendedPreview.json().ineligibleCount).toBe(1);
+    expect(suspendedPreview.json().ineligibleTenantNames.length).toBe(1);
+
+    const suspendedPublish = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/announcements',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        scope: 'TARGETED',
+        title: 'Targeted Suspended Tenant',
+        message: 'Should reject suspended target.',
+        severity: 'WARNING',
+        targetTenantIds: [tenantBId],
+      },
+    });
+    expect(suspendedPublish.statusCode).toBe(422);
+
+    // Mixed active (A) + suspended (B) must also be rejected clearly on targeted publish
+    const mixedPublish = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/announcements',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        scope: 'TARGETED',
+        title: 'Targeted Mixed Workspace',
+        message: 'Should fail on inactive Tenant B.',
+        severity: 'INFO',
+        targetTenantIds: [tenantAId, tenantBId],
+      },
+    });
+    expect(mixedPublish.statusCode).toBe(422);
+
+    // Restore Tenant B for remaining checks
+    const restB = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/businesses/${tenantBId}/restore`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { targetStatus: 'ACTIVE', reason: 'Restored after QA targeting check' },
+    });
+    expect(restB.statusCode).toBe(200);
+
+    // Valid targeted publish to Tenant A persists targetTenantIds cleanly and isolates Tenant B
+    const cleanTargetTitle = `Targeted QA Valid ${generateUuidV7().slice(0, 8)}`;
+    const cleanTargetPub = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/announcements',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        scope: 'TARGETED',
+        title: cleanTargetTitle,
+        message: 'Direct notice for Tenant A only.',
+        severity: 'INFO',
+        targetTenantIds: [tenantAId],
+      },
+    });
+    expect(cleanTargetPub.statusCode).toBe(201);
+    expect(cleanTargetPub.json().targetTenantIds).toEqual([tenantAId]);
+
+    // QA-ANN-02: Accurate Web Push telemetry reason across VAPID_NOT_CONFIGURED vs NO_REGISTERED_DEVICES
+    const prevVapidPub = process.env['VAPID_PUBLIC_KEY'];
+    const prevVapidPriv = process.env['VAPID_PRIVATE_KEY'];
+    delete process.env['VAPID_PUBLIC_KEY'];
+    delete process.env['VAPID_PRIVATE_KEY'];
+
+    const zeroDevUncfgGlobal = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/announcements',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        scope: 'GLOBAL',
+        title: `Global Zero Devices Uncfg ${generateUuidV7().slice(0, 8)}`,
+        message: 'Verifying accurate zero-device + unconfigured push telemetry.',
+        severity: 'INFO',
+      },
+    });
+    expect(zeroDevUncfgGlobal.statusCode).toBe(201);
+    expect(zeroDevUncfgGlobal.json().deliverySummary.inAppAudienceTenants).toBeGreaterThanOrEqual(2);
+    expect(zeroDevUncfgGlobal.json().deliverySummary.pushDelivered).toBe(0);
+    expect(zeroDevUncfgGlobal.json().deliverySummary.registeredDevicesCount).toBe(0);
+    expect(zeroDevUncfgGlobal.json().deliverySummary.webPushConfigured).toBe(false);
+    expect(zeroDevUncfgGlobal.json().deliverySummary.pushStatusReason).toBe('VAPID_NOT_CONFIGURED');
+
+    try {
+      process.env['VAPID_PUBLIC_KEY'] = 'BOr7fakePublicKeyMaterialForTest1234567890';
+      process.env['VAPID_PRIVATE_KEY'] = 'testPrivateKeyMaterial1234567890';
+      const zeroDevCfgGlobal = await app.inject({
+        method: 'POST',
+        url: '/v1/platform/announcements',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: {
+          scope: 'GLOBAL',
+          title: `Global Zero Devices Cfg ${generateUuidV7().slice(0, 8)}`,
+          message: 'Verifying accurate NO_REGISTERED_DEVICES when VAPID configured.',
+          severity: 'INFO',
+        },
+      });
+      expect(zeroDevCfgGlobal.statusCode).toBe(201);
+      expect(zeroDevCfgGlobal.json().deliverySummary.webPushConfigured).toBe(true);
+      expect(zeroDevCfgGlobal.json().deliverySummary.registeredDevicesCount).toBe(0);
+      expect(zeroDevCfgGlobal.json().deliverySummary.pushStatusReason).toBe('NO_REGISTERED_DEVICES');
+    } finally {
+      if (prevVapidPub === undefined) delete process.env['VAPID_PUBLIC_KEY'];
+      else process.env['VAPID_PUBLIC_KEY'] = prevVapidPub;
+      if (prevVapidPriv === undefined) delete process.env['VAPID_PRIVATE_KEY'];
+      else process.env['VAPID_PRIVATE_KEY'] = prevVapidPriv;
+    }
+
+    // Now register one push device on Tenant B (with VAPID env unset in test runner)
+    const qaDeviceEndpoint = `https://push.example.test/qa-device-${generateUuidV7()}`;
+    const regPushB = await app.inject({
+      method: 'POST',
+      url: '/v1/notifications/push/subscriptions',
+      headers: authB,
+      payload: {
+        endpoint: qaDeviceEndpoint,
+        keys: { p256dh: 'BOr7fakePublicKeyMaterialForTest1234567890', auth: 'testAuthSecret1234' },
+        platformSource: 'WEB',
+        deviceLabel: 'QA Push Device',
+      },
+    });
+    expect(regPushB.statusCode).toBe(201);
+
+    const uncfgGlobal = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/announcements',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        scope: 'GLOBAL',
+        title: `Global VAPID Unconfigured ${generateUuidV7().slice(0, 8)}`,
+        message: 'Verifying unconfigured VAPID telemetry distinction.',
+        severity: 'INFO',
+      },
+    });
+    expect(uncfgGlobal.statusCode).toBe(201);
+    expect(uncfgGlobal.json().deliverySummary.registeredDevicesCount).toBeGreaterThanOrEqual(1);
+    expect(uncfgGlobal.json().deliverySummary.webPushConfigured).toBe(false);
+    expect(uncfgGlobal.json().deliverySummary.pushSkippedUnconfigured).toBeGreaterThanOrEqual(1);
+    expect(uncfgGlobal.json().deliverySummary.pushStatusReason).toBe('VAPID_NOT_CONFIGURED');
+
+    await app.inject({
+      method: 'DELETE',
+      url: '/v1/notifications/push/subscriptions',
+      headers: authB,
+      payload: { endpoint: qaDeviceEndpoint },
+    });
+
+    // QA-SUB-04: Freshly onboarded free trial account starts on canonical PROFESSIONAL plan
+    const newOwnerSignup = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/signup',
+      payload: {
+        email: `pro_trial_${generateUuidV7()}@example.com`,
+        password: 'StrongPassword123!',
+        fullName: 'Professional Trial Owner',
+      },
+    });
+    expect(newOwnerSignup.statusCode).toBe(201);
+    const proToken = newOwnerSignup.json().token as string;
+    const proOnboard = await app.inject({
+      method: 'POST',
+      url: '/v1/org/onboard',
+      headers: { authorization: `Bearer ${proToken}` },
+      payload: {
+        businessName: 'Pro Trial Store',
+        businessType: 'RETAIL',
+        currency: 'LKR',
+        firstBranchName: 'Main Branch',
+        firstBranchCode: 'PRO-01',
+        countryCode: 'LK',
+      },
+    });
+    expect(proOnboard.statusCode).toBe(201);
+    const proTenantId = proOnboard.json().tenant.id as string;
+
+    const proEnt = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/entitlement',
+      headers: { authorization: `Bearer ${proToken}`, 'x-tenant-id': proTenantId },
+    });
+    expect(proEnt.statusCode).toBe(200);
+    expect(proEnt.json().planCode).toBe('PROFESSIONAL');
+    expect(proEnt.json().planName).toBe('Professional');
+    expect(proEnt.json().status).toBe('TRIALING');
+    expect(proEnt.json().limits.maxBranches).toBe(5);
+    expect(proEnt.json().features.batchTracking).toBe(true);
+    expect(proEnt.json().features.desktopOfflinePos).toBe(true);
+
+    const hiddenCatalog = await app.inject({
+      method: 'GET',
+      url: '/v1/subscriptions/plans?includeHidden=true',
+    });
+    expect(hiddenCatalog.statusCode).toBe(200);
+    const proCatalogPlan = (hiddenCatalog.json().items as Array<{ code: string; name: string }>).find(
+      (p) => p.code === 'PROFESSIONAL',
+    );
+    expect(proCatalogPlan).toBeDefined();
+    expect(proCatalogPlan?.name).toBe('Professional');
+  });
 });

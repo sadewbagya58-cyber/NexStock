@@ -398,9 +398,9 @@ export async function onboardBusinessAtomic(
         })
         .execute();
 
-      // 9. Provision Subscription Plan (STARTER, 30-day no-card free trial)
+      // 9. Provision Subscription Plan (PROFESSIONAL, 30-day no-card free trial)
       await provisionTenantSubscription(trx, {
-        planCode: 'STARTER',
+        planCode: 'PROFESSIONAL',
         status: 'TRIALING',
         trialDays: 30,
       });

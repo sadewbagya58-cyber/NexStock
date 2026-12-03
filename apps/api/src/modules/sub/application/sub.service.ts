@@ -457,16 +457,19 @@ export async function getTenantSubscriptionEntitlement(
       .executeTakeFirst();
 
     if (tenant) {
-      const starterPlan = await trx.db
+      const candidatePlans = await trx.db
         .selectFrom('subscription_plans')
-        .select(['id', 'trial_days'])
-        .where('code', '=', 'STARTER')
+        .select(['id', 'code', 'trial_days'])
+        .where('code', 'in', ['PROFESSIONAL', 'STARTER'])
         .where('is_active', '=', true)
-        .executeTakeFirst();
+        .execute();
+      const defaultTrialPlan =
+        candidatePlans.find((p) => p.code === 'PROFESSIONAL') ??
+        candidatePlans.find((p) => p.code === 'STARTER');
 
-      if (starterPlan) {
+      if (defaultTrialPlan) {
         const now = new Date();
-        const trialDays = starterPlan.trial_days ?? 30;
+        const trialDays = defaultTrialPlan.trial_days ?? 30;
         const tenantCreatedAt = tenant.created_at
           ? new Date(tenant.created_at)
           : now;
@@ -483,7 +486,7 @@ export async function getTenantSubscriptionEntitlement(
           .values({
             id: generateUuidV7(),
             tenant_id: trx.tenantId,
-            plan_id: starterPlan.id,
+            plan_id: defaultTrialPlan.id,
             billing_mode: 'ADMIN_PROVISIONED',
             provider_code: 'MANUAL_ADMIN',
             billing_cycle: 'MONTHLY',
@@ -499,7 +502,7 @@ export async function getTenantSubscriptionEntitlement(
           })
           .onConflict((oc) =>
             oc.column('tenant_id').doUpdateSet({
-              plan_id: starterPlan.id,
+              plan_id: defaultTrialPlan.id,
               status: 'TRIALING',
               trial_ends_at: trialEndsAt,
               current_period_start: now,

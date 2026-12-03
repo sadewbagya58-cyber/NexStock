@@ -306,6 +306,9 @@ export async function dispatchPushDeliveryForTenantIds(
   readonly pushDelivered: number;
   readonly pushFailed: number;
   readonly pushSkippedUnconfigured: number;
+  readonly registeredDevicesCount: number;
+  readonly webPushConfigured: boolean;
+  readonly pushStatusReason: string;
 }> {
   const uniqueTenantIds = Array.from(new Set(params.tenantIds));
   if (uniqueTenantIds.length === 0) {
@@ -315,6 +318,9 @@ export async function dispatchPushDeliveryForTenantIds(
       pushDelivered: 0,
       pushFailed: 0,
       pushSkippedUnconfigured: 0,
+      registeredDevicesCount: 0,
+      webPushConfigured: Boolean(getVapidRuntimeConfig()),
+      pushStatusReason: 'NO_ACTIVE_AUDIENCE',
     };
   }
 
@@ -415,6 +421,9 @@ export async function dispatchPushDeliveryForTenantIds(
       pushDelivered: 0,
       pushFailed: 0,
       pushSkippedUnconfigured: 0,
+      registeredDevicesCount: 0,
+      webPushConfigured: Boolean(vapidConfig),
+      pushStatusReason: vapidConfig ? 'NO_REGISTERED_DEVICES' : 'VAPID_NOT_CONFIGURED',
     };
   }
 
@@ -495,12 +504,26 @@ export async function dispatchPushDeliveryForTenantIds(
       .catch(() => undefined);
   }
 
+  const pushStatusReason =
+    pushSkippedUnconfigured > 0 && pushDelivered === 0 && pushFailed === 0
+      ? 'VAPID_NOT_CONFIGURED'
+      : pushDelivered > 0 && pushFailed === 0
+        ? 'DELIVERED'
+        : pushDelivered > 0 && pushFailed > 0
+          ? 'PARTIAL_FAILURE'
+          : pushFailed > 0
+            ? 'DELIVERY_FAILED'
+            : 'NO_REGISTERED_DEVICES';
+
   return {
     inAppAudienceTenants: uniqueTenantIds.length,
     pushAttempted,
     pushDelivered,
     pushFailed,
     pushSkippedUnconfigured,
+    registeredDevicesCount: targets.length,
+    webPushConfigured: Boolean(vapidConfig),
+    pushStatusReason,
   };
 }
 
@@ -832,11 +855,24 @@ export async function markAllUnifiedNotificationsRead(
 // Platform Super Admin Global & Targeted Announcements (FR-ADMIN-01)
 // ============================================================================
 
-async function resolveActiveAudienceTenantIds(
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const ELIGIBLE_ANNOUNCEMENT_SUB_STATUSES = new Set([
+  'TRIALING',
+  'ACTIVE',
+  'GRACE_PERIOD',
+  'READ_ONLY',
+]);
+
+async function resolveAudienceDetails(
   trx: TenantTransactionContext,
   scope: AnnouncementScope,
   targetTenantIds?: readonly string[] | undefined,
-): Promise<string[]> {
+): Promise<{
+  readonly eligibleIds: string[];
+  readonly ineligibleNames: string[];
+}> {
   if (scope === 'GLOBAL') {
     const activeRows = await trx.db
       .selectFrom('tenants as t')
@@ -850,11 +886,13 @@ async function resolveActiveAudienceTenantIds(
         ]),
       )
       .execute();
-    return activeRows.map((r) => r.id);
+    return { eligibleIds: activeRows.map((r) => r.id), ineligibleNames: [] };
   }
 
-  const cleanTargets = Array.from(new Set(targetTenantIds ?? []));
-  if (cleanTargets.length === 0) {
+  const rawTargets = Array.from(
+    new Set((targetTenantIds ?? []).map((v) => String(v || '').trim()).filter(Boolean)),
+  );
+  if (rawTargets.length === 0) {
     throw new AppError({
       statusCode: 400,
       errorCode: 'ERR_VALIDATION_FAILED',
@@ -863,13 +901,24 @@ async function resolveActiveAudienceTenantIds(
     });
   }
 
-  const validRows = await trx.db
-    .selectFrom('tenants')
-    .select(['id'])
-    .where('id', 'in', cleanTargets)
+  const invalidUuid = rawTargets.find((id) => !UUID_PATTERN.test(id));
+  if (invalidUuid) {
+    throw new AppError({
+      statusCode: 400,
+      errorCode: 'ERR_VALIDATION_FAILED',
+      title: 'Invalid Target Tenant ID',
+      detail: `Target business identifier "${invalidUuid}" is not a valid tenant UUID.`,
+    });
+  }
+
+  const matchedRows = await trx.db
+    .selectFrom('tenants as t')
+    .leftJoin('tenant_subscriptions as ts', 'ts.tenant_id', 't.id')
+    .select(['t.id', 't.legal_name', 't.status as tenant_status', 'ts.status as sub_status'])
+    .where('t.id', 'in', rawTargets)
     .execute();
 
-  if (validRows.length !== cleanTargets.length) {
+  if (matchedRows.length !== rawTargets.length) {
     throw new AppError({
       statusCode: 404,
       errorCode: 'ERR_NOT_FOUND',
@@ -878,7 +927,20 @@ async function resolveActiveAudienceTenantIds(
     });
   }
 
-  return validRows.map((r) => r.id);
+  const eligibleIds: string[] = [];
+  const ineligibleNames: string[] = [];
+  for (const row of matchedRows) {
+    const isTenantActive = row.tenant_status !== 'SUSPENDED';
+    const isSubEligible =
+      !row.sub_status || ELIGIBLE_ANNOUNCEMENT_SUB_STATUSES.has(row.sub_status);
+    if (isTenantActive && isSubEligible) {
+      eligibleIds.push(row.id);
+    } else {
+      ineligibleNames.push(row.legal_name);
+    }
+  }
+
+  return { eligibleIds, ineligibleNames };
 }
 
 export async function previewPlatformAnnouncementRecipients(
@@ -886,27 +948,41 @@ export async function previewPlatformAnnouncementRecipients(
   scope: AnnouncementScope,
   targetTenantIds?: readonly string[] | undefined,
 ): Promise<PreviewAnnouncementRecipientsResponse> {
-  const audienceIds =
-    scope === 'TARGETED' && (!targetTenantIds || targetTenantIds.length === 0)
-      ? []
-      : await resolveActiveAudienceTenantIds(trx, scope, targetTenantIds);
+  const cleanTargets = (targetTenantIds ?? [])
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  const { eligibleIds, ineligibleNames } =
+    scope === 'TARGETED' && cleanTargets.length === 0
+      ? { eligibleIds: [], ineligibleNames: [] }
+      : await resolveAudienceDetails(trx, scope, cleanTargets);
 
   let deviceCount = 0;
-  if (audienceIds.length > 0) {
+  if (eligibleIds.length > 0) {
     const devRow = await trx.db
       .selectFrom('device_push_subscriptions')
       .select(({ fn }) => fn.countAll<string>().as('cnt'))
-      .where('tenant_id', 'in', audienceIds)
+      .where('tenant_id', 'in', eligibleIds)
       .where('status', '=', 'ACTIVE')
       .where('permission_state', '=', 'GRANTED')
       .executeTakeFirst();
     deviceCount = Number(devRow?.cnt ?? 0);
   }
 
+  const webPushConfigured = Boolean(getVapidRuntimeConfig());
+  const pushStatusReason = !webPushConfigured
+    ? 'VAPID_NOT_CONFIGURED'
+    : deviceCount === 0
+      ? 'NO_REGISTERED_DEVICES'
+      : 'READY';
+
   return {
     scope,
-    recipientCount: audienceIds.length,
+    recipientCount: eligibleIds.length,
     eligibleDeviceSubscriptionsCount: deviceCount,
+    ineligibleCount: ineligibleNames.length,
+    ineligibleTenantNames: ineligibleNames,
+    webPushConfigured,
+    pushStatusReason,
   };
 }
 
@@ -917,11 +993,19 @@ export async function createPlatformAnnouncement(
   const title = input.title.trim();
   const message = input.message.trim();
   const severity: SubscriptionNotificationSeverity = input.severity ?? 'INFO';
-  const audienceIds = await resolveActiveAudienceTenantIds(
+  const { eligibleIds: audienceIds, ineligibleNames } = await resolveAudienceDetails(
     trx,
     input.scope,
     input.targetTenantIds,
   );
+  if (input.scope === 'TARGETED' && ineligibleNames.length > 0) {
+    throw new AppError({
+      statusCode: 422,
+      errorCode: 'ERR_VALIDATION_FAILED',
+      title: 'Ineligible Target Business Selected',
+      detail: `Selected business workspace(s) are inactive or ineligible: ${ineligibleNames.join(', ')}. Deselect inactive businesses before publishing.`,
+    });
+  }
 
   const now = new Date();
   const announcementId = generateUuidV7();

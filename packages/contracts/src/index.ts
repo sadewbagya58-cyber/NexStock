@@ -7331,6 +7331,7 @@ export const PlatformAnalyticsQuerySchema = Type.Object(
     endDate: Type.Optional(DateOnlyStringSchema),
     planCode: Type.Optional(SubscriptionPlanCodeSchema),
     status: Type.Optional(SubscriptionStatusSchema),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
   },
   { additionalProperties: false },
 );
@@ -7999,6 +8000,9 @@ export const PlatformAnnouncementResponseSchema = Type.Object({
       pushDelivered: Type.Integer({ minimum: 0 }),
       pushFailed: Type.Integer({ minimum: 0 }),
       pushSkippedUnconfigured: Type.Integer({ minimum: 0 }),
+      registeredDevicesCount: Type.Optional(Type.Integer({ minimum: 0 })),
+      webPushConfigured: Type.Optional(Type.Boolean()),
+      pushStatusReason: Type.Optional(Type.String()),
     }),
   ),
 });
@@ -8010,6 +8014,10 @@ export const PreviewAnnouncementRecipientsResponseSchema = Type.Object({
   scope: AnnouncementScopeSchema,
   recipientCount: Type.Integer({ minimum: 0 }),
   eligibleDeviceSubscriptionsCount: Type.Integer({ minimum: 0 }),
+  ineligibleCount: Type.Optional(Type.Integer({ minimum: 0 })),
+  ineligibleTenantNames: Type.Optional(Type.Array(Type.String())),
+  webPushConfigured: Type.Optional(Type.Boolean()),
+  pushStatusReason: Type.Optional(Type.String()),
 });
 export type PreviewAnnouncementRecipientsResponse = Static<
   typeof PreviewAnnouncementRecipientsResponseSchema

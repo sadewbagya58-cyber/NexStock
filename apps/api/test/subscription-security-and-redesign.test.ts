@@ -168,7 +168,7 @@ describe('Subscription Redesign, Security Hardening, Concurrency Quotas & Grandf
     expect(selfUpgradeRes.statusCode).toBe(403);
     expect(selfUpgradeRes.json().errorCode).toBe('SUB_PLATFORM_ADMIN_REQUIRED');
 
-    // Confirm plan remained STARTER
+    // Confirm plan remained PROFESSIONAL (trial default)
     const entCheck = await app.inject({
       method: 'GET',
       url: '/v1/subscriptions/entitlement',
@@ -178,7 +178,7 @@ describe('Subscription Redesign, Security Hardening, Concurrency Quotas & Grandf
       },
     });
     expect(entCheck.statusCode).toBe(200);
-    expect(entCheck.json().planCode).toBe('STARTER');
+    expect(entCheck.json().planCode).toBe('PROFESSIONAL');
     expect(entCheck.json().allowAdminOverride).toBe(false);
 
     // 2. Tenant Owner cannot self-issue arbitrary invoices or mark open invoices PAID
@@ -436,7 +436,17 @@ describe('Subscription Redesign, Security Hardening, Concurrency Quotas & Grandf
   });
 
   it('prevents concurrent race-condition quota bypasses (registers, invites, branches), enforces unified storage quota, and preserves grandfathering', async () => {
-    // Use USD tenant (currently STARTER TRIALING: maxBranches=1, maxRegisters=2 [1 default created], maxUsers=3 [1 owner], maxStorageMb=2048)
+    // Assign USD tenant to STARTER TRIALING (maxBranches=1, maxRegisters=2 [1 default created], maxUsers=3 [1 owner], maxStorageMb=2048) to verify Starter quota race bounds
+    const assignStarterUsd = await app.inject({
+      method: 'PATCH',
+      url: '/v1/subscriptions/lifecycle',
+      headers: {
+        authorization: `Bearer ${platformAdminToken}`,
+        'x-tenant-id': tenantUsdId,
+      },
+      payload: { planCode: 'STARTER', status: 'TRIALING', allowAdminOverride: false },
+    });
+    expect(assignStarterUsd.statusCode).toBe(200);
     // 1. Concurrent POS Register race: 1 default exists, max=2 -> 3 concurrent creates yield at most 1 success!
     const regAttempts = await Promise.all(
       [1, 2, 3].map((idx) =>

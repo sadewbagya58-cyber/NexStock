@@ -5183,7 +5183,13 @@ export async function buildApp(
     {
       schema: {
         headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
-        querystring: Type.Object({ planCode: Type.Optional(SubscriptionPlanCodeSchema) }, { additionalProperties: false }),
+        querystring: Type.Object(
+          {
+            planCode: Type.Optional(SubscriptionPlanCodeSchema),
+            limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+          },
+          { additionalProperties: false },
+        ),
       },
     },
     async (request) => {
@@ -5191,7 +5197,7 @@ export async function buildApp(
       return withPlatformAdminTransaction(
         options.db,
         { userId: principal.userId, traceId: String(request.id), requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
-        async (trx) => ({ items: await listPlatformPlanConfigHistory(trx, request.query.planCode) }),
+        async (trx) => ({ items: await listPlatformPlanConfigHistory(trx, request.query.planCode, request.query.limit) }),
       );
     },
   );
@@ -5388,6 +5394,15 @@ export async function buildApp(
     {
       schema: {
         headers: Type.Object({ authorization: Type.Optional(Type.String()) }, { additionalProperties: true }),
+        querystring: Type.Object(
+          {
+            limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+            offset: Type.Optional(Type.Integer({ minimum: 0 })),
+            status: Type.Optional(Type.String({ maxLength: 40 })),
+            search: Type.Optional(Type.String({ maxLength: 160 })),
+          },
+          { additionalProperties: false },
+        ),
       },
     },
     async (request) => {
@@ -5395,7 +5410,12 @@ export async function buildApp(
       return withPlatformAdminTransaction(
         options.db,
         { userId: principal.userId, traceId: String(request.id), allowedRoles: ['SUPER_ADMIN', 'BILLING_ADMIN', 'SUPPORT_ADMIN'], requirePinStepUp: true, jwtAal: principal.aal, jwtAmr: principal.amr },
-        async (trx) => ({ items: await listPlatformEnterpriseEnquiries(trx) }),
+        async (trx) => {
+          const all = await listPlatformEnterpriseEnquiries(trx);
+          const off = Math.max(0, request.query.offset ?? 0);
+          const lim = Math.min(200, Math.max(1, request.query.limit ?? 100));
+          return { items: all.slice(off, off + lim) };
+        },
       );
     },
   );

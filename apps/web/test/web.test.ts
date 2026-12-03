@@ -4051,13 +4051,12 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
     it('Workstream D, E, F, G, H: verifies checkout summary modal, quote features, Settings UX, country propagation & landing accuracy', () => {
       const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
 
-      // Workstream D: Enhanced Checkout Summary & Platform Admin Payment review
-      expect(html).toContain('Plan Checkout Summary &amp; Bank Transfer');
+      // Workstream D: Enhanced Dedicated Checkout Summary & Platform Admin Payment review
+      expect(html).toContain('Subscription Checkout');
       expect(html).toContain('id="subPayInlineError"');
-      expect(html).toContain('Back to Plan Selection');
+      expect(html).toContain('Back to Plans');
       expect(html).toContain('function validateSubPayProofFile(');
-      expect(html).toContain('Preparing Checkout...');
-      expect(html).toContain('Preparing Add-On...');
+      expect(html).toContain('Opening Checkout...');
       expect(html).toContain('MARK_UNDER_REVIEW');
       expect(html).toContain('function confirmApprovePaPayment(');
 
@@ -4376,6 +4375,40 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(sandbox.neutralizeReportFormulaCell?.('@SUM')).toBe("'@SUM");
       expect(sandbox.neutralizeReportFormulaCell?.('Safe Store')).toBe('Safe Store');
       expect(sandbox.csvQuoteCell?.('=1+1')).toBe('"\'=1+1"');
+    });
+  });
+
+  // ============================================================================
+  // CONSOLIDATED QA FIXES: TARGETED ANNOUNCEMENTS, CHECKOUT ROUTE, PROOF VIEWER & PRO TRIAL
+  // ============================================================================
+  describe('28. Consolidated QA Fixes: Targeted UUID Mapping, Dedicated Checkout, Proof Viewer & Professional Trial', () => {
+    it('implements canonical tenantId announcement mapping, push telemetry, dedicated checkout route, proof modal & Current Plan clarity', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // QA-ANN-01 & QA-ANN-02
+      expect(html).toContain('function formatPaAnnouncementPushSummary(');
+      expect(html).toContain('function setPaAnnouncementScope(');
+      expect(html).toContain('b.tenantId');
+      expect(html).toContain("b.tenantStatus !== 'SUSPENDED'");
+      expect(html).toContain('paAnnSelectedCountLabel');
+
+      // QA-SUB-01 & QA-SUB-02
+      expect(html).toContain("'subscription-checkout'");
+      expect(html).toContain('async function renderSubscriptionCheckoutView(');
+      expect(html).toContain('function goBackToSubscriptionPlans(');
+      expect(html).toContain('async function switchCheckoutBillingCycle(');
+      expect(html).toContain('function openPendingPaymentStatusModal(');
+      expect(html).toContain('handleBrowserRouteSync');
+      expect(html).toContain('pushHistory: true');
+      expect(html).toContain('subProofBusyMap');
+      expect(html).toContain('AbortController');
+
+      // QA-SUB-03 & QA-SUB-04
+      expect(html).toContain('/v1/subscriptions/plans?includeHidden=true');
+      expect(html).toContain("planCode = 'PROFESSIONAL'");
+      expect(html).toContain('id="subHeroCurrentPlanBadge"');
+      expect(html).toContain('Scheduled Next Cycle');
+      expect(html).toContain('Pending Verification');
     });
   });
 });

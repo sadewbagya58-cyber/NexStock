@@ -541,7 +541,7 @@ export async function startTenantFreeTrial(
     });
   }
 
-  const targetCode = input.planCode ?? 'STARTER';
+  const targetCode = input.planCode ?? 'PROFESSIONAL';
   const plan = await trx.db
     .selectFrom('subscription_plans')
     .select(['id', 'code', 'name', 'trial_days'])
@@ -2161,12 +2161,14 @@ export async function updatePlatformPlanConfig(
 export async function listPlatformPlanConfigHistory(
   trx: TenantTransactionContext,
   planCode?: string,
+  limit = 100,
 ) {
   let q = trx.db.selectFrom('subscription_plan_config_history').selectAll();
   if (planCode) {
     q = q.where('plan_code', '=', planCode.toUpperCase());
   }
-  const rows = await q.orderBy('created_at', 'desc').limit(100).execute();
+  const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100));
+  const rows = await q.orderBy('created_at', 'desc').limit(safeLimit).execute();
   return rows.map((r) => ({
     id: r.id,
     planCode: r.plan_code,

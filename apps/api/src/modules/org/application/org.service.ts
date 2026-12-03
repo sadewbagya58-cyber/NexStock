@@ -116,7 +116,7 @@ export async function onboardTenantOrganization(
   const defaultTimezone = input.defaultTimezone ?? 'UTC';
   const countryCode = (input.countryCode ?? 'US').trim().toUpperCase();
   const initialStatus = input.initialStatus ?? 'TRIALING';
-  const planCode = input.planCode ?? 'STARTER';
+  const planCode = input.planCode ?? 'PROFESSIONAL';
 
   await trx.db
     .insertInto('tenants')

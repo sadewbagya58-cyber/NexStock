@@ -704,6 +704,13 @@ export function loadNotificationsPushAdminPinAndAnnouncementsMigrationSql(): str
   return sqlText;
 }
 
+export function loadProfessionalTrialDefaultAndRepairMigrationSql(): string {
+  const filename = '0040_professional_trial_default_and_repair.sql';
+  const sqlText = readFileSync(resolve(migrationsDir, filename), 'utf-8');
+  assertPostgresMigrationSqlCompatible(sqlText, filename);
+  return sqlText;
+}
+
 export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[] {
   return [
     {
@@ -978,6 +985,13 @@ export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[]
       name: '0039_notifications_push_admin_pin_and_announcements',
       filename: '0039_notifications_push_admin_pin_and_announcements.sql',
       sql: loadNotificationsPushAdminPinAndAnnouncementsMigrationSql(),
+    },
+    {
+      dialect: 'postgres',
+      version: 40,
+      name: '0040_professional_trial_default_and_repair',
+      filename: '0040_professional_trial_default_and_repair.sql',
+      sql: loadProfessionalTrialDefaultAndRepairMigrationSql(),
     },
   ];
 }

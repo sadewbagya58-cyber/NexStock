@@ -293,8 +293,8 @@ describe('Phase 10.1-10.4 — SaaS Subscription Plans, Entitlements, Lifecycle &
     });
     expect(entRes.statusCode).toBe(200);
     expect(entRes.json().status).toBe('TRIALING');
-    expect(entRes.json().planCode).toBe('STARTER');
-    expect(entRes.json().limits.maxBranches).toBe(1);
+    expect(entRes.json().planCode).toBe('PROFESSIONAL');
+    expect(entRes.json().limits.maxBranches).toBe(5);
 
     const usageTrialRes = await app.inject({
       method: 'GET',

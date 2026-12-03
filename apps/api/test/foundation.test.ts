@@ -430,6 +430,11 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
           name: '0039_notifications_push_admin_pin_and_announcements',
           filename: '0039_notifications_push_admin_pin_and_announcements.sql',
         },
+        {
+          version: 40,
+          name: '0040_professional_trial_default_and_repair',
+          filename: '0040_professional_trial_default_and_repair.sql',
+        },
       ]);
     });
 
@@ -527,6 +532,7 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
         '0037_qa_fixes_subscription_quotes_and_country.sql',
         '0038_legal_compliance_consents_and_deletion.sql',
         '0039_notifications_push_admin_pin_and_announcements.sql',
+        '0040_professional_trial_default_and_repair.sql',
       ]);
 
       await expect(
