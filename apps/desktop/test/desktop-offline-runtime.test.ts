@@ -611,5 +611,9 @@ describe('@nexstock/desktop — Tauri v2 Offline-First SQLite Runtime & Bridge',
     expect(webHtml).toContain('function isLoopbackHttpUrl(rawUrl)');
     expect(webHtml).toContain('async function authPublicFetch(');
     expect(commandsRs).toContain('Duration::from_secs(35)');
+    expect(tauriConf).toContain("style-src 'self' blob: 'unsafe-inline'");
+    expect(tauriConf).toContain("style-src-attr 'unsafe-inline'");
+    expect(tauriConf).toContain("img-src 'self' data: blob: https:");
+    expect(webHtml).not.toContain('topbarVersionBadge');
   });
 });

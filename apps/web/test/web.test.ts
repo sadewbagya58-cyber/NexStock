@@ -3936,8 +3936,9 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(welcomeCode).toContain('15%');
       expect(welcomeCode).toContain('openLandingLegalModal');
 
-      // Public header hides version/sync badges on AUTH_VIEWS & keeps Sign In visible on <= 360px
-      expect(html).toContain('topbarVersionBadge.style.display = isAuthView ? \'none\' : \'\'');
+      // Public header removes Phase 5 badge, hides sync badge on AUTH_VIEWS & keeps Sign In visible on <= 360px
+      expect(html).not.toContain('id="topbarVersionBadge"');
+      expect(html).not.toContain('v0.1.0 Phase 5');
       expect(html).toContain('topbarSyncStatus.style.display = isAuthView ? \'none\' : \'\'');
       expect(html).toContain('#btnLandingSignIn');
       const max360Match = html.match(/@media\s*\(max-width:\s*360px\)\s*\{[^}]*\}/g) || [];
@@ -4854,6 +4855,32 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       storageMap.clear();
       mockWindow.location = { protocol: 'http:', hostname: 'localhost' };
       expect(sandbox.resolveApiBaseUrl?.()).toBe('http://localhost:4000');
+    });
+
+    it('enforces Web UI parity tokens, anti-clipping shell, safe text selection, table alignment & CSP-safe print CSS', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // Version badge removed from topbar markup & responsive rules
+      expect(html).not.toContain('topbarVersionBadge');
+      expect(html).not.toContain('v0.1.0 Phase 5');
+
+      // Shared CSS variables defined in :root and dark theme
+      expect(html).toContain('--bg-hover:');
+      expect(html).toContain('--bg-elevated:');
+      expect(html).toContain('--border-color:');
+
+      // Anti-clipping sidebar & main content rules
+      expect(html).toContain('min-width: var(--sidebar-width);');
+      expect(html).toContain('min-width: 0;\n      overflow-y: auto;\n      overflow-x: hidden;');
+
+      // Safe text selection for content while keeping buttons/nav non-selected
+      expect(html).toContain('user-select: text;');
+      expect(html).toContain('::selection {');
+
+      // Shared table.table parity & Purchasing / Sales / Customer fixes
+      expect(html).toContain('table.data-table,\n    table.table {');
+      expect(html).toContain('view-header-actions nowrap-desktop');
+      expect(html).toContain('nexstockFrameCssLink');
     });
   });
 });

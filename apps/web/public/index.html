@@ -11,9 +11,15 @@
     :root {
       --bg-primary: #F8FAFC;
       --surface-card: #FFFFFF;
+      --bg-surface: #FFFFFF;
+      --bg-elevated: #F8FAFC;
+      --surface-bg: #F8FAFC;
+      --bg-hover: #F1F5F9;
       --border-subtle: #E2E8F0;
+      --border-color: #E2E8F0;
       --text-primary: #0F172A;
       --text-secondary: #475569;
+      --text-muted: #64748B;
       --accent-primary: #2563EB;
       --accent-hover: #1D4ED8;
       --accent-light: #EFF6FF;
@@ -33,15 +39,33 @@
     [data-theme="dark"] {
       --bg-primary: #0B1120;
       --surface-card: #111827;
+      --bg-surface: #111827;
+      --bg-elevated: #1E293B;
+      --surface-bg: #0F172A;
+      --bg-hover: #1E293B;
       --border-subtle: #1E293B;
+      --border-color: #1E293B;
       --text-primary: #F8FAFC;
       --text-secondary: #94A3B8;
+      --text-muted: #94A3B8;
       --accent-primary: #3B82F6;
       --accent-hover: #60A5FA;
       --accent-light: #1E293B;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      max-width: 100%;
+      overflow-x: hidden;
+    }
+    ::selection {
+      background: rgba(37, 99, 235, 0.22);
+      color: inherit;
+    }
+    [data-theme="dark"] ::selection {
+      background: rgba(96, 165, 250, 0.34);
+      color: inherit;
+    }
     body {
       font-family: var(--font-family);
       background-color: var(--bg-primary);
@@ -224,18 +248,23 @@
     .app-container {
       display: flex;
       flex: 1;
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
       overflow: hidden;
     }
 
     /* Sidebar Navigation */
     aside.sidebar {
       width: var(--sidebar-width);
+      min-width: var(--sidebar-width);
       background: var(--surface-card);
       border-right: 1px solid var(--border-subtle);
       display: flex;
       flex-direction: column;
-      flex-shrink: 0;
+      flex: 0 0 var(--sidebar-width);
       padding: 16px 8px;
+      overflow-y: auto;
     }
 
     .nav-section-title {
@@ -321,17 +350,73 @@
 
     /* Main Content Area */
     main.main-content {
-      flex: 1;
+      flex: 1 1 auto;
+      min-width: 0;
       overflow-y: auto;
+      overflow-x: hidden;
       padding: 28px 32px;
       background: var(--bg-primary);
+      -webkit-user-select: text;
+      user-select: text;
+    }
+
+    main.main-content .card,
+    main.main-content .kpi-card,
+    main.main-content table,
+    main.main-content th,
+    main.main-content td,
+    main.main-content p,
+    main.main-content h1,
+    main.main-content h2,
+    main.main-content h3,
+    main.main-content h4,
+    main.main-content label,
+    main.main-content code,
+    main.main-content .badge,
+    main.main-content .badge-pill,
+    .rep-shell,
+    .modal-body {
+      -webkit-user-select: text;
+      user-select: text;
+    }
+
+    button, .btn, .btn-icon, .nav-link, .nex-select-trigger {
+      -webkit-user-select: none;
+      user-select: none;
+    }
+
+    img.prod-thumb,
+    .pos-product-card img,
+    table.data-table td img,
+    table.table td img,
+    .entity-card img {
+      background: #FFFFFF;
+      object-fit: cover;
+      max-width: 48px;
+      max-height: 48px;
+      border-radius: 6px;
     }
 
     .view-header {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       justify-content: space-between;
+      gap: 16px;
       margin-bottom: 24px;
+    }
+
+    .view-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    @media (min-width: 1120px) {
+      .view-header-actions.nowrap-desktop {
+        flex-wrap: nowrap;
+      }
     }
 
     .view-title {
@@ -457,14 +542,17 @@
     .table-responsive {
       width: 100%;
       overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
     }
-    table.data-table {
+    table.data-table,
+    table.table {
       width: 100%;
       border-collapse: collapse;
       text-align: left;
       font-size: 13px;
     }
-    table.data-table th {
+    table.data-table th,
+    table.table th {
       padding: 12px 14px;
       background: var(--bg-primary);
       color: var(--text-secondary);
@@ -473,15 +561,33 @@
       text-transform: uppercase;
       letter-spacing: 0.04em;
       font-size: 11px;
+      white-space: nowrap;
     }
-    table.data-table td {
+    table.data-table td,
+    table.table td {
       padding: 12px 14px;
       border-bottom: 1px solid var(--border-subtle);
       color: var(--text-primary);
+      vertical-align: middle;
     }
-    table.data-table tr:hover td {
+    table.data-table tr:hover td,
+    table.table tr:hover td {
       background: var(--accent-light);
     }
+    table.data-table.table-compact th,
+    table.table.table-compact th {
+      padding: 9px 6px;
+      letter-spacing: 0.01em;
+      font-size: 10.5px;
+      white-space: normal;
+      line-height: 1.25;
+    }
+    table.data-table.table-compact td,
+    table.table.table-compact td {
+      padding: 9px 6px;
+    }
+    .text-right { text-align: right; }
+    .text-center { text-align: center; }
 
     /* Forms & Inputs */
     .form-group {
@@ -3168,7 +3274,6 @@
     }
 
     @media (min-width: 769px) and (max-width: 1180px) {
-      #topbarVersionBadge,
       #topbarRoleContext,
       #topbarUserName {
         display: none !important;
@@ -3261,7 +3366,6 @@
       .topbar-context,
       #topbarBranchContext,
       #topbarRoleContext,
-      #topbarVersionBadge,
       #topbarUserName,
       #topbarSyncStatus {
         display: none !important;
@@ -4153,6 +4257,65 @@
       }
     }
 
+    /* Phase 7.5 Business Reports Layout Styles (Static Head Block for Cross-Platform Parity & Strict CSP) */
+    .rep-shell { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 100%; overflow-x: hidden; padding-bottom: 32px; }
+    .rep-header-bar { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+    .rep-export-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .rep-cat-tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: thin; -webkit-overflow-scrolling: touch; max-width: 100%; }
+    .rep-cat-tab { display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 10px; border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--text-secondary); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: all 0.15s ease; flex-shrink: 0; }
+    .rep-cat-tab:hover { border-color: var(--accent-primary); color: var(--text-primary); }
+    .rep-cat-tab.active { background: var(--accent-primary); color: #fff; border-color: var(--accent-primary); box-shadow: 0 2px 8px rgba(79, 70, 229, 0.25); }
+    .rep-filter-card { background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 12px; max-width: 100%; }
+    .rep-preset-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+    .rep-preset-group { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .rep-preset-btn { padding: 6px 11px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-secondary); font-size: 12px; font-weight: 600; cursor: pointer; }
+    .rep-preset-btn.active { background: rgba(99, 102, 241, 0.16); color: var(--accent-primary); border-color: var(--accent-primary); }
+    .rep-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px; width: 100%; }
+    .rep-filter-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .rep-filter-field label { font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .rep-filter-field input, .rep-filter-field select { width: 100%; min-width: 0; padding: 7px 10px; font-size: 13px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-primary); }
+    .rep-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; width: 100%; }
+    .rep-kpi-card { background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .rep-kpi-label { font-size: 12px; font-weight: 600; color: var(--text-secondary); display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .rep-kpi-value { font-size: 22px; font-weight: 800; color: var(--text-primary); letter-spacing: -0.02em; word-break: break-word; }
+    .rep-kpi-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-muted); flex-wrap: wrap; }
+    .rep-delta-badge { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 999px; font-weight: 700; font-size: 11px; }
+    .rep-delta-up { background: rgba(16, 185, 129, 0.15); color: #10b981; }
+    .rep-delta-down { background: rgba(239, 68, 68, 0.15); color: #ef4444; }
+    .rep-delta-flat { background: rgba(148, 163, 184, 0.15); color: var(--text-secondary); }
+    .rep-cost-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 16px; border-radius: 10px; border: 1px solid rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.08); font-size: 12.5px; line-height: 1.45; flex-wrap: wrap; }
+    .rep-cost-banner.unconfirmed { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.1); }
+    .rep-charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px; width: 100%; }
+    .rep-cat-tab.locked { opacity: 0.72; }
+    .rep-chart-card { background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 12px; padding: 16px; min-width: 0; overflow: hidden; }
+    .rep-chart-title { font-size: 14px; font-weight: 700; color: var(--text-primary); margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
+    .rep-table-section { background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 12px; overflow: hidden; width: 100%; }
+    .rep-table-header { padding: 14px 16px; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .rep-table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .rep-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .rep-table th { text-align: left; padding: 10px 12px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); background: var(--bg-elevated); border-bottom: 1px solid var(--border-color); white-space: nowrap; }
+    .rep-table td { padding: 10px 12px; border-bottom: 1px solid var(--border-color); color: var(--text-primary); vertical-align: middle; }
+    .rep-table tr:last-child td { border-bottom: none; }
+    .rep-table tr:hover td { background: rgba(99, 102, 241, 0.04); }
+    .rep-mobile-cards { display: none; flex-direction: column; gap: 10px; padding: 12px; }
+    .rep-mobile-row-card { border: 1px solid var(--border-color); border-radius: 10px; padding: 12px; background: var(--bg-elevated); display: flex; flex-direction: column; gap: 6px; }
+    .rep-mobile-field { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12.5px; }
+    .rep-mobile-field-label { color: var(--text-muted); font-size: 11.5px; font-weight: 600; }
+    .rep-mobile-field-val { color: var(--text-primary); font-weight: 600; text-align: right; word-break: break-word; }
+    @media (max-width: 767px) {
+      .rep-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .rep-kpi-card { padding: 10px 12px; }
+      .rep-kpi-value { font-size: 17px; }
+      .rep-charts-grid { grid-template-columns: 1fr; }
+      .rep-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .rep-table-scroll.has-mobile-cards { display: none; }
+      .rep-mobile-cards { display: flex; }
+    }
+    @media (max-width: 420px) {
+      .rep-kpi-grid { grid-template-columns: 1fr; }
+      .rep-filter-grid { grid-template-columns: 1fr; }
+    }
+
     /* Print Styles (BUG-043: Enhanced Report & Receipt Printing) */
     /* Placed AFTER all responsive @media queries to prevent mobile/tablet cascade overrides */
     @page {
@@ -4307,7 +4470,6 @@
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
           NexStock
         </a>
-        <span class="badge-pill badge-blue" id="topbarVersionBadge">v0.1.0 Phase 5</span>
       </div>
 
       <div class="topbar-context" id="topbarContext">
@@ -8265,13 +8427,9 @@
       const topbarAuthActions = document.getElementById('topbarAuthActions');
       const mobileSubbar = document.getElementById('topbarMobileSubbar');
       const mobileMenuToggle = document.getElementById('mobileMenuToggle');
-      const topbarVersionBadge = document.getElementById('topbarVersionBadge');
       const topbarSyncStatus = document.getElementById('topbarSyncStatus');
       const topbarSubNotifBtn = document.getElementById('btnTopbarSubNotif');
 
-      if (topbarVersionBadge) {
-        topbarVersionBadge.style.display = isAuthView ? 'none' : '';
-      }
       if (topbarSyncStatus) {
         topbarSyncStatus.style.display = isAuthView ? 'none' : '';
       }
@@ -12317,7 +12475,7 @@
               <h1 class="view-title">Purchasing &amp; Receiving (PO / GRN)</h1>
               <div class="view-subtitle">Create purchase orders, receive goods in purchase UoMs with automatic base-unit &amp; batch updates, and return stock to suppliers</div>
             </div>
-            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <div class="view-header-actions nowrap-desktop">
               <button class="btn btn-primary" onclick="openCreatePoModal()">+ New Purchase Order</button>
               <button class="btn btn-secondary" onclick="openReceiveGrnModal()">+ Receive Goods (GRN)</button>
               <button class="btn btn-secondary" onclick="openSupplierReturnModal()">Supplier Return</button>
@@ -17414,20 +17572,7 @@
       }
     }
 
-    // Isolated Print Engine for Labels, Receipts & Reports (Cross-Device Safe)
-    function printHtmlDocument(printableHtml, pageStyles = '', pageDims = null) {
-      if (typeof window._activePrintCleanup === 'function') {
-        window._activePrintCleanup();
-      }
-
-      let dynamicStyle = document.getElementById('nexstockDynamicPrintStyle');
-      if (!dynamicStyle) {
-        dynamicStyle = document.createElement('style');
-        dynamicStyle.id = 'nexstockDynamicPrintStyle';
-      }
-      // Always append at end of <head> so dynamic @media print rules win over view-injected styles
-      document.head.appendChild(dynamicStyle);
-
+    function buildPrintMountCssText(pageStyles, pageDims) {
       const atPageMatches = pageStyles.match(/@page\s*\{[^}]*\}/g);
       const atPageRules = atPageMatches ? atPageMatches.join('\n') : '';
       const scopedPrintRules = pageStyles.replace(/@page\s*\{[^}]*\}/g, '');
@@ -17436,54 +17581,40 @@
         ? `width: ${String(pageDims.w).includes('58mm') ? '54mm' : '76mm'} !important; max-width: ${String(pageDims.w).includes('58mm') ? '54mm' : '76mm'} !important; margin: 0 auto !important;`
         : 'width: 100%; max-width: none;';
 
-      dynamicStyle.textContent = `
+      return `
         ${atPageRules}
-        @media screen {
-          #nexstockPrintMount { display: none !important; }
-        }
+        @media screen { #nexstockPrintMount { display: none !important; } }
         @media print {
-          html, body {
-            display: block !important;
-            position: static !important;
-            width: auto;
-            max-width: none;
-            height: auto !important;
-            min-height: 0 !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            overflow: visible !important;
-            background: #ffffff !important;
-            color: #111827 !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-          body > *:not(#nexstockPrintMount) {
-            display: none !important;
-          }
-          #nexstockPrintMount {
-            display: block !important;
-            position: static !important;
-            ${mountWidthRule}
-            padding: 0 !important;
-            background: #ffffff !important;
-            color: #111827 !important;
-            --bg-primary: #ffffff;
-            --bg-surface: #f8fafc;
-            --bg-elevated: #f1f5f9;
-            --text-primary: #111827;
-            --text-secondary: #475569;
-            --text-muted: #64748b;
-            --border-color: #cbd5e1;
-            --border-subtle: #cbd5e1;
-            --accent-primary: #2563eb;
-            --status-success: #059669;
-            --status-warning: #d97706;
-            --status-danger: #dc2626;
-          }
+          html, body { display: block !important; position: static !important; width: auto; max-width: none; height: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: #ffffff !important; color: #111827 !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+          body > *:not(#nexstockPrintMount) { display: none !important; }
+          #nexstockPrintMount { display: block !important; position: static !important; ${mountWidthRule} padding: 0 !important; background: #ffffff !important; color: #111827 !important; --bg-primary: #ffffff; --bg-surface: #f8fafc; --bg-elevated: #f1f5f9; --text-primary: #111827; --text-secondary: #475569; --text-muted: #64748b; --border-color: #cbd5e1; --border-subtle: #cbd5e1; --accent-primary: #2563eb; --status-success: #059669; --status-warning: #d97706; --status-danger: #dc2626; }
           ${NEXSTOCK_PRINT_BASE_CSS}
           ${scopedPrintRules}
         }
       `;
+    }
+
+    // Isolated Print Engine for Labels, Receipts & Reports (Cross-Device Safe)
+    function printHtmlDocument(printableHtml, pageStyles = '', pageDims = null) {
+      if (typeof window._activePrintCleanup === 'function') {
+        window._activePrintCleanup();
+      }
+
+      const activeStyleNonce =
+        document.querySelector('style[nonce]')?.nonce ||
+        document.querySelector('style[nonce]')?.getAttribute('nonce') ||
+        '';
+
+      let dynamicStyle = document.getElementById('nexstockDynamicPrintStyle');
+      if (!dynamicStyle) {
+        dynamicStyle = document.createElement('style');
+        dynamicStyle.id = 'nexstockDynamicPrintStyle';
+      }
+      if (activeStyleNonce) dynamicStyle.setAttribute('nonce', activeStyleNonce);
+      document.head.appendChild(dynamicStyle);
+
+      const dynamicMountCss = buildPrintMountCssText(pageStyles, pageDims);
+      dynamicStyle.textContent = dynamicMountCss;
 
       let printMount = document.getElementById('nexstockPrintMount');
       if (!printMount) {
@@ -17503,27 +17634,43 @@
         printFrame = null;
       }
 
+      let printCssBlobUrl = null;
+      let dynamicLink = null;
       if (!useHostPrintMount) {
+        const frameCssText = `${NEXSTOCK_PRINT_BASE_CSS} * { margin: 0; padding: 0; } html, body { display: block; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #111827; background: #ffffff; } ${pageStyles}`;
+        if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          printCssBlobUrl = URL.createObjectURL(new Blob([frameCssText], { type: 'text/css' }));
+        }
+
         printFrame = document.createElement('iframe');
         printFrame.id = 'nexstockPrintFrame';
-        printFrame.style.position = 'fixed';
-        printFrame.style.left = '-9999px';
-        printFrame.style.top = '0';
-        printFrame.style.width = pageDims?.w || '210mm';
-        printFrame.style.height = pageDims?.h && pageDims.h !== 'auto' ? pageDims.h : '297mm';
-        printFrame.style.opacity = '0';
-        printFrame.style.pointerEvents = 'none';
-        printFrame.style.border = '0';
-        printFrame.style.zIndex = '-1';
+        printFrame.style.cssText = `position:fixed;left:-9999px;top:0;width:${pageDims?.w || '210mm'};height:${pageDims?.h && pageDims.h !== 'auto' ? pageDims.h : '297mm'};opacity:0;pointer-events:none;border:0;z-index:-1;`;
         document.body.appendChild(printFrame);
 
         const doc = printFrame.contentWindow?.document;
         if (doc) {
+          const cssTagHtml = printCssBlobUrl
+            ? `<link id="nexstockFrameCssLink" rel="stylesheet" href="${escapeHtml(printCssBlobUrl)}" />`
+            : `<style>${frameCssText}</style>`;
           doc.open();
-          doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>NexStock Print</title><style>${NEXSTOCK_PRINT_BASE_CSS} * { margin: 0; padding: 0; } html, body { display: block; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #111827; background: #ffffff; } ${pageStyles}</style></head><body>${printableHtml}</body></html>`);
+          doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>NexStock Print</title>${cssTagHtml}</head><body>${printableHtml}</body></html>`);
           doc.close();
         }
+      } else if (!activeStyleNonce && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        printCssBlobUrl = URL.createObjectURL(new Blob([dynamicMountCss], { type: 'text/css' }));
+        dynamicLink = document.createElement('link');
+        dynamicLink.rel = 'stylesheet';
+        dynamicLink.href = printCssBlobUrl;
+        document.head.appendChild(dynamicLink);
       }
+
+      const revokePrintUrls = () => {
+        if (dynamicLink && dynamicLink.parentNode) dynamicLink.remove();
+        if (printCssBlobUrl) {
+          try { URL.revokeObjectURL(printCssBlobUrl); } catch {}
+          printCssBlobUrl = null;
+        }
+      };
 
       if (window.__NEXSTOCK_SUPPRESS_PRINT_DIALOG__) {
         return;
@@ -17542,6 +17689,7 @@
         try {
           if (dynamicStyle) dynamicStyle.textContent = '';
           if (printMount) printMount.innerHTML = '';
+          revokePrintUrls();
           if (printMql && onMqlChange && typeof printMql.removeEventListener === 'function') {
             printMql.removeEventListener('change', onMqlChange);
           }
@@ -17553,17 +17701,11 @@
       window._activePrintCleanup = cleanupDynamicPrintArtifacts;
 
       if (useHostPrintMount) {
-        // On Android/mobile Chrome, window.print() returns asynchronously before PrintManager renders the PDF preview;
-        // never wipe #nexstockPrintMount or #nexstockDynamicPrintStyle until the user returns to the page after printing.
         onHostReturn = () => {
-          if (!cleaned && Date.now() - printStartMs > 1500) {
-            cleanupDynamicPrintArtifacts();
-          }
+          if (!cleaned && Date.now() - printStartMs > 1500) cleanupDynamicPrintArtifacts();
         };
         onHostVisibility = () => {
-          if (!document.hidden && !cleaned && Date.now() - printStartMs > 1500) {
-            cleanupDynamicPrintArtifacts();
-          }
+          if (!document.hidden && !cleaned && Date.now() - printStartMs > 1500) cleanupDynamicPrintArtifacts();
         };
         window.addEventListener('focus', onHostReturn);
         document.addEventListener('visibilitychange', onHostVisibility);
@@ -17572,9 +17714,7 @@
         if (typeof window.matchMedia === 'function') {
           printMql = window.matchMedia('print');
           onMqlChange = (e) => {
-            if (!e.matches) {
-              setTimeout(cleanupDynamicPrintArtifacts, 250);
-            }
+            if (!e.matches) setTimeout(cleanupDynamicPrintArtifacts, 250);
           };
           if (printMql && typeof printMql.addEventListener === 'function') {
             printMql.addEventListener('change', onMqlChange);
@@ -17610,18 +17750,29 @@
       const imageScopeRoot = useHostPrintMount ? printMount : (printFrame?.contentWindow?.document || printMount);
       const pendingImages = Array.from((useHostPrintMount ? imageScopeRoot.querySelectorAll('img') : imageScopeRoot?.images) || [])
         .filter((img) => !img.complete);
+      const frameCssLink = !useHostPrintMount ? imageScopeRoot?.getElementById?.('nexstockFrameCssLink') : null;
+      const pendingCss = frameCssLink && !frameCssLink.sheet
+        ? new Promise((res) => {
+            frameCssLink.addEventListener('load', res, { once: true });
+            frameCssLink.addEventListener('error', res, { once: true });
+          })
+        : null;
 
       if (pendingImages.length === 0) {
-        // Call synchronously to preserve Chrome Android transient user activation
-        executeNativePrint();
-        return;
+        if (!pendingCss) {
+          executeNativePrint();
+          return;
+        }
       }
 
+      const waiters = pendingImages.map((img) => new Promise((res) => {
+        img.addEventListener('load', res, { once: true });
+        img.addEventListener('error', res, { once: true });
+      }));
+      if (pendingCss) waiters.push(pendingCss);
+
       Promise.race([
-        Promise.all(pendingImages.map((img) => new Promise((res) => {
-          img.addEventListener('load', res, { once: true });
-          img.addEventListener('error', res, { once: true });
-        }))),
+        Promise.all(waiters),
         new Promise((res) => setTimeout(res, 1200)),
       ]).then(() => {
         executeNativePrint();
@@ -22493,27 +22644,27 @@
             ` : `
               <div class="desktop-table-container">
                 <div class="table-responsive">
-                  <table class="data-table">
+                  <table class="data-table table-compact">
                     <thead>
                       <tr>
-                        <th>Invoice #</th>
-                        <th>Branch / Reg</th>
-                        <th>Date / Time</th>
-                        <th>Customer</th>
+                        <th style="min-width: 82px;">Invoice #</th>
+                        <th style="min-width: 95px;">Branch / Reg</th>
+                        <th style="min-width: 90px;">Date / Time</th>
+                        <th style="min-width: 90px;">Customer</th>
                         <th>Items</th>
-                        <th>Subtotal (${escapeHtml(getTenantCurrency())})</th>
-                        <th>Tax (${escapeHtml(getTenantCurrency())})</th>
-                        <th>Grand Total (${escapeHtml(getTenantCurrency())})</th>
+                        <th class="text-right">Subtotal (${escapeHtml(getTenantCurrency())})</th>
+                        <th class="text-right">Tax (${escapeHtml(getTenantCurrency())})</th>
+                        <th class="text-right">Grand Total (${escapeHtml(getTenantCurrency())})</th>
                         <th>Payment</th>
                         <th>Status</th>
-                        <th>Actions</th>
+                        <th class="text-right" style="min-width: 125px;">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       ${sales.map(s => {
                         const inv = escapeHtml(s.invoiceNumber);
                         const branchLabel = escapeHtml(s.branchName || s.branchCode || 'Branch');
-                        const regLabel = s.registerCode ? ` &bull; <code>${escapeHtml(s.registerCode)}</code>` : '';
+                        const regLabel = s.registerCode ? `<div style="margin-top: 2px;"><code>${escapeHtml(s.registerCode)}</code></div>` : '';
                         const dateStr = (s.createdAt || s.soldAt) ? new Date(s.createdAt || s.soldAt).toLocaleString() : '—';
                         const cust = escapeHtml(s.customerName || 'Walk-in Customer');
                         const isCompleted = s.status === 'COMPLETED';
@@ -22533,37 +22684,42 @@
 
                         return `
                           <tr id="rowSale-${s.id}">
-                            <td><strong>${inv}</strong></td>
-                            <td style="font-size: 12px;">${branchLabel}${regLabel}</td>
-                            <td>${dateStr}</td>
+                            <td style="white-space: nowrap;"><strong>${inv}</strong></td>
+                            <td style="font-size: 12px;">
+                              <div style="font-weight: 500;">${branchLabel}</div>
+                              ${regLabel}
+                            </td>
+                            <td style="font-size: 12px;">${dateStr}</td>
                             <td>${cust}</td>
-                            <td>
+                            <td style="white-space: nowrap;">
                               <span title="${escapeHtml(itemsSummary)}">${itemsCount} ${itemsCount === 1 ? 'item' : 'items'}</span>
                             </td>
-                            <td>${formatTenantMoney(s.subtotalAmount)}</td>
-                            <td>${formatTenantMoney(s.taxAmount)}</td>
-                            <td style="font-weight: 700; color: var(--accent-primary);">
+                            <td class="text-right" style="white-space: nowrap; font-variant-numeric: tabular-nums;">${formatTenantMoney(s.subtotalAmount)}</td>
+                            <td class="text-right" style="white-space: nowrap; font-variant-numeric: tabular-nums;">${formatTenantMoney(s.taxAmount)}</td>
+                            <td class="text-right" style="font-weight: 700; color: var(--accent-primary); white-space: nowrap; font-variant-numeric: tabular-nums;">
                               ${formatTenantMoney(s.grandTotal)}
                               ${totalRet > 0 ? `<div style="font-size:11px; color:var(--status-danger); font-weight:500;">Net: ${formatTenantMoney(s.netGrandTotal ?? 0)}</div>` : ''}
                             </td>
-                            <td><code>${payMethod}</code></td>
-                            <td>
+                            <td style="white-space: nowrap;"><code>${payMethod}</code></td>
+                            <td style="white-space: nowrap;">
                               <span id="badgeStatus-${s.id}" class="badge-pill ${isCompleted ? 'badge-green' : 'badge-red'}">${escapeHtml(s.status)}</span>
                               ${getSaleReturnBadgeHtml(s)}
                             </td>
-                            <td>
-                              <button class="btn btn-secondary btn-sm" id="btnReceipt-${s.id}" onclick="openReceiptModal('${s.id}')" ${isReceiptLoading ? 'disabled' : ''}>
-                                ${isReceiptLoading ? '<span class="spinner-sm"></span> Loading...' : 'Receipt'}
-                              </button>
-                              ${hasReturns ? `
-                                <button class="btn btn-secondary btn-sm" onclick="openSaleReturnDetailsModal('${s.id}')">Returns (${retCount || 1})</button>
-                              ` : ''}
-                              ${isCompleted ? `
-                                <button class="btn btn-secondary btn-sm" onclick="openPosReturnModal('${s.id}')" ${isFullyReturned ? 'disabled title="All items on this invoice have already been returned."' : ''}>Return</button>
-                                <button class="btn btn-danger btn-sm" id="btnVoid-${s.id}" onclick="openVoidModal('${s.id}', '${inv}')" ${isVoiding || hasReturns ? 'disabled' : ''} ${hasReturns ? 'title="Void disabled: invoice already has customer returns."' : (!hasPermission('pos:sale:void') ? 'disabled title="You do not have permission to void sales. Requires Owner/Admin or authorized role."' : '')}>
-                                  ${isVoiding ? '<span class="spinner-sm"></span> Voiding...' : 'Void'}
+                            <td class="text-right" style="white-space: nowrap;">
+                              <div style="display: inline-flex; gap: 6px; flex-wrap: nowrap; align-items: center; justify-content: flex-end;">
+                                <button class="btn btn-secondary btn-sm" id="btnReceipt-${s.id}" onclick="openReceiptModal('${s.id}')" ${isReceiptLoading ? 'disabled' : ''}>
+                                  ${isReceiptLoading ? '<span class="spinner-sm"></span> Loading...' : 'Receipt'}
                                 </button>
-                              ` : ''}
+                                ${hasReturns ? `
+                                  <button class="btn btn-secondary btn-sm" onclick="openSaleReturnDetailsModal('${s.id}')">Returns (${retCount || 1})</button>
+                                ` : ''}
+                                ${isCompleted ? `
+                                  <button class="btn btn-secondary btn-sm" onclick="openPosReturnModal('${s.id}')" ${isFullyReturned ? 'disabled title="All items on this invoice have already been returned."' : ''}>Return</button>
+                                  <button class="btn btn-danger btn-sm" id="btnVoid-${s.id}" onclick="openVoidModal('${s.id}', '${inv}')" ${isVoiding || hasReturns ? 'disabled' : ''} ${hasReturns ? 'title="Void disabled: invoice already has customer returns."' : (!hasPermission('pos:sale:void') ? 'disabled title="You do not have permission to void sales. Requires Owner/Admin or authorized role."' : '')}>
+                                    ${isVoiding ? '<span class="spinner-sm"></span> Voiding...' : 'Void'}
+                                  </button>
+                                ` : ''}
+                              </div>
                             </td>
                           </tr>
                         `;
@@ -29848,7 +30004,7 @@
             ` : `
               <div class="desktop-table-container">
                 <div class="table-responsive">
-                  <table class="data-table">
+                  <table class="data-table table-compact">
                     <thead>
                       <tr>
                         <th>SKU</th>
@@ -36836,18 +36992,18 @@
             ` : `
               <!-- Desktop Table View -->
               <div class="table-responsive desktop-only">
-                <table class="table" style="font-size: 13px; margin: 0;">
+                <table class="data-table table-compact" style="font-size: 13px; margin: 0;">
                   <thead>
                     <tr>
-                      <th>Customer #</th>
-                      <th>Name / Business</th>
-                      <th>Contact Info</th>
-                      <th>City</th>
-                      <th>Credit Account</th>
-                      <th class="text-right">Credit Limit</th>
-                      <th class="text-right">Balance</th>
-                      <th>Status</th>
-                      <th class="text-right">Actions</th>
+                      <th style="min-width: 88px;">Customer #</th>
+                      <th style="min-width: 145px;">Name / Business</th>
+                      <th style="min-width: 130px;">Contact Info</th>
+                      <th style="min-width: 78px;">City</th>
+                      <th style="min-width: 96px;">Credit Account</th>
+                      <th class="text-right" style="min-width: 96px;">Credit Limit</th>
+                      <th class="text-right" style="min-width: 90px;">Balance</th>
+                      <th style="min-width: 74px;">Status</th>
+                      <th class="text-right" style="min-width: 122px;">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -36856,17 +37012,17 @@
                       const acc = accountMap.get(c.id) || (c.creditAccountId ? { id: c.creditAccountId, status: c.creditStatus || 'ACTIVE', creditLimit: c.creditLimit, currentBalance: c.currentBalance, availableCredit: c.availableCredit } : null);
                       return `
                         <tr>
-                          <td><strong class="credit-acc-code">${escapeHtml(c.customerNumber)}</strong></td>
-                          <td>
+                          <td style="white-space: nowrap;"><strong class="credit-acc-code">${escapeHtml(c.customerNumber)}</strong></td>
+                          <td style="min-width: 145px; line-height: 1.4;">
                             <div style="font-weight: 600;">${escapeHtml(c.name)}</div>
-                            ${c.companyName ? `<div style="font-size: 11px; color: var(--text-secondary);">${escapeHtml(c.companyName)}</div>` : ''}
+                            ${c.companyName ? `<div style="font-size: 11.5px; color: var(--text-secondary); margin-top: 2px;">${escapeHtml(c.companyName)}</div>` : ''}
                           </td>
-                          <td>
-                            <div>${escapeHtml(c.phone || '—')}</div>
-                            ${c.email ? `<div style="font-size: 11px; color: var(--text-secondary);">${escapeHtml(c.email)}</div>` : ''}
+                          <td style="min-width: 130px; line-height: 1.4;">
+                            <div style="white-space: nowrap;">${escapeHtml(c.phone || '—')}</div>
+                            ${c.email ? `<div style="font-size: 11.5px; color: var(--text-secondary); word-break: break-word;">${escapeHtml(c.email)}</div>` : ''}
                           </td>
-                          <td>${escapeHtml(c.addressCity || '—')}</td>
-                          <td>
+                          <td style="white-space: nowrap;">${escapeHtml(c.addressCity || '—')}</td>
+                          <td style="white-space: nowrap;">
                             ${acc ? `
                               <span class="badge ${acc.status === 'ACTIVE' ? 'badge-success' : 'badge-warning'}">
                                 ${escapeHtml(acc.status)}
@@ -36875,19 +37031,19 @@
                               <span class="badge" style="background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-secondary); font-size: 11px;">No Account</span>
                             `}
                           </td>
-                          <td class="text-right" style="font-weight: 600; font-variant-numeric: tabular-nums;">
+                          <td class="text-right" style="white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums;">
                             ${acc ? formatTenantMoney(acc.creditLimit, 'LKR') : '—'}
                           </td>
-                          <td class="text-right" style="font-weight: 700; font-variant-numeric: tabular-nums; color: ${acc && parseFloat(acc.currentBalance) > 0 ? 'var(--status-danger)' : 'var(--text-secondary)'};">
+                          <td class="text-right" style="white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; color: ${acc && parseFloat(acc.currentBalance) > 0 ? 'var(--status-danger)' : 'var(--text-secondary)'};">
                             ${acc ? formatTenantMoney(acc.currentBalance, 'LKR') : '—'}
                           </td>
-                          <td>
+                          <td style="white-space: nowrap;">
                             <span class="badge ${isCustActive ? 'badge-success' : 'badge-secondary'}">
                               ${isCustActive ? 'ACTIVE' : 'INACTIVE'}
                             </span>
                           </td>
-                          <td class="text-right">
-                            <div style="display: flex; gap: 6px; justify-content: flex-end;">
+                          <td class="text-right" style="white-space: nowrap;">
+                            <div style="display: inline-flex; gap: 6px; justify-content: flex-end; flex-wrap: nowrap;">
                               <button class="btn btn-secondary btn-sm" onclick="openCustomerModal('${c.id}')" title="Edit Customer Details">Edit</button>
                               ${acc ? `
                                 <button class="btn btn-secondary btn-sm" onclick="openCreditAccountDetailsModal('${acc.id}')" title="Manage Credit Account">Credit</button>
@@ -37078,18 +37234,18 @@
             ` : `
               <!-- Desktop Table View -->
               <div class="table-responsive desktop-only">
-                <table class="table" style="font-size: 13px; margin: 0;">
+                <table class="data-table table-compact" style="font-size: 13px; margin: 0;">
                   <thead>
                     <tr>
-                      <th>Account #</th>
-                      <th>Customer Name</th>
-                      <th>Terms</th>
-                      <th class="text-right">Credit Limit</th>
-                      <th class="text-right">Current Balance</th>
-                      <th class="text-right">Available Credit</th>
-                      <th>Risk Class</th>
-                      <th>Status</th>
-                      <th class="text-right">Actions</th>
+                      <th style="min-width: 92px;">Account #</th>
+                      <th style="min-width: 145px;">Customer Name</th>
+                      <th style="min-width: 78px;">Terms</th>
+                      <th class="text-right" style="min-width: 96px;">Credit Limit</th>
+                      <th class="text-right" style="min-width: 100px;">Current Balance</th>
+                      <th class="text-right" style="min-width: 100px;">Available Credit</th>
+                      <th style="min-width: 90px;">Risk Class</th>
+                      <th style="min-width: 72px;">Status</th>
+                      <th class="text-right" style="min-width: 120px;">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -37098,27 +37254,27 @@
                       const riskBadge = acc.riskClassification === 'LOW_RISK' ? 'badge-success' : acc.riskClassification === 'MEDIUM_RISK' ? 'badge-warning' : 'badge-danger';
                       return `
                         <tr>
-                          <td><strong class="credit-acc-code">${escapeHtml(acc.accountNumber)}</strong></td>
-                          <td>
+                          <td style="white-space: nowrap;"><strong class="credit-acc-code">${escapeHtml(acc.accountNumber)}</strong></td>
+                          <td style="min-width: 145px; line-height: 1.4;">
                             <div style="font-weight: 600;">${escapeHtml(acc.customerName)}</div>
-                            <div style="font-size: 11px; color: var(--text-secondary);">${escapeHtml(acc.customerNumber)}</div>
+                            <div style="font-size: 11.5px; color: var(--text-secondary); margin-top: 2px;">${escapeHtml(acc.customerNumber)}</div>
                           </td>
-                          <td><span class="badge badge-secondary">${escapeHtml(acc.creditTerms)}</span></td>
-                          <td class="text-right" style="font-weight: 600; font-variant-numeric: tabular-nums;">${formatTenantMoney(acc.creditLimit, 'LKR')}</td>
-                          <td class="text-right" style="font-weight: 700; font-variant-numeric: tabular-nums; color: ${parseFloat(acc.currentBalance) > 0 ? 'var(--status-danger)' : 'var(--text-secondary)'};">
+                          <td style="white-space: nowrap;"><span class="badge badge-secondary">${escapeHtml(acc.creditTerms)}</span></td>
+                          <td class="text-right" style="white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums;">${formatTenantMoney(acc.creditLimit, 'LKR')}</td>
+                          <td class="text-right" style="white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; color: ${parseFloat(acc.currentBalance) > 0 ? 'var(--status-danger)' : 'var(--text-secondary)'};">
                             ${formatTenantMoney(acc.currentBalance, 'LKR')}
                           </td>
-                          <td class="text-right" style="font-weight: 700; font-variant-numeric: tabular-nums; color: var(--status-success);">
+                          <td class="text-right" style="white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--status-success);">
                             ${formatTenantMoney(acc.availableCredit, 'LKR')}
                           </td>
-                          <td><span class="badge ${riskBadge}">${escapeHtml(acc.riskClassification)}</span></td>
-                          <td>
+                          <td style="white-space: nowrap;"><span class="badge ${riskBadge}">${escapeHtml(acc.riskClassification)}</span></td>
+                          <td style="white-space: nowrap;">
                             <span class="badge ${isGood ? 'badge-success' : acc.status === 'ON_HOLD' ? 'badge-warning' : 'badge-danger'}">
                               ${escapeHtml(acc.status)}
                             </span>
                           </td>
-                          <td class="text-right">
-                            <div style="display: flex; gap: 6px; justify-content: flex-end;">
+                          <td class="text-right" style="white-space: nowrap;">
+                            <div style="display: inline-flex; gap: 6px; justify-content: flex-end; flex-wrap: nowrap;">
                               <button class="btn btn-primary btn-sm" onclick="openCreditAccountDetailsModal('${acc.id}')">Manage</button>
                               <button class="btn btn-secondary btn-sm" onclick="openRecordCreditPaymentModal('${acc.id}')" title="Record Payment">Pay</button>
                             </div>
@@ -39125,16 +39281,16 @@
           <!-- Desktop Table -->
           <div class="desktop-table-container">
             <div class="table-responsive">
-              <table class="data-table">
+              <table class="data-table table-compact">
                 <thead>
                   <tr>
-                    <th style="min-width: 190px;">Member &amp; Tier</th>
-                    <th style="min-width: 150px;">Email</th>
-                    <th style="min-width: 90px;">Status</th>
-                    <th style="min-width: 150px;">Assigned Roles</th>
-                    ${isModuleEnabled('hrm') ? '<th style="min-width: 180px;">Linked Employee</th>' : ''}
-                    <th style="min-width: 210px;">Assigned Branches</th>
-                    <th style="text-align: right; min-width: 220px;">Actions</th>
+                    <th style="min-width: 145px;">Member &amp; Tier</th>
+                    <th style="min-width: 135px;">Email</th>
+                    <th style="min-width: 78px;">Status</th>
+                    <th style="min-width: 125px;">Assigned Roles</th>
+                    ${isModuleEnabled('hrm') ? '<th style="min-width: 135px;">Linked Employee</th>' : ''}
+                    <th style="min-width: 165px;">Assigned Branches</th>
+                    <th style="text-align: right; min-width: 150px;">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -40081,16 +40237,16 @@
           <!-- Desktop Table Layout -->
           <div class="desktop-table-container">
             <div class="table-responsive">
-              <table class="data-table">
+              <table class="data-table table-compact">
                 <thead>
                   <tr>
-                    <th style="min-width: 180px;">Role Name</th>
-                    <th style="min-width: 130px;">Code</th>
-                    <th style="min-width: 110px;">Type</th>
-                    <th style="min-width: 300px;">Description</th>
-                    <th style="min-width: 100px; text-align: center;">Members</th>
-                    <th style="min-width: 110px; text-align: center;">Permissions</th>
-                    <th style="text-align: right; min-width: 200px;">Actions</th>
+                    <th style="min-width: 145px;">Role Name</th>
+                    <th style="min-width: 110px;">Code</th>
+                    <th style="min-width: 95px;">Type</th>
+                    <th style="min-width: 210px;">Description</th>
+                    <th style="min-width: 78px; text-align: center;">Members</th>
+                    <th style="min-width: 90px; text-align: center;">Permissions</th>
+                    <th style="text-align: right; min-width: 165px;">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -42563,75 +42719,7 @@
     ];
 
     function ensureBusinessReportsStyles() {
-      if (document.getElementById('nexstock-business-reports-styles')) return;
-      const styleEl = document.createElement('style');
-      styleEl.id = 'nexstock-business-reports-styles';
-      styleEl.textContent = `
-        .rep-shell { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 100%; overflow-x: hidden; padding-bottom: 32px; }
-        .rep-header-bar { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
-        .rep-export-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-        .rep-cat-tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: thin; -webkit-overflow-scrolling: touch; max-width: 100%; }
-        .rep-cat-tab { display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 10px; border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--text-secondary); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: all 0.15s ease; flex-shrink: 0; }
-        .rep-cat-tab:hover { border-color: var(--accent-primary); color: var(--text-primary); }
-        .rep-cat-tab.active { background: var(--accent-primary); color: #fff; border-color: var(--accent-primary); box-shadow: 0 2px 8px rgba(79, 70, 229, 0.25); }
-        .rep-filter-card { background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 12px; max-width: 100%; }
-        .rep-preset-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
-        .rep-preset-group { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-        .rep-preset-btn { padding: 6px 11px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-secondary); font-size: 12px; font-weight: 600; cursor: pointer; }
-        .rep-preset-btn.active { background: rgba(99, 102, 241, 0.16); color: var(--accent-primary); border-color: var(--accent-primary); }
-        .rep-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px; width: 100%; }
-        .rep-filter-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-        .rep-filter-field label { font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
-        .rep-filter-field input, .rep-filter-field select { width: 100%; min-width: 0; padding: 7px 10px; font-size: 13px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-primary); }
-        .rep-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; width: 100%; }
-        .rep-kpi-card { background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-        .rep-kpi-label { font-size: 12px; font-weight: 600; color: var(--text-secondary); display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-        .rep-kpi-value { font-size: 22px; font-weight: 800; color: var(--text-primary); letter-spacing: -0.02em; word-break: break-word; }
-        .rep-kpi-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-muted); flex-wrap: wrap; }
-        .rep-delta-badge { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 999px; font-weight: 700; font-size: 11px; }
-        .rep-delta-up { background: rgba(16, 185, 129, 0.15); color: #10b981; }
-        .rep-delta-down { background: rgba(239, 68, 68, 0.15); color: #ef4444; }
-        .rep-delta-flat { background: rgba(148, 163, 184, 0.15); color: var(--text-secondary); }
-        .rep-cost-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 16px; border-radius: 10px; border: 1px solid rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.08); font-size: 12.5px; line-height: 1.45; flex-wrap: wrap; }
-        .rep-cost-banner.unconfirmed { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.1); }
-        .rep-charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px; width: 100%; }
-        .rep-cat-tab.locked { opacity: 0.72; }
-        .rep-chart-card { background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 12px; padding: 16px; min-width: 0; overflow: hidden; }
-        .rep-chart-title { font-size: 14px; font-weight: 700; color: var(--text-primary); margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
-        .rep-table-section { background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 12px; overflow: hidden; width: 100%; }
-        .rep-table-header { padding: 14px 16px; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
-        .rep-table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-        .rep-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-        .rep-table th { text-align: left; padding: 10px 12px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); background: var(--bg-elevated); border-bottom: 1px solid var(--border-color); white-space: nowrap; }
-        .rep-table td { padding: 10px 12px; border-bottom: 1px solid var(--border-color); color: var(--text-primary); vertical-align: middle; }
-        .rep-table tr:last-child td { border-bottom: none; }
-        .rep-table tr:hover td { background: rgba(99, 102, 241, 0.04); }
-        .rep-mobile-cards { display: none; flex-direction: column; gap: 10px; padding: 12px; }
-        .rep-mobile-row-card { border: 1px solid var(--border-color); border-radius: 10px; padding: 12px; background: var(--bg-elevated); display: flex; flex-direction: column; gap: 6px; }
-        .rep-mobile-field { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12.5px; }
-        .rep-mobile-field-label { color: var(--text-muted); font-size: 11.5px; font-weight: 600; }
-        .rep-mobile-field-val { color: var(--text-primary); font-weight: 600; text-align: right; word-break: break-word; }
-        @media (max-width: 767px) {
-          .rep-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-          .rep-kpi-card { padding: 10px 12px; }
-          .rep-kpi-value { font-size: 17px; }
-          .rep-charts-grid { grid-template-columns: 1fr; }
-          .rep-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-          .rep-table-scroll.has-mobile-cards { display: none; }
-          .rep-mobile-cards { display: flex; }
-        }
-        @media (max-width: 420px) {
-          .rep-kpi-grid { grid-template-columns: 1fr; }
-          .rep-filter-grid { grid-template-columns: 1fr; }
-        }
-        @media print {
-          .sidebar, .topbar, .rep-export-toolbar, .rep-cat-tabs, .rep-filter-card, .pos-mobile-bottom-bar { display: none !important; }
-          .rep-shell { padding: 0 !important; gap: 12px !important; }
-          .rep-table-scroll.has-mobile-cards { display: block !important; }
-          .rep-mobile-cards { display: none !important; }
-        }
-      `;
-      document.head.appendChild(styleEl);
+      // Business reports CSS is included statically in <head><style> so Tauri Desktop CSP and Web share identical styles.
     }
 
     function formatReportCellValue(val, format) {

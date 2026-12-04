@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' 'unsafe-inline' data: blob: https:; script-src-attr 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost tauri: http://tauri.localhost https://tauri.localhost http://localhost:* http://127.0.0.1:* https://*.onrender.com https://*.supabase.co"
+      "csp": "default-src 'self' data: blob: https:; style-src 'self' blob: 'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:*; script-src-attr 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost tauri: http://tauri.localhost https://tauri.localhost http://localhost:* http://127.0.0.1:* https://*.onrender.com https://*.supabase.co"
     }
   },
   "bundle": {
