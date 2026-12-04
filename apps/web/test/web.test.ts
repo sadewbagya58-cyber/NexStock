@@ -310,19 +310,20 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('Enterprise');
     });
 
-    it('verifies public/index.html routes unauthenticated visitors and signout to welcome view', () => {
+    it('verifies public/index.html routes unauthenticated visitors and signout via resolveUnauthenticatedEntryView (welcome on Web, login on Desktop)', () => {
       const indexPath = resolve(WEB_ROOT, 'public/index.html');
       const html = readFileSync(indexPath, 'utf8');
 
-      // Verifies unauthenticated visitors land on welcome view
-      expect(html).toMatch(/if \(!storedToken[\s\S]*?renderView\('welcome'\);/);
-      expect(html).toContain("renderView('welcome');");
+      // Verifies unauthenticated visitors use resolveUnauthenticatedEntryView() ('welcome' on Browser/PWA, 'login' on Desktop)
+      expect(html).toContain('function resolveUnauthenticatedEntryView()');
+      expect(html).toMatch(/if \(!storedToken[\s\S]*?renderView\(resolveUnauthenticatedEntryView\(\)\);/);
+      expect(html).toContain('renderView(resolveUnauthenticatedEntryView());');
 
-      // Verifies signout redirects to welcome view
-      expect(html).toContain("showToast('You have been signed out.', 'info');\n      renderView('welcome');");
+      // Verifies signout redirects via resolveUnauthenticatedEntryView()
+      expect(html).toContain("showToast('You have been signed out.', 'info');\n      renderView(resolveUnauthenticatedEntryView());");
 
-      // Verifies unauthenticated logo click leads to welcome
-      expect(html).toContain("} else {\n          renderView('welcome');\n        }");
+      // Verifies unauthenticated logo click uses resolveUnauthenticatedEntryView()
+      expect(html).toContain("} else {\n          renderView(resolveUnauthenticatedEntryView());\n        }");
     });
 
     it('verifies elimination of all hardcoded demo and location strings', () => {
@@ -559,7 +560,7 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('b.innerText = \'Signing out...\';');
       expect(html).toContain('state.sessionEpoch = (state.sessionEpoch || 0) + 1;');
       expect(html).toContain("showToast('You have been signed out.', 'info');");
-      expect(html).toContain("renderView('welcome');");
+      expect(html).toContain('renderView(resolveUnauthenticatedEntryView());');
 
       // Non-blocking background logout with AbortController
       expect(html).toContain('new AbortController()');
@@ -2727,7 +2728,7 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       const html = readFileSync(indexPath, 'utf8');
 
       // 1. Unauthenticated fast-path preserves target AUTH_VIEWS instead of unconditionally kicking to welcome
-      expect(html).toContain('const initialRoute = getRouteFromLocation();');
+      expect(html).toContain('const initialRoute = normalizeDesktopPublicRoute(getRouteFromLocation());');
       expect(html).toContain('if (initialRoute && AUTH_VIEWS.includes(initialRoute))');
 
       // 2. Router synchronization does not strip query parameters from location hash
@@ -4775,6 +4776,39 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       storageMap.set('nexstock_refresh_token', 'browser_rt');
       expect(await sandbox.storeAuthSession?.('browser_rt_2', { id: 'u2' })).toBe(false);
       expect(storageMap.get('nexstock_refresh_token')).toBe('browser_rt');
+    });
+
+    it('routes Desktop unauthenticated/expired startup to #login while preserving #welcome for Browser/PWA', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const start = html.indexOf('function isDesktopNativeRuntime()');
+      const end = html.indexOf('async function persistClientAuthTokens(');
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const slice = html.slice(start, end);
+
+      let desktopFlag = true;
+      const sandbox: Record<string, unknown> & {
+        resolveUnauthenticatedEntryView?: () => string;
+        normalizeDesktopPublicRoute?: (v: string) => string;
+      } = {
+        window: {
+          NexStockOfflineClient: { hasTauriIpc: () => desktopFlag },
+        },
+      };
+      vm.runInNewContext(slice, sandbox);
+
+      expect(sandbox.resolveUnauthenticatedEntryView?.()).toBe('login');
+      expect(sandbox.normalizeDesktopPublicRoute?.('welcome')).toBe('login');
+      expect(sandbox.normalizeDesktopPublicRoute?.('signup')).toBe('signup');
+
+      desktopFlag = false;
+      expect(sandbox.resolveUnauthenticatedEntryView?.()).toBe('welcome');
+      expect(sandbox.normalizeDesktopPublicRoute?.('welcome')).toBe('welcome');
+
+      expect(html).toContain('async function clearExpiredSessionAndShowLogin(targetRoute = null)');
+      expect(html).toContain('else if (refreshed === false)');
+      expect(html).toContain('function resolveAuthenticatedTargetRoute(candidateRoute)');
+      expect(html).not.toContain('href="javascript:void(0)"');
     });
   });
 });

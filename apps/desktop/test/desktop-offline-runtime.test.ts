@@ -579,4 +579,34 @@ describe('@nexstock/desktop — Tauri v2 Offline-First SQLite Runtime & Bridge',
     expect(webHtml).toContain('refreshDesktopAccessToken');
     expect(webHtml).toContain('openEncryptedRecoveryRestoreModal');
   });
+
+  it('9. Stage 6 Hardening: verifies Desktop CSP inline event handlers, external opener IPC, NSIS downgrade hooks & HTTPS signing prep', () => {
+    const tauriRoot = resolve(process.cwd(), 'src-tauri');
+    const tauriConf = readFileSync(resolve(tauriRoot, 'tauri.conf.json'), 'utf8');
+    const commandsRs = readFileSync(resolve(tauriRoot, 'src/commands.rs'), 'utf8');
+    const libRs = readFileSync(resolve(tauriRoot, 'src/lib.rs'), 'utf8');
+    const nsisHooks = readFileSync(resolve(tauriRoot, 'windows/installer-hooks.nsh'), 'utf8');
+    const webHtml = readFileSync(resolve(process.cwd(), '../web/public/index.html'), 'utf8');
+    const offlineClientJs = readFileSync(
+      resolve(process.cwd(), '../web/public/nexstock-offline-client.js'),
+      'utf8',
+    );
+
+    expect(tauriConf).toContain("script-src-attr 'unsafe-inline'");
+    expect(tauriConf).toContain('http://ipc.localhost');
+    expect(tauriConf).toContain('"allowDowngrades": false');
+    expect(tauriConf).toContain('"tsp": true');
+    expect(tauriConf).toContain('"timestampUrl": "https://timestamp.digicert.com"');
+    expect(tauriConf).toContain('"installerHooks": "windows/installer-hooks.nsh"');
+
+    expect(nsisHooks).toContain('NSIS_HOOK_PREINSTALL');
+    expect(nsisHooks).toContain('NexStockGuiInitDowngradeCheck');
+    expect(nsisHooks).toContain('SetErrorLevel 2');
+
+    expect(commandsRs).toContain('pub fn desktop_open_external_url');
+    expect(libRs).toContain('commands::desktop_open_external_url');
+    expect(offlineClientJs).toContain('openExternalUrl');
+    expect(webHtml).toContain('function setupDesktopExternalLinks()');
+    expect(webHtml).toContain('function resolveUnauthenticatedEntryView()');
+  });
 });

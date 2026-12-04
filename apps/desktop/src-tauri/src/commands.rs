@@ -3868,6 +3868,49 @@ pub fn desktop_import_encrypted_backup(
     import_encrypted_backup_impl(&db, req)
 }
 
+pub fn validate_safe_external_url(raw: &str) -> Result<String, String> {
+    if raw.chars().any(|c| c.is_control()) {
+        return Err("External URL contains invalid control characters.".to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err("External URL must be between 1 and 2048 characters.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let allowed = lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || (lower.starts_with("mailto:") && trimmed.len() > 7);
+    if !allowed {
+        return Err("Only https://, http://, and mailto: URLs are permitted.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub fn desktop_open_external_url(url: String) -> Result<(), String> {
+    let safe_url = validate_safe_external_url(&url)?;
+    #[cfg(target_os = "windows")]
+    {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let mut target: Vec<u16> = safe_url.encode_utf16().collect();
+        target.push(0);
+        let rc = unsafe { ShellExecuteW(null_mut(), op.as_ptr(), target.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+        if (rc as isize) <= 32 {
+            return Err(format!("Failed opening external URL (ShellExecuteW code {}).", rc as isize));
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = safe_url;
+        Err("External URL opener is only implemented on Windows desktop.".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4655,5 +4698,18 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_safe_external_url_allows_only_safe_schemes() {
+        assert_eq!(
+            validate_safe_external_url(" https://nexstock.app/docs ").unwrap(),
+            "https://nexstock.app/docs"
+        );
+        assert!(validate_safe_external_url("mailto:support@nexstock.app").is_ok());
+        assert!(validate_safe_external_url("javascript:alert(1)").is_err());
+        assert!(validate_safe_external_url("file:///C:/Windows/System32/cmd.exe").is_err());
+        assert!(validate_safe_external_url("ms-msdt:/id").is_err());
+        assert!(validate_safe_external_url("https://nexstock.app\r\n").is_err());
     }
 }

@@ -140,6 +140,7 @@ pub fn run() {
             commands::desktop_clear_auth_session,
             commands::desktop_export_encrypted_backup,
             commands::desktop_import_encrypted_backup,
+            commands::desktop_open_external_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building NexStock Tauri desktop runtime");

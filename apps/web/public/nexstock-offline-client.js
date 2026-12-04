@@ -2221,6 +2221,20 @@
     return res;
   }
 
+  async function openExternalUrl(url) {
+    const clean = String(url || '').trim();
+    if (!clean) return false;
+    if (hasTauriIpc()) {
+      await invokeTauriStrict('desktop_open_external_url', { url: clean });
+      return true;
+    }
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(clean, '_blank', 'noopener,noreferrer');
+      return true;
+    }
+    return false;
+  }
+
   global.NexStockOfflineClient = {
     detectClientPlatform,
     hasTauriIpc,
@@ -2262,6 +2276,7 @@
     clearAuthSession,
     getDesktopRuntimeStatus,
     checkDesktopIntegrity,
+    openExternalUrl,
     queueDesktopPrintJob,
     flushDesktopSyncOutbox,
     enrollDeviceIfEntitled,

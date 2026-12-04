@@ -1774,8 +1774,8 @@
     /* Toast Notifications */
     .toast-container {
       position: fixed;
-      top: 24px;
-      right: 24px;
+      top: 72px;
+      right: 20px;
       z-index: 999999 !important;
       pointer-events: none;
       display: flex;
@@ -4747,6 +4747,28 @@
       return Boolean(window.NexStockOfflineClient && typeof window.NexStockOfflineClient.hasTauriIpc === 'function' && window.NexStockOfflineClient.hasTauriIpc());
     }
 
+    const GUEST_ONLY_AUTH_VIEWS = ['welcome', 'login', 'signup', 'forgot-password'];
+
+    function resolveUnauthenticatedEntryView() {
+      const hasTauri = isDesktopNativeRuntime() || (typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__));
+      return hasTauri ? 'login' : 'welcome';
+    }
+
+    function normalizeDesktopPublicRoute(viewName) {
+      if (!viewName) return viewName;
+      if ((isDesktopNativeRuntime() || (typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__))) && viewName === 'welcome') {
+        return 'login';
+      }
+      return viewName;
+    }
+
+    function resolveAuthenticatedTargetRoute(candidateRoute) {
+      if (candidateRoute && !GUEST_ONLY_AUTH_VIEWS.includes(candidateRoute) && canAccessView(candidateRoute)) {
+        return candidateRoute;
+      }
+      return resolveDefaultLandingView();
+    }
+
     async function persistClientAuthTokens(sessionToken, refreshToken, userObj) {
       state.token = sessionToken || '';
       const exp = sessionToken ? getTokenExpiry(sessionToken) : null;
@@ -4924,7 +4946,7 @@
       userId: '',
       fullName: '',
       memberships: [],
-      activeView: 'welcome',
+      activeView: resolveUnauthenticatedEntryView(),
       theme: 'light',
       activeShift: null,
       cart: [],
@@ -7430,7 +7452,7 @@
       if (mobileSubbar) mobileSubbar.style.display = 'none';
 
       showToast('You have been signed out.', 'info');
-      renderView('welcome');
+      renderView(resolveUnauthenticatedEntryView());
 
       // Non-blocking fire-and-forget background logout call with AbortController timeout
       if (tokenToRevoke) {
@@ -7485,7 +7507,7 @@
         } else if (state.token) {
           renderView('onboard-business');
         } else {
-          renderView('welcome');
+          renderView(resolveUnauthenticatedEntryView());
         }
       };
     }
@@ -7653,7 +7675,7 @@
         }
       }
 
-      return 'welcome';
+      return resolveUnauthenticatedEntryView();
     }
 
     function formatViewTitle(viewName) {
@@ -8188,7 +8210,7 @@
           if (topbarAuthActions) {
             topbarAuthActions.style.display = 'flex';
             topbarAuthActions.innerHTML = `
-              <button type="button" class="btn btn-secondary btn-sm" onclick="renderView('welcome')">Home</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="renderView(resolveUnauthenticatedEntryView())">Home</button>
               <button type="button" class="btn btn-secondary btn-sm" onclick="renderView('login')">Sign In</button>
               <button type="button" class="btn btn-primary btn-sm legal-public-hide-xs" onclick="renderView('signup')">Get Started</button>
             `;
@@ -8332,7 +8354,7 @@
         }
 
         if (!state.token && !PUBLIC_LEGAL_VIEWS.includes(view)) {
-          renderView('welcome');
+          renderView(resolveUnauthenticatedEntryView());
           return;
         }
         if (!state.tenantId && !PUBLIC_LEGAL_VIEWS.includes(view)) {
@@ -8891,9 +8913,9 @@
                 <div>
                   <div>
                     I agree to the
-                    <a href="javascript:void(0)" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('terms-of-service');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Terms of Service</a>
+                    <a href="#" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('terms-of-service');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Terms of Service</a>
                     and
-                    <a href="javascript:void(0)" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('privacy-policy');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Privacy Policy</a>
+                    <a href="#" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('privacy-policy');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Privacy Policy</a>
                     <span style="color: var(--status-danger);">*</span>
                   </div>
                   <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">
@@ -11290,7 +11312,7 @@
               <input type="text" class="form-input" id="editProdBarcode" value="${escapeHtml(p.primaryBarcode || '')}" placeholder="Optional barcode">
             </div>
             <div style="margin-top: 6px; font-size: 12px;">
-              <a href="javascript:void(0)" onclick="closeModal(); openBarcodeLabelModal('${productId}');" style="color: var(--accent-primary); text-decoration: underline; font-weight: 500;">
+              <a href="#" onclick="event.preventDefault(); closeModal(); openBarcodeLabelModal('${productId}');" style="color: var(--accent-primary); text-decoration: underline; font-weight: 500;">
                 🏷️ Manage Additional Barcodes &amp; Print Labels &rarr;
               </a>
             </div>
@@ -27800,7 +27822,11 @@
           body: JSON.stringify({ invoiceId, providerCode })
         });
         if (res?.configured && res?.checkoutUrl) {
-          window.open(res.checkoutUrl, '_blank', 'noopener,noreferrer');
+          if (isDesktopNativeRuntime() && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.openExternalUrl === 'function') {
+            window.NexStockOfflineClient.openExternalUrl(res.checkoutUrl).catch(() => {});
+          } else {
+            window.open(res.checkoutUrl, '_blank', 'noopener,noreferrer');
+          }
         } else {
           showToast(res?.message || 'Online gateway is not configured yet. Please complete payment using Manual Bank Transfer above.', 'info');
         }
@@ -39683,9 +39709,9 @@
                 <div>
                   <div>
                     I agree to the
-                    <a href="javascript:void(0)" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('terms-of-service');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Terms of Service</a>
+                    <a href="#" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('terms-of-service');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Terms of Service</a>
                     and
-                    <a href="javascript:void(0)" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('privacy-policy');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Privacy Policy</a>
+                    <a href="#" onclick="event.preventDefault(); event.stopPropagation(); openLegalDocumentModal('privacy-policy');" style="color: var(--accent-primary); font-weight: 600; text-decoration: underline;">Privacy Policy</a>
                     <span style="color: var(--status-danger);">*</span>
                   </div>
                   <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">
@@ -40806,16 +40832,36 @@
       if (!storedToken && !storedRefreshToken && !hasDesktopRefresh) {
         state.isInitializing = false;
         state._isInitRunning = false;
-        const targetRoute = state.pendingTargetView || getRouteFromLocation();
+        const targetRoute = normalizeDesktopPublicRoute(state.pendingTargetView || getRouteFromLocation());
         state.pendingTargetView = null;
         setAppInitPhase(APP_INIT_STATES.READY);
         if (targetRoute && (AUTH_VIEWS.includes(targetRoute) || PUBLIC_LEGAL_VIEWS.includes(targetRoute))) {
           renderView(targetRoute);
         } else {
-          renderView('welcome');
+          renderView(resolveUnauthenticatedEntryView());
         }
         window._appPerf.mark('fully_ready');
         return;
+      }
+
+      async function clearExpiredSessionAndShowLogin(targetRoute = null) {
+        state.isInitializing = false;
+        state._isInitRunning = false;
+        state.pendingTargetView = null;
+        await clearClientAuthTokens();
+        try {
+          localStorage.removeItem('nexstock_active_membership');
+          localStorage.removeItem('nexstock_user_profile');
+        } catch {}
+        showToast('Your session has expired. Please sign in again.', 'warning');
+        setAppInitPhase(APP_INIT_STATES.READY);
+        const resolved = normalizeDesktopPublicRoute(targetRoute);
+        if (resolved && (AUTH_VIEWS.includes(resolved) || PUBLIC_LEGAL_VIEWS.includes(resolved))) {
+          renderView(resolved);
+        } else {
+          renderView(resolveUnauthenticatedEntryView());
+        }
+        window._appPerf.mark('session_expired');
       }
 
       setAppInitPhase(APP_INIT_STATES.RESTORING_SESSION, 'Restoring session...');
@@ -40831,7 +40877,7 @@
         if (locRoute === 'platform-admin' && !canAccessView('platform-admin')) {
           state.pendingTargetView = 'platform-admin';
         }
-        const initialRoute = (locRoute && canAccessView(locRoute)) ? locRoute : resolveDefaultLandingView();
+        const initialRoute = resolveAuthenticatedTargetRoute(locRoute);
         if (initialRoute !== 'platform-admin') {
           if (state.pendingTargetView !== 'platform-admin') state.pendingTargetView = null;
         } else {
@@ -40876,6 +40922,10 @@
             const refreshed = await refreshAccessToken();
             if (refreshed === true && state.token) {
               activeToken = state.token;
+            } else if (refreshed === false) {
+              if (coldBootTimer) clearTimeout(coldBootTimer);
+              await clearExpiredSessionAndShowLogin(getRouteFromLocation());
+              return;
             }
           }
         }
@@ -40916,16 +40966,7 @@
               }).catch(() => null);
             } else if (refreshed === false) {
               if (coldBootTimer) clearTimeout(coldBootTimer);
-              state.isInitializing = false;
-              state._isInitRunning = false;
-              state.pendingTargetView = null;
-              await clearClientAuthTokens();
-              localStorage.removeItem('nexstock_active_membership');
-              localStorage.removeItem('nexstock_user_profile');
-              showToast('Your session has expired. Please sign in again.', 'warning');
-              setAppInitPhase(APP_INIT_STATES.READY);
-              renderView('welcome');
-              window._appPerf.mark('session_expired');
+              await clearExpiredSessionAndShowLogin(null);
               return;
             }
           }
@@ -41000,9 +41041,9 @@
           const locRoute = getRouteFromLocation() || bootRequestedRoute;
           const candidateRoute = state.pendingTargetView || locRoute;
           const needAdminRoute = candidateRoute === 'platform-admin' && state.user?.isPlatformAdmin === true && state.activeView !== 'platform-admin';
-          // Re-render if initial fast-path was skipped, admin route changed, or saved branch context shifted after boot sync
-          if (!hasCachedMembership || state.activeView === 'welcome' || needAdminRoute || branchContextShifted) {
-            const targetRoute = (candidateRoute && canAccessView(candidateRoute)) ? candidateRoute : resolveDefaultLandingView();
+          // Re-render if initial fast-path was skipped, landing on a guest auth view, admin route changed, or saved branch context shifted after boot sync
+          if (!hasCachedMembership || GUEST_ONLY_AUTH_VIEWS.includes(state.activeView) || needAdminRoute || branchContextShifted) {
+            const targetRoute = resolveAuthenticatedTargetRoute(candidateRoute);
             state.pendingTargetView = null;
             if (!AUTH_VIEWS.includes(targetRoute)) {
               setAppInitPhase(APP_INIT_STATES.LOADING_DASHBOARD, targetRoute === 'dashboard' ? 'Loading dashboard...' : 'Loading NexStock...');
@@ -41018,20 +41059,8 @@
         }
 
         if (res && (res.status === 401 || res.status === 403)) {
-          state.isInitializing = false;
-          state._isInitRunning = false;
           const targetRoute = state.pendingTargetView || getRouteFromLocation();
-          state.pendingTargetView = null;
-          await clearClientAuthTokens();
-          localStorage.removeItem('nexstock_active_membership');
-          localStorage.removeItem('nexstock_user_profile');
-          showToast('Your session has expired. Please sign in again.', 'warning');
-          setAppInitPhase(APP_INIT_STATES.READY);
-          if (targetRoute && (AUTH_VIEWS.includes(targetRoute) || PUBLIC_LEGAL_VIEWS.includes(targetRoute))) {
-            renderView(targetRoute);
-          } else {
-            renderView('welcome');
-          }
+          await clearExpiredSessionAndShowLogin(targetRoute);
           window._appPerf.mark('session_rejected');
           return;
         }
@@ -41053,7 +41082,7 @@
           const savedCountry = localStorage.getItem('nexstock_active_country');
           const savedTimezone = localStorage.getItem('nexstock_active_timezone');
           const locRoute = getRouteFromLocation();
-          const targetRoute = state.pendingTargetView || (locRoute && canAccessView(locRoute) ? locRoute : resolveDefaultLandingView());
+          const targetRoute = state.pendingTargetView || resolveAuthenticatedTargetRoute(locRoute);
           state.pendingTargetView = null;
           if (savedTenantId) {
             state.tenantId = savedTenantId;
@@ -41092,7 +41121,7 @@
           const savedCountry = localStorage.getItem('nexstock_active_country');
           const savedTimezone = localStorage.getItem('nexstock_active_timezone');
           const locRoute = getRouteFromLocation();
-          const targetRoute = state.pendingTargetView || (locRoute && canAccessView(locRoute) ? locRoute : resolveDefaultLandingView());
+          const targetRoute = state.pendingTargetView || resolveAuthenticatedTargetRoute(locRoute);
           state.pendingTargetView = null;
           if (savedTenantId) {
             state.tenantId = savedTenantId;
@@ -45823,11 +45852,11 @@
     // Immediate fast path: if user is definitely unauthenticated, resolve initial public route without flash
     if (!storedSessionToken && !storedRefreshToken) {
       state.isInitializing = false;
-      const initialRoute = getRouteFromLocation();
+      const initialRoute = normalizeDesktopPublicRoute(getRouteFromLocation());
       if (initialRoute && AUTH_VIEWS.includes(initialRoute)) {
         renderView(initialRoute);
       } else {
-        renderView('welcome');
+        renderView(resolveUnauthenticatedEntryView());
       }
       window._appPerf.mark('initial_view_painted');
     } else {
@@ -45840,7 +45869,7 @@
         if (locRoute === 'platform-admin' && !canAccessView('platform-admin')) {
           state.pendingTargetView = 'platform-admin';
         }
-        const targetRoute = (locRoute && canAccessView(locRoute)) ? locRoute : resolveDefaultLandingView();
+        const targetRoute = resolveAuthenticatedTargetRoute(locRoute);
         if (state.pendingTargetView !== 'platform-admin') {
           state.pendingTargetView = null;
         }
@@ -45991,8 +46020,31 @@
       });
     }
 
+    function setupDesktopExternalLinks() {
+      if (typeof document === 'undefined' || !isDesktopNativeRuntime()) return;
+      if (window._nexstockDesktopLinksBound) return;
+      window._nexstockDesktopLinksBound = true;
+
+      document.addEventListener('click', (e) => {
+        const anchor = e.target && typeof e.target.closest === 'function' ? e.target.closest('a[href]') : null;
+        if (!anchor) return;
+        const href = (anchor.getAttribute('href') || '').trim();
+        if (!href || href.startsWith('#')) return;
+        const lower = href.toLowerCase();
+        const isMailto = lower.startsWith('mailto:');
+        const isExternalHttp = (lower.startsWith('https://') || lower.startsWith('http://'))
+          && !lower.startsWith(window.location.origin.toLowerCase());
+        if ((isMailto || (anchor.getAttribute('target') === '_blank' && isExternalHttp))
+          && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.openExternalUrl === 'function') {
+          e.preventDefault();
+          window.NexStockOfflineClient.openExternalUrl(href).catch(() => {});
+        }
+      });
+    }
+
     function startDesktopAppRuntime() {
       setupDesktopKeyboardShortcuts();
+      setupDesktopExternalLinks();
       const bootRes = initApp();
       if (bootRes && typeof bootRes.finally === 'function') {
         bootRes.finally(dismissDesktopBootSplash);
