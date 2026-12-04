@@ -21,7 +21,9 @@
     "build": "corepack pnpm -r run build",
     "dev": "node scripts/dev.js",
     "dev:api": "corepack pnpm --filter @nexstock/api run dev",
-    "dev:web": "corepack pnpm --filter @nexstock/web run dev"
+    "dev:web": "corepack pnpm --filter @nexstock/web run dev",
+    "dev:desktop:web": "corepack pnpm --filter @nexstock/web run build && corepack pnpm --filter @nexstock/desktop run dev:web",
+    "dev:desktop": "corepack pnpm --filter @nexstock/desktop exec tauri dev"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",

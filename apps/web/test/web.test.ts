@@ -4035,11 +4035,12 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(apiFetchBody).toContain("method === 'GET' && !options._netRetried && !options.noRetry");
       expect(apiFetchBody).toContain('invalidateTenantViewCacheForMutation(normalizedEndpoint)');
 
-      // Visibility / focus / pageshow wakeup recovery & SSE token refresh + ?since=
+      // Visibility / focus / pageshow wakeup recovery & SSE token refresh + epoch-ms polling cursor
       expect(html).toContain('async function resumeFromInactivityIfNeeded(');
       expect(html).toContain('/v1/health/live');
       expect(html).toContain('document.addEventListener(\'visibilitychange\'');
-      expect(html).toContain('&since=${encodeURIComponent(lastRealtimeEventId)}');
+      expect(html).toContain('buildRealtimePollUrl(state.tenantId, state.branchId');
+      expect(html).not.toContain('&since=${encodeURIComponent(lastRealtimeEventId)}');
 
       // Scoped view cache helpers & non-destructive refresh
       expect(html).toContain('function paintCachedHtmlIfPresent(');
@@ -4409,6 +4410,371 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('id="subHeroCurrentPlanBadge"');
       expect(html).toContain('Scheduled Next Cycle');
       expect(html).toContain('Pending Verification');
+    });
+  });
+
+  // ============================================================================
+  // DESKTOP STAGE 3: RESPONSIVE TOPBAR POLISH & NATIVE SHELL ISOLATION
+  // ============================================================================
+  describe('29. Desktop Stage 3: Responsive Topbar (900-1366px) & Native Splash/Shortcut Isolation', () => {
+    it('prevents desktop topbar overlap across 900-1366px while preserving mobile subbar and isolating Tauri shell hooks', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // Responsive topbar rules for 900-1366px without changing canonical brand mark
+      expect(html).toContain('@media (min-width: 961px)');
+      expect(html).toContain('display: none !important;');
+      expect(html).toContain('@media (min-width: 769px) and (max-width: 1180px)');
+      expect(html).toContain('@media (min-width: 769px) and (max-width: 960px)');
+      expect(html).toContain('min-width: 0;');
+
+      // Tauri-only splash & shortcut isolation so browser PWA does not flash desktop boot splash
+      expect(html).toContain('id="nexstockDesktopBootSplash"');
+      expect(html).toContain('if (window.__TAURI_INTERNALS__)');
+      expect(html).toContain('function setupDesktopKeyboardShortcuts()');
+      expect(html).toContain("e.key === 'F11'");
+      expect(html).toContain("e.ctrlKey && e.shiftKey && (e.key === 'T' || e.key === 't')");
+    });
+  });
+
+  // ============================================================================
+  // STAGE 4A: REALTIME POLLING EPOCH CURSOR & DEDUPLICATION REGRESSION SUITE
+  // ============================================================================
+  describe('30. Stage 4A: Realtime Polling Epoch-Ms Cursor & Error-Safe Processing', () => {
+    it('enforces epoch-ms cursor separation, UUID-never-sent, same-ms handling, dedup, malformed timestamps & retry safety', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const start = html.indexOf('let realtimeEventSource = null;');
+      const end = html.indexOf('let realtimeSseRecoveryInFlight = false;');
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+
+      const slice = html.slice(start, end);
+      const sandbox: Record<string, unknown> & {
+        parseRealtimeEventTimestampMs?: (v: unknown) => number | null;
+        getRealtimePollSinceEpochMs?: (c: number | null, s: number | null) => number | null;
+        buildRealtimePollUrl?: (t: string, b: string | null, c?: number | null, s?: number | null) => string;
+        applyRealtimePollBatch?: (res: unknown, fn: (ev: unknown) => unknown) => { processed: number; deduplicated: number; failed: boolean };
+        recordRealtimeSseEventCursor?: (ev: unknown) => void;
+        getState?: () => { id: string | null; epoch: number | null; serverEpoch: number | null; seenCount: number };
+      } = {};
+      vm.runInNewContext(
+        `${slice}\nfunction getState() { return { id: lastRealtimeEventId, epoch: lastRealtimeEventEpochMs, serverEpoch: lastRealtimeServerEpochMs, seenCount: processedRealtimeEventIds.size }; }`,
+        sandbox,
+      );
+
+      // 1. Valid epoch-ms parsing & URL cursor formatting
+      const t1Iso = '2026-12-03T10:00:00.500Z';
+      const t1Ms = Date.parse(t1Iso);
+      expect(sandbox.parseRealtimeEventTimestampMs?.(t1Iso)).toBe(t1Ms);
+      expect(sandbox.parseRealtimeEventTimestampMs?.(t1Ms)).toBe(t1Ms);
+      expect(sandbox.parseRealtimeEventTimestampMs?.(String(t1Ms))).toBe(t1Ms);
+
+      // 2. Malformed timestamps never corrupt cursor into NaN / UUID / negative
+      const uuid1 = '550e8400-e29b-41d4-a716-446655440001';
+      const uuid2 = '550e8400-e29b-41d4-a716-446655440002';
+      const uuid3 = '550e8400-e29b-41d4-a716-446655440003';
+      const uuid4 = '550e8400-e29b-41d4-a716-446655440004';
+      expect(sandbox.parseRealtimeEventTimestampMs?.(uuid1)).toBeNull();
+      expect(sandbox.parseRealtimeEventTimestampMs?.('not-a-timestamp')).toBeNull();
+      expect(sandbox.parseRealtimeEventTimestampMs?.('')).toBeNull();
+      expect(sandbox.parseRealtimeEventTimestampMs?.(null)).toBeNull();
+      expect(sandbox.parseRealtimeEventTimestampMs?.(-5)).toBeNull();
+
+      // 3. UUID event ID is tracked independently & NEVER sent in since= query param
+      const delivered: string[] = [];
+      const b1 = sandbox.applyRealtimePollBatch?.(
+        {
+          events: [
+            { id: uuid1, timestamp: t1Iso, eventType: 'STOCK_CHANGED', data: { ok: 1 } },
+          ],
+          currentEpoch: t1Ms,
+        },
+        (ev) => { delivered.push((ev as { id: string }).id); },
+      );
+      expect(b1).toEqual({ processed: 1, deduplicated: 0, failed: false });
+      expect(sandbox.getState?.().id).toBe(uuid1);
+      const urlAfterFirst = sandbox.buildRealtimePollUrl?.('ten-1', 'br-1') ?? '';
+      expect(urlAfterFirst).not.toContain(uuid1);
+      expect(urlAfterFirst).toContain(`since=${t1Ms - 1}`);
+
+      // 4. Multiple events with IDENTICAL timestamp (t1Iso) + duplicate re-delivery of uuid1
+      const b2 = sandbox.applyRealtimePollBatch?.(
+        {
+          events: [
+            { id: uuid1, timestamp: t1Iso, eventType: 'STOCK_CHANGED', data: { ok: 1 } },
+            { id: uuid2, timestamp: t1Iso, eventType: 'PRICE_CHANGED', data: { ok: 2 } },
+          ],
+          currentEpoch: t1Ms + 25,
+        },
+        (ev) => { delivered.push((ev as { id: string }).id); },
+      );
+      expect(b2).toEqual({ processed: 1, deduplicated: 1, failed: false });
+      expect(delivered).toEqual([uuid1, uuid2]);
+      // Once serverEpoch > cursorEpoch, since advances cleanly to exact t1Ms
+      expect(sandbox.buildRealtimePollUrl?.('ten-1', null)).toBe(`/v1/realtime/poll?tenantId=ten-1&since=${t1Ms}`);
+
+      // 5. Network interruption reconnect + empty response preserves cursor & avoids missing events
+      const urlReconnect = sandbox.buildRealtimePollUrl?.('ten-1', null) ?? '';
+      expect(urlReconnect).toBe(`/v1/realtime/poll?tenantId=ten-1&since=${t1Ms}`);
+      const bEmpty = sandbox.applyRealtimePollBatch?.({ events: [], currentEpoch: t1Ms + 500 }, () => {});
+      expect(bEmpty).toEqual({ processed: 0, deduplicated: 0, failed: false });
+
+      // 6. Malformed timestamp on an event processes event safely without NaN cursor corruption
+      const t2Ms = t1Ms + 1000;
+      const bMalformed = sandbox.applyRealtimePollBatch?.(
+        {
+          events: [{ id: uuid3, timestamp: 'bad-iso-string', eventType: 'NOTIFICATION_CREATED', data: {} }],
+          currentEpoch: t2Ms,
+        },
+        (ev) => { delivered.push((ev as { id: string }).id); },
+      );
+      expect(bMalformed).toEqual({ processed: 1, deduplicated: 0, failed: false });
+      expect(Number.isInteger(sandbox.getState?.().epoch)).toBe(true);
+      expect(sandbox.getState?.().epoch).toBe(t1Ms);
+
+      // 7. Failed processing of event prevents cursor advancement and allows safe retry
+      const t3Iso = new Date(t2Ms + 2000).toISOString();
+      let failOnce = true;
+      const bFail = sandbox.applyRealtimePollBatch?.(
+        {
+          events: [{ id: uuid4, timestamp: t3Iso, eventType: 'STOCK_CHANGED', data: {} }],
+          currentEpoch: t2Ms + 2500,
+        },
+        (ev) => {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error('Transient UI handler error');
+          }
+          delivered.push((ev as { id: string }).id);
+        },
+      );
+      expect(bFail).toEqual({ processed: 0, deduplicated: 0, failed: true });
+      // Cursor must NOT advance past failed event (stays at t1Ms)
+      expect(sandbox.getState?.().epoch).toBe(t1Ms);
+
+      // Retry succeeds cleanly and only now advances cursor to Date.parse(t3Iso)
+      const bRetry = sandbox.applyRealtimePollBatch?.(
+        {
+          events: [{ id: uuid4, timestamp: t3Iso, eventType: 'STOCK_CHANGED', data: {} }],
+          currentEpoch: Date.parse(t3Iso) + 10,
+        },
+        (ev) => { delivered.push((ev as { id: string }).id); },
+      );
+      expect(bRetry).toEqual({ processed: 1, deduplicated: 0, failed: false });
+      expect(sandbox.getState?.().epoch).toBe(Date.parse(t3Iso));
+      expect(delivered).toEqual([uuid1, uuid2, uuid3, uuid4]);
+    });
+
+    it('preserves full offline POS line metadata, uses isDeviceOffline for waste drafts, and surfaces desktop SQLite status in Sync Center', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).toContain('stockIntakeLotId: c.stockIntakeLotId || null');
+      expect(html).toContain('conversionFactorToBase: Number(c.conversionFactorToBase || 1).toFixed(6)');
+      expect(html).toContain('if (isDeviceOffline() && window.NexStockOfflineClient)');
+      expect(html).toContain('if (confirmImmediately && isDeviceOffline())');
+      expect(html).toContain('SQLite Schema v${desktopStatus.schemaVersion}');
+    });
+  });
+
+  // ============================================================================
+  // STAGE 5: AUTO DEVICE ENROLLMENT & SECURITY ENFORCEMENT REGRESSION SUITE
+  // ============================================================================
+  describe('31. Stage 5: Auto Device Enrollment & Offline Security Gateways', () => {
+    it('auto-enrolls eligible desktop/mobile devices, caches enrollment per tenant/branch, skips READ_ONLY/unentitled plans, and locks REVOKED devices', async () => {
+      const offlineJs = readFileSync(resolve(WEB_ROOT, 'public/nexstock-offline-client.js'), 'utf8');
+      const storageMap = new Map<string, string>();
+      const enrollCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+      const tauriCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+      let currentDeviceRow: Record<string, unknown> | null = {
+        deviceId: '0192c100-0000-7000-8000-000000000099',
+        tenantId: 'ten-s5',
+        securityStatus: 'ACTIVE',
+      };
+
+      const start = offlineJs.indexOf('async function enrollDeviceIfEntitled(params)');
+      const end = offlineJs.indexOf('async function flushDesktopSyncOutbox(');
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const fnSlice = offlineJs.slice(start, end);
+
+      const sandbox: Record<string, unknown> & {
+        enrollDeviceIfEntitled?: (p: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      } = {
+        STORES: { DEVICE: 'device' },
+        localStorage: {
+          getItem: (k: string) => storageMap.get(k) ?? null,
+          setItem: (k: string, v: string) => { storageMap.set(k, v); },
+        },
+        navigator: { platform: 'Win32' },
+        getDeviceContext: async () => currentDeviceRow,
+        getSyncMetaState: async () => null,
+        detectClientPlatform: () => 'TAURI_DESKTOP',
+        getOrCreateDeviceId: () => '0192c100-0000-7000-8000-000000000099',
+        hasTauriIpc: () => true,
+        idbPut: async (_store: string, val: Record<string, unknown>) => {
+          currentDeviceRow = val;
+        },
+        invokeTauri: async (cmd: string, args: Record<string, unknown>) => {
+          tauriCalls.push({ cmd, args });
+          return { ok: true };
+        },
+      };
+      vm.runInNewContext(fnSlice, sandbox);
+
+      // 1. READ_ONLY / SUSPENDED / unentitled plans skip enrollment gracefully
+      const skippedReadOnly = await sandbox.enrollDeviceIfEntitled?.({
+        tenantId: 'ten-s5',
+        branchId: 'br-1',
+        subscriptionState: { status: 'READ_ONLY', isReadOnly: true },
+        apiFetchFn: async () => ({ ok: true }),
+      });
+      expect(skippedReadOnly).toEqual({
+        enrolled: false,
+        skipped: true,
+        reason: 'SUBSCRIPTION_READ_ONLY',
+      });
+
+      const skippedPlan = await sandbox.enrollDeviceIfEntitled?.({
+        tenantId: 'ten-s5',
+        branchId: 'br-1',
+        subscriptionState: { status: 'ACTIVE', isReadOnly: false, features: { desktopOfflinePos: false } },
+        apiFetchFn: async () => ({ ok: true }),
+      });
+      expect(skippedPlan).toEqual({
+        enrolled: false,
+        skipped: true,
+        reason: 'FEATURE_NOT_ENTITLED',
+      });
+
+      // 2. Entitled enrollment succeeds, syncs ACTIVE security state to Rust, and caches per branch
+      const activeEnroll = await sandbox.enrollDeviceIfEntitled?.({
+        tenantId: 'ten-s5',
+        branchId: 'br-1',
+        subscriptionState: { status: 'ACTIVE', isReadOnly: false, features: { desktopOfflinePos: true } },
+        apiFetchFn: async (url: string, init: { body: string }) => {
+          const parsed = JSON.parse(init.body) as Record<string, unknown>;
+          enrollCalls.push({ url, body: parsed });
+          return { id: parsed['deviceId'], status: 'ACTIVE' };
+        },
+      });
+      expect(activeEnroll?.['enrolled']).toBe(true);
+      expect(enrollCalls).toHaveLength(1);
+      expect(enrollCalls[0]?.url).toBe('/v1/sync/devices/enroll');
+      expect(tauriCalls.at(-1)?.cmd).toBe('desktop_set_device_security_state');
+      expect(tauriCalls.at(-1)?.args['status']).toBe('ACTIVE');
+
+      // 3. Cached within 15m -> no redundant HTTP POST
+      const cachedEnroll = await sandbox.enrollDeviceIfEntitled?.({
+        tenantId: 'ten-s5',
+        branchId: 'br-1',
+        subscriptionState: { status: 'ACTIVE', isReadOnly: false, features: { desktopOfflinePos: true } },
+        apiFetchFn: async () => {
+          throw new Error('Should not re-enroll within cache TTL');
+        },
+      });
+      expect(cachedEnroll).toMatchObject({ enrolled: true, cached: true });
+
+      // 4. Server REVOKED propagates locally to IDB & Rust SQLite security state and blocks future use
+      storageMap.clear();
+      await expect(
+        sandbox.enrollDeviceIfEntitled?.({
+          tenantId: 'ten-s5',
+          branchId: 'br-1',
+          subscriptionState: { status: 'ACTIVE', isReadOnly: false, features: { desktopOfflinePos: true } },
+          apiFetchFn: async () => {
+            const err = new Error('SYNC_DEVICE_REVOKED: Revoked by admin') as Error & { errorCode?: string };
+            err.errorCode = 'SYNC_DEVICE_REVOKED';
+            throw err;
+          },
+        }),
+      ).rejects.toThrow(/SYNC_DEVICE_REVOKED/);
+      expect(currentDeviceRow?.['securityStatus']).toBe('REVOKED');
+      expect(tauriCalls.at(-1)?.args['status']).toBe('REVOKED');
+    });
+  });
+
+  // ============================================================================
+  // STAGE 5.5: DESKTOP DPAPI REFRESH TOKENS & ENCRYPTED BACKUP WRAPPERS
+  // ============================================================================
+  describe('32. Stage 5.5: Desktop DPAPI Refresh-Token Isolation & Encrypted Recovery Backups', () => {
+    it('keeps Desktop refresh tokens out of localStorage, routes refresh via Rust DPAPI, and wraps encrypted backup IPC cleanly', async () => {
+      const offlineJs = readFileSync(resolve(WEB_ROOT, 'public/nexstock-offline-client.js'), 'utf8');
+      const start = offlineJs.indexOf('async function storeAuthSession(refreshToken, user)');
+      const end = offlineJs.indexOf('global.NexStockOfflineClient = {');
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const slice = offlineJs.slice(start, end);
+
+      const storageMap = new Map<string, string>([
+        ['nexstock_refresh_token', 'legacy_rt_value'],
+        ['nexstock_session_token', 'legacy_access_value'],
+      ]);
+      const ipcCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+      let isTauri = true;
+
+      const sandbox: Record<string, unknown> & {
+        storeAuthSession?: (rt: string, u: Record<string, unknown>) => Promise<boolean>;
+        hasAuthRefreshSession?: () => Promise<boolean>;
+        refreshDesktopAccessToken?: (baseUrl: string) => Promise<Record<string, unknown> | null>;
+        clearAuthSession?: () => Promise<void>;
+        exportEncryptedRecoveryBackup?: (t: string, b: string, p: string) => Promise<Record<string, unknown>>;
+      } = {
+        STORES: { OUTBOX: 'outbox', INVOICES: 'invoices', MOVEMENTS: 'movements', TRANSFERS: 'transfers', WASTE_DRAFTS: 'waste_drafts' },
+        localStorage: {
+          getItem: (k: string) => storageMap.get(k) ?? null,
+          setItem: (k: string, v: string) => { storageMap.set(k, v); },
+          removeItem: (k: string) => { storageMap.delete(k); },
+        },
+        hasTauriIpc: () => isTauri,
+        exportRecoveryBackup: async (tenantId: string, branchId: string) => ({
+          tenantId,
+          branchId,
+          deviceId: 'dev-stage55',
+          pendingOutbox: [],
+        }),
+        listOutboxCommands: async () => [],
+        idbPut: async () => {},
+        invokeTauri: async (cmd: string, args: Record<string, unknown>) => {
+          ipcCalls.push({ cmd, args });
+          if (cmd === 'desktop_has_auth_session') return { hasRefreshSession: true };
+          if (cmd === 'desktop_refresh_auth_session') return { ok: true, expired: false, token: 'new_access_jwt_in_memory' };
+          return { ok: true };
+        },
+        invokeTauriStrict: async (cmd: string, args: Record<string, unknown>) => {
+          ipcCalls.push({ cmd, args });
+          return { ok: true, encryptedEnvelopeJson: '{"formatVersion":2}' };
+        },
+      };
+      vm.runInNewContext(slice, sandbox);
+
+      // 1. storeAuthSession saves via desktop_store_auth_session and removes localStorage.nexstock_refresh_token
+      const storedOk = await sandbox.storeAuthSession?.('rt_dpapi_secret', { id: 'u1', email: 'a@b.c' });
+      expect(storedOk).toBe(true);
+      expect(storageMap.has('nexstock_refresh_token')).toBe(false);
+      expect(ipcCalls[0]?.cmd).toBe('desktop_store_auth_session');
+
+      // 2. Desktop checks refresh session via DPAPI IPC
+      expect(await sandbox.hasAuthRefreshSession?.()).toBe(true);
+
+      // 3. Refresh delegates via desktop_refresh_auth_session & migrates/clears legacy token if any
+      storageMap.set('nexstock_refresh_token', 'stale_legacy');
+      const refreshRes = await sandbox.refreshDesktopAccessToken?.('https://api.example.test');
+      expect(refreshRes?.['ok']).toBe(true);
+      expect(storageMap.has('nexstock_refresh_token')).toBe(false);
+
+      // 4. Encrypted backup forwards passphrase strictly to desktop_export_encrypted_backup (never stores in localStorage)
+      const bkRes = await sandbox.exportEncryptedRecoveryBackup?.('ten-1', 'br-1', 'MyStrongPass!9');
+      expect(bkRes?.['encryptedEnvelopeJson']).toContain('"formatVersion":2');
+      expect([...storageMap.values()].join('|')).not.toContain('MyStrongPass!9');
+
+      // 5. Clear clears both DPAPI and localStorage
+      await sandbox.clearAuthSession?.();
+      expect(ipcCalls.some((c) => c.cmd === 'desktop_clear_auth_session')).toBe(true);
+      expect(storageMap.has('nexstock_session_token')).toBe(false);
+
+      // 6. Browser/PWA unaffected when hasTauriIpc() returns false
+      isTauri = false;
+      storageMap.set('nexstock_refresh_token', 'browser_rt');
+      expect(await sandbox.storeAuthSession?.('browser_rt_2', { id: 'u2' })).toBe(false);
+      expect(storageMap.get('nexstock_refresh_token')).toBe('browser_rt');
     });
   });
 });

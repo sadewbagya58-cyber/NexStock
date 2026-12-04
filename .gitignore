@@ -22,6 +22,13 @@ target/
 *.p12
 *.pfx
 *.jks
+*.cer
+*.crt
+*.der
+*.p7b
+*.spc
+*.snk
+*.dpapi
 *credentials*.json
 *secret*.json
 
@@ -29,17 +36,30 @@ target/
 coverage/
 *.lcov
 
-# Local SQLite databases
+# Local SQLite databases, backups, and Tauri generated schemas
 *.db
 *.db-shm
 *.db-wal
 *.sqlite
+*.sqlite-shm
+*.sqlite-wal
 *.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3.bak
+*.sqlite3.old
+*.sqlite3.enc.staging
+migration-backups/
+*.nxbackup
+*.nxbackup.json
+apps/desktop/src-tauri/gen/
 
 # Logs & OS artifacts
+*.log
 npm-debug.log*
 pnpm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+tmp/
 .DS_Store
 Thumbs.db

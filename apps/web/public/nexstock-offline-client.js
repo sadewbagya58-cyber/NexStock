@@ -46,6 +46,11 @@
     }
   }
 
+  async function invokeTauriStrict(cmd, args) {
+    if (!hasTauriIpc()) return null;
+    return window.__TAURI_INTERNALS__.invoke(cmd, args || {});
+  }
+
   function getOrCreateDeviceId() {
     const key = 'nexstock_device_id';
     try {
@@ -194,7 +199,7 @@
     return idbGet(STORES.DEVICE, 'active');
   }
 
-  async function assertAuthorizedOfflineScope(tenantId, branchId, requiredPermission, isWriteOperation = false) {
+  async function assertAuthorizedOfflineScope(tenantId, branchId, requiredPermission, isWriteOperation = false, extraFeatureKey = null) {
     const dev = await getDeviceContext();
     if (!dev) return null;
     if (dev.securityStatus === 'REVOKED') {
@@ -202,6 +207,15 @@
     }
     if (dev.tenantId !== tenantId) {
       throw new Error(`Offline tenant isolation denied (${tenantId} vs ${dev.tenantId})`);
+    }
+    const isOfflineNow =
+      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      Boolean(typeof global !== 'undefined' && global.state && global.state.forceOfflineMode);
+    if (isOfflineNow && dev.offlineAuthExpiresAt) {
+      const expMs = Date.parse(dev.offlineAuthExpiresAt);
+      if (Number.isFinite(expMs) && Date.now() > expMs) {
+        throw new Error('OFFLINE_AUTH_EXPIRED: Offline authorization window has expired. Connect to the internet to re-authenticate.');
+      }
     }
     if (!dev.allLocationsAccess && Array.isArray(dev.allowedBranchIds) && dev.allowedBranchIds.length > 0) {
       if (branchId && !dev.allowedBranchIds.includes(branchId)) {
@@ -227,6 +241,12 @@
       }
       if (isWriteOperation && snap.offlineEntitled === false) {
         throw new Error(`Offline POS & Inventory requires Pro or Enterprise plan (current plan: ${snap.planCode}).`);
+      }
+      if (isWriteOperation && isOfflineNow && detectClientPlatform() === 'TAURI_DESKTOP' && snap.features && snap.features.desktopOfflinePos === false) {
+        throw new Error(`Desktop Offline POS requires an Enterprise (Scale) plan (current plan: ${snap.planCode}).`);
+      }
+      if (extraFeatureKey && snap.features && snap.features[extraFeatureKey] === false) {
+        throw new Error(`Feature "${extraFeatureKey}" is not enabled on your current plan (${snap.planCode}).`);
       }
     }
     return dev;
@@ -272,6 +292,12 @@
 
     await idbPut(STORES.SNAPSHOTS, record);
 
+    if (snapshot.subscriptionState) {
+      await saveSyncMetaState(tenantId, {
+        subscriptionState: snapshot.subscriptionState,
+      });
+    }
+
     if (snapshot.deviceAuthorization) {
       await bindDeviceSession({
         tenantId,
@@ -285,6 +311,7 @@
         offlineAuthExpiresAt: new Date(
           Date.now() + (snapshot.deviceAuthorization.offlineAuthTtlHours || 24) * 3600_000,
         ).toISOString(),
+        subscriptionSnapshot: snapshot.subscriptionState || null,
       });
     }
 
@@ -292,19 +319,31 @@
       await invokeTauri('desktop_save_sync_snapshot', {
         req: {
           tenantId,
-          branchId,
+          branchId: branchId || null,
+          warehouseId: warehouseId || null,
+          deviceId: getOrCreateDeviceId(),
+          currencyCode: record.currencyCode,
+          syncedAt: now,
+          clearPendingDeltas: Boolean(clearPendingDeltas),
           branding: snapshot.branding || null,
           policies: snapshot.policies || null,
-          products: (snapshot.globalPrices || []).map((p) => ({
-            id: p.productId,
-            sku: p.sku,
-            name: p.name,
-            baseUom: p.baseUom,
-            sellingPrice: p.sellingPrice,
-            purchaseCost: p.purchaseCost || '0.0000',
-            primaryBarcode: p.primaryBarcode || null,
-          })),
+          globalPrices: snapshot.globalPrices || [],
+          branchOverrides: snapshot.branchOverrides || [],
           batches: snapshot.batches || [],
+          categories: snapshot.categories || [],
+          barcodes: snapshot.barcodes || [],
+          unitConversions: snapshot.unitConversions || [],
+          intakeLots: snapshot.intakeLots || [],
+          taxGroups: snapshot.taxGroups || [],
+          taxRates: snapshot.taxRates || [],
+          customers: snapshot.customers || [],
+          branches: snapshot.branches || [],
+          warehouses: snapshot.warehouses || [],
+          registers: snapshot.registers || [],
+          balances: snapshot.balances || [],
+          serials: snapshot.serials || [],
+          deviceAuthorization: snapshot.deviceAuthorization || null,
+          subscriptionState: snapshot.subscriptionState || null,
         },
       });
     }
@@ -450,11 +489,135 @@
     };
   }
 
+  function parseGs1BarcodeString(raw) {
+    const clean = String(raw || '').trim();
+    if (!clean) return null;
+    const gsChar = String.fromCharCode(29);
+    // Bracketed GS1 format e.g. (01)01234567890128(10)LOT123(21)SER001
+    if (clean.includes('(01)')) {
+      const m01 = clean.match(/\(01\)(\d{14})/);
+      const extractAi = (tag) => {
+        const idx = clean.indexOf(tag);
+        if (idx === -1) return null;
+        const rest = clean.slice(idx + tag.length);
+        const end = rest.search(/[()]/);
+        const rawVal = end >= 0 ? rest.slice(0, end) : rest;
+        const gsIdx = rawVal.indexOf(gsChar);
+        const cleanVal = gsIdx >= 0 ? rawVal.slice(0, gsIdx) : rawVal;
+        return cleanVal || null;
+      };
+      if (m01) {
+        return { gtin14: m01[1], batchNumber: extractAi('(10)'), serialNumber: extractAi('(21)') };
+      }
+    }
+    // Unbracketed FNC1 GS1 format e.g. 010123456789012810LOT123<GS>21SER001
+    if (clean.startsWith('01') && clean.length > 16 && /^\d{16}/.test(clean)) {
+      const gtin14 = clean.slice(2, 16);
+      let rest = clean.slice(16);
+      if (rest.startsWith(gsChar)) rest = rest.slice(1);
+      let batchNumber = null;
+      let serialNumber = null;
+      while (rest.length > 2) {
+        const ai = rest.slice(0, 2);
+        const body = rest.slice(2);
+        const sepIdx = body.indexOf(gsChar);
+        const val = sepIdx >= 0 ? body.slice(0, sepIdx) : body;
+        rest = sepIdx >= 0 ? body.slice(sepIdx + 1) : '';
+        if (ai === '10') batchNumber = val || null;
+        else if (ai === '21') serialNumber = val || null;
+        else break;
+      }
+      return { gtin14, batchNumber, serialNumber };
+    }
+    return null;
+  }
+
   async function resolveBarcodeOffline(tenantId, branchId, warehouseId, code) {
     const clean = String(code || '').trim();
     if (!clean) return null;
     const data = await getPosProductsOffline(tenantId, branchId, warehouseId);
+    const snap = await getSnapshot(tenantId, branchId);
+    const serials = (snap && Array.isArray(snap.serials)) ? snap.serials : [];
     const today = new Date().toISOString().slice(0, 10);
+
+    // 0. Check direct serial number or serial internal barcode match
+    const exactSerial = serials.find(
+      (s) => s.serialNumber === clean || (s.internalBarcode && s.internalBarcode === clean),
+    );
+    if (exactSerial) {
+      const prod = data.products.find((p) => p.id === exactSerial.productId);
+      if (exactSerial.status !== 'AVAILABLE' && exactSerial.status !== 'IN_STOCK') {
+        return { isBlocked: true, blockedReason: 'SERIAL_UNAVAILABLE', product: prod, message: `Serial ${exactSerial.serialNumber} is ${exactSerial.status} and cannot be sold.` };
+      }
+      return {
+        isBlocked: false,
+        product: prod,
+        lockedSerial: exactSerial,
+        resolvedSellingUom: prod?.baseUom || 'PCS',
+        resolvedConversionFactorToBase: '1.000000',
+        effectiveUnitPrice: prod?.retailPrice,
+        priceSource: 'PRODUCT_FALLBACK',
+      };
+    }
+
+    // 0b. Check GS1 (01) GTIN + (10) Batch + (21) Serial
+    const gs1 = parseGs1BarcodeString(clean);
+    if (gs1) {
+      const gtinCandidates = [
+        gs1.gtin14,
+        gs1.gtin14.startsWith('0') ? gs1.gtin14.slice(1) : null,
+        gs1.gtin14.startsWith('00') ? gs1.gtin14.slice(2) : null,
+      ].filter(Boolean);
+      const gs1Prod = data.products.find((p) =>
+        gtinCandidates.includes(p.primaryBarcode) ||
+        gtinCandidates.includes(p.sku) ||
+        (Array.isArray(p.barcodes) && p.barcodes.some((bc) => gtinCandidates.includes(String(bc.barcode || bc)))),
+      );
+      if (gs1Prod) {
+        if (gs1.serialNumber) {
+          const gs1Ser = serials.find((s) => s.productId === gs1Prod.id && s.serialNumber === gs1.serialNumber);
+          if (!gs1Ser || (gs1Ser.status !== 'AVAILABLE' && gs1Ser.status !== 'IN_STOCK')) {
+            return { isBlocked: true, blockedReason: 'SERIAL_UNAVAILABLE', product: gs1Prod, message: `GS1 serial ${gs1.serialNumber} is unavailable.` };
+          }
+          return {
+            isBlocked: false,
+            product: gs1Prod,
+            lockedSerial: gs1Ser,
+            resolvedSellingUom: gs1Prod.baseUom || 'PCS',
+            resolvedConversionFactorToBase: '1.000000',
+            effectiveUnitPrice: gs1Prod.retailPrice,
+            priceSource: 'PRODUCT_FALLBACK',
+          };
+        }
+        if (gs1.batchNumber) {
+          const gs1Batch = data.batches.find((b) => b.productId === gs1Prod.id && b.batchNumber === gs1.batchNumber);
+          if (gs1Batch) {
+            const isExpired = gs1Batch.status === 'EXPIRED' || (gs1Batch.expiryDate && gs1Batch.expiryDate < today);
+            if (isExpired || gs1Batch.status !== 'ACTIVE' || parseFloat(gs1Batch.availableQuantity) <= 0) {
+              return { isBlocked: true, blockedReason: isExpired ? 'BATCH_EXPIRED' : 'BATCH_DEPLETED', product: gs1Prod, message: `GS1 batch ${gs1Batch.batchNumber} cannot be sold.` };
+            }
+            return {
+              isBlocked: false,
+              product: gs1Prod,
+              lockedBatch: gs1Batch,
+              resolvedSellingUom: gs1Prod.baseUom || 'PCS',
+              resolvedConversionFactorToBase: '1.000000',
+              effectiveUnitPrice: (gs1Batch.batchPricingMode === 'EXPLICIT' && gs1Batch.sellingPrice) ? gs1Batch.sellingPrice : gs1Prod.retailPrice,
+              priceSource: gs1Batch.batchPricingMode === 'EXPLICIT' ? 'BATCH_EXPLICIT' : 'PRODUCT_FALLBACK',
+            };
+          }
+        }
+        return {
+          isBlocked: false,
+          product: gs1Prod,
+          resolvedSellingUom: gs1Prod.baseUom || 'PCS',
+          resolvedConversionFactorToBase: '1.000000',
+          availableQuantityTotal: gs1Prod.availableQuantity,
+          effectiveUnitPrice: gs1Prod.retailPrice,
+          priceSource: 'PRODUCT_FALLBACK',
+        };
+      }
+    }
 
     const exactBatch = data.batches.find((b) => b.internalBarcode === clean);
     if (exactBatch) {
@@ -638,6 +801,9 @@
 
   async function clearDraftCart(tenantId, branchId, userId) {
     await idbDelete(STORES.DRAFTS, `${tenantId}::${branchId}::${userId}`);
+    if (hasTauriIpc()) {
+      await invokeTauri('desktop_clear_draft_cart', { tenantId, branchId, userId });
+    }
   }
 
   async function saveCachedShift(tenantId, branchId, shiftObj) {
@@ -657,12 +823,51 @@
   }
 
   async function listOutboxCommands(tenantId) {
-    return idbGetAllByTenantBranch(STORES.OUTBOX, tenantId, null);
+    const items = await idbGetAllByTenantBranch(STORES.OUTBOX, tenantId, null);
+    if (hasTauriIpc()) {
+      const sqlRows = await invokeTauri('desktop_list_outbox', { tenantId });
+      if (Array.isArray(sqlRows) && sqlRows.length > 0) {
+        const seen = new Set(items.map((x) => x.commandId));
+        for (const r of sqlRows) {
+          if (!seen.has(r.commandId)) {
+            items.push(r);
+          }
+        }
+      }
+    }
+    return items.sort((a, b) => (a.localSeq || 0) - (b.localSeq || 0));
   }
 
   async function listLocalInvoices(tenantId, branchId) {
     const items = await idbGetAllByTenantBranch(STORES.INVOICES, tenantId, branchId);
+    if (hasTauriIpc()) {
+      const sqlInvoices = await invokeTauri('desktop_list_local_invoices', { tenantId, branchId });
+      if (Array.isArray(sqlInvoices) && sqlInvoices.length > 0) {
+        const seen = new Set(items.map((x) => x.invoiceId || x.id));
+        for (const si of sqlInvoices) {
+          if (!seen.has(si.invoiceId)) {
+            items.push({ id: si.invoiceId, branchId, tenantId, ...si });
+          }
+        }
+      }
+    }
     return items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  }
+
+  const VALID_POS_ENTRY_SOURCES = new Set([
+    'BARCODE_SCAN',
+    'MANUAL',
+    'MANUAL_WEIGHT',
+    'SCALE_WEIGHT',
+    'QUICK_PICK',
+    'API',
+  ]);
+
+  function normalizePosEntrySource(rawSource) {
+    const up = String(rawSource || 'MANUAL').trim().toUpperCase();
+    if (VALID_POS_ENTRY_SOURCES.has(up)) return up;
+    if (up === 'BARCODE') return 'BARCODE_SCAN';
+    return 'MANUAL';
   }
 
   async function recordOfflineCashSale(params) {
@@ -755,12 +960,73 @@
         shiftId: shiftId || null,
         customerId: customerId || null,
         customerName: customerName || null,
-        lines,
+        lines: lines.map((l) => ({
+          productId: l.productId,
+          ...(l.batchId ? { batchId: l.batchId } : {}),
+          ...(l.serialId ? { serialId: l.serialId } : {}),
+          ...(l.stockIntakeLotId ? { stockIntakeLotId: l.stockIntakeLotId } : {}),
+          ...(l.scannedBarcode ? { scannedBarcode: l.scannedBarcode } : {}),
+          quantity: String(l.quantity),
+          uomCode: l.uomCode || 'PCS',
+          entrySource: normalizePosEntrySource(l.entrySource),
+          unitPrice: String(l.unitPrice || '0.0000'),
+          ...(Number(l.discountAmount || 0) > 0 ? { discountAmount: String(l.discountAmount) } : {}),
+          ...(Number(l.taxAmount || 0) > 0 ? { taxAmount: String(l.taxAmount) } : {}),
+        })),
         payments: invoiceRecord.payments,
         offlineInvoiceNumber: invoiceNumber,
         validationPolicy: 'OPTION_A_SERVER_VALIDATION_ON_SYNC',
       },
     };
+
+    if (hasTauriIpc()) {
+      await invokeTauriStrict('desktop_queue_offline_sale', {
+        req: {
+          invoiceId,
+          commandId,
+          invoiceNumber,
+          idempotencyKey: invoiceId,
+          tenantId,
+          branchId,
+          warehouseId,
+          registerId,
+          shiftId: shiftId || '00000000-0000-0000-0000-000000000000',
+          cashierUserId,
+          deviceId,
+          currencyCode: currencyCode || 'LKR',
+          subtotalAmount: Number(subtotalAmount).toFixed(4),
+          discountAmount: '0.0000',
+          taxAmount: Number(taxAmount).toFixed(4),
+          grandTotal: Number(grandTotal).toFixed(4),
+          changeGiven: Number(changeGiven).toFixed(4),
+          paymentMethod: 'CASH',
+          tenderedAmount: Number(tenderedAmount).toFixed(4),
+          customerId: customerId || null,
+          customerName: customerName || null,
+          notes: null,
+          lines: lines.map((l) => ({
+            lineId: l.id || null,
+            productId: l.productId,
+            sku: l.sku || '',
+            productName: l.productName || '',
+            batchId: l.batchId || null,
+            serialId: l.serialId || null,
+            stockIntakeLotId: l.stockIntakeLotId || null,
+            uomCode: l.uomCode || 'PCS',
+            quantity: String(l.quantity),
+            normalizedBaseQty: l.normalizedBaseQty !== undefined && l.normalizedBaseQty !== null ? String(l.normalizedBaseQty) : null,
+            conversionFactorToBase: l.conversionFactorToBase !== undefined && l.conversionFactorToBase !== null ? String(l.conversionFactorToBase) : null,
+            unitPrice: String(l.unitPrice || '0.0000'),
+            unitCostSnapshot: String(l.unitCostSnapshot || '0.0000'),
+            discountAmount: String(l.discountAmount || '0.0000'),
+            taxAmount: String(l.taxAmount || '0.0000'),
+            lineTotal: String(l.lineTotal || '0.0000'),
+            entrySource: normalizePosEntrySource(l.entrySource),
+            scannedBarcode: l.scannedBarcode || null,
+          })),
+        },
+      });
+    }
 
     await idbPut(STORES.INVOICES, invoiceRecord);
     await idbPut(STORES.OUTBOX, outboxCmd);
@@ -783,38 +1049,6 @@
         }
       }
       await idbPut(STORES.SNAPSHOTS, snap);
-    }
-
-    if (hasTauriIpc()) {
-      await invokeTauri('desktop_queue_offline_sale', {
-        req: {
-          tenantId,
-          branchId,
-          warehouseId,
-          registerId,
-          shiftId: shiftId || '00000000-0000-0000-0000-000000000000',
-          cashierUserId,
-          deviceId,
-          currencyCode: currencyCode || 'LKR',
-          grandTotal: Number(grandTotal).toFixed(4),
-          paymentMethod: 'CASH',
-          tenderedAmount: Number(tenderedAmount).toFixed(4),
-          customerId: customerId || null,
-          customerName: customerName || null,
-          lines: lines.map((l) => ({
-            productId: l.productId,
-            sku: l.sku || '',
-            productName: l.productName || '',
-            batchId: l.batchId || null,
-            uomCode: l.uomCode || 'PCS',
-            quantity: String(l.quantity),
-            unitPrice: String(l.unitPrice || '0.0000'),
-            unitCostSnapshot: String(l.unitCostSnapshot || '0.0000'),
-            lineTotal: String(l.lineTotal || '0.0000'),
-            entrySource: l.entrySource || 'MANUAL',
-          })),
-        },
-      });
     }
 
     await clearDraftCart(tenantId, branchId, cashierUserId);
@@ -981,6 +1215,33 @@
       },
     };
 
+    if (hasTauriIpc()) {
+      await invokeTauriStrict('desktop_queue_offline_movement', {
+        req: {
+          id,
+          commandId,
+          tenantId,
+          branchId,
+          warehouseId,
+          deviceId,
+          actorUserId: userId,
+          productId,
+          productSku: prod.sku || null,
+          productName: prod.name || null,
+          batchId: batchId || null,
+          serialId: serialId || null,
+          entryKind: commandType === 'INV_RECORD_ADJUSTMENT' ? 'ADJUSTMENT' : 'MOVEMENT',
+          movementType,
+          uomCode: prod.baseUom || 'PCS',
+          inputQty: qtyNum.toFixed(6),
+          qtyDelta: signedDelta.toFixed(6),
+          reason: String(reason).trim(),
+          notes: notes || null,
+          payloadJson: JSON.stringify(outboxCmd.payload),
+        },
+      });
+    }
+
     snap.pendingStockDeltas = snap.pendingStockDeltas || {};
     snap.pendingStockDeltas[productId] = ((parseFloat(snap.pendingStockDeltas[productId] || '0') || 0) + signedDelta).toFixed(6);
     if (batchId) {
@@ -999,7 +1260,7 @@
       tenantId, branchId, sourceWarehouseId, destinationBranchId,
       destinationWarehouseId, userId, lines, notes,
     } = params;
-    await assertAuthorizedOfflineScope(tenantId, branchId, 'inv:movement:post', true);
+    await assertAuthorizedOfflineScope(tenantId, branchId, 'inv:movement:post', true, 'stockTransfers');
     if (destinationBranchId === branchId) {
       throw new Error('Destination branch must differ from source branch.');
     }
@@ -1062,6 +1323,24 @@
     };
 
     // NOTE: Transfer request does NOT mutate stock balance offline; stock moves only on server transfer execution.
+    if (hasTauriIpc()) {
+      await invokeTauriStrict('desktop_queue_offline_transfer', {
+        req: {
+          id,
+          commandId,
+          tenantId,
+          sourceBranchId: branchId,
+          sourceWarehouseId,
+          destinationBranchId,
+          destinationWarehouseId: destinationWarehouseId || null,
+          deviceId,
+          actorUserId: userId,
+          notes: notes || null,
+          linesJson: JSON.stringify(outboxCmd.payload.lines),
+          payloadJson: JSON.stringify(outboxCmd.payload),
+        },
+      });
+    }
     await idbPut(STORES.TRANSFERS, record);
     await idbPut(STORES.OUTBOX, outboxCmd);
     return record;
@@ -1154,6 +1433,23 @@
     };
 
     // Offline waste draft does NOT confirm or post authoritative server stock deduction offline; it queues DRAFT for sync & confirmation.
+    if (hasTauriIpc()) {
+      await invokeTauriStrict('desktop_queue_offline_waste_draft', {
+        req: {
+          id,
+          commandId,
+          tenantId,
+          branchId,
+          warehouseId,
+          deviceId,
+          actorUserId,
+          reasonCode: normalizedReason,
+          description: description ? String(description).trim() : null,
+          linesJson: JSON.stringify(outboxCmd.payload.lines),
+          payloadJson: JSON.stringify(outboxCmd.payload),
+        },
+      });
+    }
     await idbPut(STORES.WASTE_DRAFTS, record);
     await idbPut(STORES.OUTBOX, outboxCmd);
     return record;
@@ -1176,6 +1472,33 @@
 
   async function listLocalConflicts(tenantId, branchId) {
     const items = await idbGetAllByTenantBranch(STORES.CONFLICTS, tenantId, branchId);
+    if (hasTauriIpc()) {
+      const sqlConflicts = await invokeTauri('desktop_list_conflicts', { tenantId, branchId });
+      if (Array.isArray(sqlConflicts) && sqlConflicts.length > 0) {
+        const byCmd = new Map(items.map((x) => [x.commandId, x]));
+        for (const sc of sqlConflicts) {
+          if (!byCmd.has(sc.commandId)) {
+            let parsedDetails = {};
+            let parsedPayload = {};
+            try { parsedDetails = JSON.parse(sc.detailsJson || '{}'); } catch { parsedDetails = {}; }
+            try { parsedPayload = JSON.parse(sc.originalPayloadJson || '{}'); } catch { parsedPayload = {}; }
+            items.push({
+              id: sc.id,
+              tenantId,
+              branchId,
+              commandId: sc.commandId,
+              commandType: sc.commandType,
+              conflictCode: sc.conflictCode,
+              status: sc.status,
+              details: parsedDetails,
+              originalPayload: parsedPayload,
+              createdAt: sc.createdAt,
+              resolvedAt: sc.resolvedAt || null,
+            });
+          }
+        }
+      }
+    }
     return items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   }
 
@@ -1259,6 +1582,21 @@
     let lastError = null;
 
     try {
+      const devCtxBeforeSync = await getDeviceContext();
+      const metaBeforeSync = await getSyncMetaState(tenantId);
+      const subBeforeSync = metaBeforeSync?.subscriptionState || devCtxBeforeSync?.subscriptionSnapshot || null;
+      await enrollDeviceIfEntitled({
+        tenantId,
+        branchId,
+        apiFetchFn,
+        subscriptionState: subBeforeSync,
+        silent: true,
+      }).catch((enrollErr) => {
+        if (enrollErr?.errorCode === 'SYNC_DEVICE_REVOKED' || String(enrollErr?.message || '').includes('SYNC_DEVICE_REVOKED')) {
+          throw enrollErr;
+        }
+      });
+
       await recoverInFlightCommands(tenantId);
       const allOutbox = (await listOutboxCommands(tenantId))
         .filter((c) => c.status === 'PENDING' && (!c.branchId || c.branchId === branchId))
@@ -1384,6 +1722,17 @@
               });
             }
           }
+
+          if (hasTauriIpc() && Array.isArray(pushRes.receipts) && pushRes.receipts.length > 0) {
+            await invokeTauri('desktop_apply_sync_receipts', {
+              req: {
+                tenantId,
+                branchId,
+                deviceId,
+                receipts: pushRes.receipts,
+              },
+            }).catch(() => undefined);
+          }
         } catch (pushErr) {
           lastError = pushErr?.message || String(pushErr);
           for (const c of batch) {
@@ -1399,9 +1748,46 @@
               dev.revokedReason = lastError;
               await idbPut(STORES.DEVICE, dev);
             }
+            if (hasTauriIpc()) {
+              await invokeTauri('desktop_set_device_security_state', {
+                tenantId,
+                deviceId,
+                status: 'REVOKED',
+                revokedReason: lastError,
+              });
+            }
           }
           await saveSyncMetaState(tenantId, { lastSyncAttemptAt: nowIso, lastError });
           throw pushErr;
+        }
+      } else if (hasTauriIpc()) {
+        const bearerToken =
+          params.bearerToken ||
+          (typeof localStorage !== 'undefined' ? localStorage.getItem('nexstock_session_token') : null);
+        const apiBaseUrl =
+          params.apiBaseUrl ||
+          (typeof window !== 'undefined' && typeof window.resolveApiBaseUrl === 'function'
+            ? window.resolveApiBaseUrl()
+            : null);
+        if (bearerToken && apiBaseUrl) {
+          const sqliteStatus = await invokeTauri('desktop_get_status', {}).catch(() => null);
+          if (sqliteStatus && sqliteStatus.pendingOutboxCount > 0) {
+            const flushed = await invokeTauri('desktop_flush_sync_outbox', {
+              req: {
+                apiBaseUrl,
+                bearerToken,
+                tenantId,
+                branchId,
+                deviceId,
+              },
+            });
+            if (flushed) {
+              appliedCount += Number(flushed.applied || 0);
+              duplicateCount += Number(flushed.duplicates || 0);
+              conflictFlaggedCount += Number(flushed.conflictFlagged || 0);
+              quarantinedCount += Number(flushed.quarantined || 0);
+            }
+          }
         }
       }
 
@@ -1411,6 +1797,24 @@
         { silent: true },
       );
 
+      if (pullRes && pullRes.deviceAuthorized === false) {
+        const dev = await getDeviceContext();
+        const revokedMsg = pullRes.revokedReason || 'Device authorization revoked by administrator.';
+        if (dev) {
+          dev.securityStatus = 'REVOKED';
+          dev.revokedReason = revokedMsg;
+          await idbPut(STORES.DEVICE, dev);
+        }
+        if (hasTauriIpc()) {
+          await invokeTauri('desktop_set_device_security_state', {
+            tenantId,
+            deviceId,
+            status: 'REVOKED',
+            revokedReason: revokedMsg,
+          });
+        }
+      }
+
       if (pullRes && pullRes.snapshot) {
         const remainingPending = (await listOutboxCommands(tenantId)).filter(
           (x) => x.status === 'PENDING' || x.status === 'IN_FLIGHT',
@@ -1419,7 +1823,10 @@
           tenantId,
           branchId,
           warehouseId: warehouseId || '',
-          snapshot: pullRes.snapshot,
+          snapshot: {
+            ...pullRes.snapshot,
+            subscriptionState: pullRes.subscriptionState || pullRes.snapshot.subscriptionState || null,
+          },
           clearPendingDeltas: remainingPending === 0,
         });
       }
@@ -1492,6 +1899,47 @@
         inv.conflictReason = action === 'MARK_VOIDED_REFUND_REQUIRED' ? 'Marked Voided / Customer Refund' : null;
         await idbPut(STORES.INVOICES, inv);
       }
+      const movs = await listOfflineMovements(tenantId, branchId);
+      const mov = movs.find((m) => m.outboxCommandId === target.commandId);
+      if (mov) {
+        mov.syncState = 'SERVER_CONFIRMED';
+        mov.serverReferenceId = res.replayedReferenceId || mov.serverReferenceId || null;
+        mov.conflictReason = null;
+        await idbPut(STORES.MOVEMENTS, mov);
+      }
+      const trfs = await listOfflineTransfers(tenantId, branchId);
+      const trf = trfs.find((t) => t.outboxCommandId === target.commandId);
+      if (trf) {
+        trf.syncState = 'SERVER_CONFIRMED';
+        trf.status = 'SERVER_CONFIRMED';
+        trf.serverTransferId = res.replayedReferenceId || trf.serverTransferId || null;
+        trf.serverTransferNumber = res.replayedReferenceNumber || trf.serverTransferNumber || null;
+        trf.conflictReason = null;
+        await idbPut(STORES.TRANSFERS, trf);
+      }
+      const wds = await listOfflineWasteDrafts(tenantId, branchId);
+      const wd = wds.find((w) => w.outboxCommandId === target.commandId);
+      if (wd) {
+        wd.syncState = 'SERVER_CONFIRMED';
+        wd.serverWasteLogId = res.replayedReferenceId || wd.serverWasteLogId || null;
+        wd.serverWasteNumber = res.replayedReferenceNumber || wd.serverWasteNumber || null;
+        wd.conflictReason = null;
+        await idbPut(STORES.WASTE_DRAFTS, wd);
+      }
+    }
+    if (hasTauriIpc()) {
+      await invokeTauri('desktop_resolve_local_conflict', {
+        req: {
+          tenantId,
+          conflictId,
+          status: res.conflict?.status || (action === 'DISMISS' ? 'DISMISSED' : 'RESOLVED'),
+          resolutionAction: action,
+          resolutionNotes: notes || null,
+          resolvedByUserId: null,
+          replayedReferenceId: res.replayedReferenceId || null,
+          replayedReferenceNumber: res.replayedReferenceNumber || null,
+        },
+      });
     }
     return res;
   }
@@ -1507,6 +1955,7 @@
       localInvoices: await listLocalInvoices(tenantId, branchId),
       inventoryMovements: await listOfflineMovements(tenantId, branchId),
       transferRequests: await listOfflineTransfers(tenantId, branchId),
+      wasteDrafts: await listOfflineWasteDrafts(tenantId, branchId),
       conflicts: await listLocalConflicts(tenantId, branchId),
     };
     const checksumSha256 = await computeSha256Hex(JSON.stringify(raw));
@@ -1539,7 +1988,237 @@
     for (const trf of (backup.transferRequests || [])) {
       await idbPut(STORES.TRANSFERS, trf);
     }
+    for (const wd of (backup.wasteDrafts || [])) {
+      await idbPut(STORES.WASTE_DRAFTS, wd);
+    }
     return { restoredOutboxCount: restored, skippedDuplicatesCount: skipped };
+  }
+
+  async function getDesktopRuntimeStatus() {
+    if (!hasTauriIpc()) return null;
+    return invokeTauri('desktop_get_status', {});
+  }
+
+  async function checkDesktopIntegrity() {
+    if (!hasTauriIpc()) return { ok: true, skipped: true };
+    return invokeTauri('desktop_check_integrity', {});
+  }
+
+  async function queueDesktopPrintJob(req) {
+    if (!hasTauriIpc()) return null;
+    return invokeTauri('desktop_queue_print_job', { req });
+  }
+
+  async function enrollDeviceIfEntitled(params) {
+    const { tenantId, branchId, apiFetchFn, appVersion, deviceName, subscriptionState } = params || {};
+    if (!tenantId || !branchId || typeof apiFetchFn !== 'function') return null;
+
+    const dev = await getDeviceContext();
+    const meta = await getSyncMetaState(tenantId);
+    const snap = subscriptionState || meta?.subscriptionState || dev?.subscriptionSnapshot || null;
+    if (dev && dev.securityStatus === 'REVOKED') {
+      throw new Error(dev.revokedReason || 'SYNC_DEVICE_REVOKED: Device revoked.');
+    }
+    const clientPlatform = detectClientPlatform();
+    const featureKey = clientPlatform === 'TAURI_DESKTOP' ? 'desktopOfflinePos' : 'mobileOfflinePos';
+    if (snap) {
+      if (snap.isReadOnly || snap.status === 'READ_ONLY' || snap.status === 'EXPIRED' || snap.status === 'PAST_DUE' || snap.status === 'SUSPENDED' || snap.status === 'CANCELLED') {
+        return { enrolled: false, skipped: true, reason: 'SUBSCRIPTION_READ_ONLY' };
+      }
+      if (snap.features && snap.features[featureKey] === false) {
+        return { enrolled: false, skipped: true, reason: 'FEATURE_NOT_ENTITLED' };
+      }
+    }
+
+    const deviceId = getOrCreateDeviceId();
+    const enrollCacheKey = `nexstock_enrolled_dev_${tenantId}_${branchId}_${deviceId}`;
+    try {
+      const cachedAt = Number(localStorage.getItem(enrollCacheKey) || '0');
+      if (cachedAt > 0 && Date.now() - cachedAt < 15 * 60 * 1000) {
+        return { enrolled: true, cached: true, deviceId };
+      }
+    } catch { /* ignore storage read failures */ }
+
+    const resolvedName = deviceName || (clientPlatform === 'TAURI_DESKTOP'
+      ? `NexStock Windows Desktop (${typeof navigator !== 'undefined' ? (navigator.platform || 'Win32') : 'Win32'})`
+      : 'NexStock Web/PWA Terminal');
+
+    try {
+      const res = await apiFetchFn('/v1/sync/devices/enroll', {
+        method: 'POST',
+        silent: true,
+        body: JSON.stringify({
+          deviceId,
+          branchId,
+          clientPlatform,
+          deviceName: resolvedName.slice(0, 120),
+          appVersion: appVersion || '0.1.0',
+        }),
+      });
+      try {
+        localStorage.setItem(enrollCacheKey, String(Date.now()));
+      } catch { /* ignore storage write failures */ }
+      if (hasTauriIpc()) {
+        await invokeTauri('desktop_set_device_security_state', {
+          tenantId,
+          deviceId,
+          status: 'ACTIVE',
+          revokedReason: null,
+        });
+      }
+      return { enrolled: true, cached: false, device: res };
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (err?.errorCode === 'SYNC_DEVICE_REVOKED' || msg.includes('SYNC_DEVICE_REVOKED')) {
+        if (dev) {
+          dev.securityStatus = 'REVOKED';
+          dev.revokedReason = msg;
+          await idbPut(STORES.DEVICE, dev);
+        }
+        if (hasTauriIpc()) {
+          await invokeTauri('desktop_set_device_security_state', {
+            tenantId,
+            deviceId,
+            status: 'REVOKED',
+            revokedReason: msg,
+          });
+        }
+        throw err;
+      }
+      if (err?.errorCode === 'SUB_FEATURE_NOT_ENTITLED' || err?.errorCode === 'SUB_READ_ONLY_MODE' || err?.status === 403) {
+        return { enrolled: false, skipped: true, reason: err?.errorCode || 'FORBIDDEN' };
+      }
+      throw err;
+    }
+  }
+
+  async function flushDesktopSyncOutbox(req) {
+    if (!hasTauriIpc()) return null;
+    return invokeTauri('desktop_flush_sync_outbox', { req });
+  }
+
+  async function storeAuthSession(refreshToken, user) {
+    if (!refreshToken || !hasTauriIpc()) return false;
+    await invokeTauriStrict('desktop_store_auth_session', {
+      req: {
+        refreshToken: String(refreshToken),
+        userId: user?.id ? String(user.id) : null,
+        email: user?.email ? String(user.email) : null,
+      },
+    });
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('nexstock_refresh_token');
+      }
+    } catch { /* ignore */ }
+    return true;
+  }
+
+  async function hasAuthRefreshSession() {
+    if (hasTauriIpc()) {
+      const res = await invokeTauri('desktop_has_auth_session', {});
+      if (res && res.hasRefreshSession) return true;
+      try {
+        return typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('nexstock_refresh_token'));
+      } catch {
+        return false;
+      }
+    }
+    try {
+      return typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('nexstock_refresh_token'));
+    } catch {
+      return false;
+    }
+  }
+
+  async function refreshDesktopAccessToken(apiBaseUrl) {
+    if (!hasTauriIpc()) return null;
+    let legacyRefresh = null;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        legacyRefresh = localStorage.getItem('nexstock_refresh_token') || null;
+      }
+    } catch { /* ignore */ }
+    const res = await invokeTauri('desktop_refresh_auth_session', {
+      req: {
+        apiBaseUrl: String(apiBaseUrl || ''),
+        legacyRefreshToken: legacyRefresh,
+      },
+    });
+    if (res && (res.ok || res.expired) && legacyRefresh) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem('nexstock_refresh_token');
+        }
+      } catch { /* ignore */ }
+    }
+    return res;
+  }
+
+  async function clearAuthSession() {
+    if (hasTauriIpc()) {
+      try {
+        await invokeTauri('desktop_clear_auth_session', {});
+      } catch { /* ignore cleanup error on logout */ }
+    }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('nexstock_session_token');
+        localStorage.removeItem('nexstock_auth_token');
+        localStorage.removeItem('nexstock_refresh_token');
+      }
+    } catch { /* ignore */ }
+  }
+
+  async function exportEncryptedRecoveryBackup(tenantId, branchId, passphrase) {
+    const plainBundle = await exportRecoveryBackup(tenantId, branchId);
+    if (!hasTauriIpc()) {
+      throw new Error('Encrypted desktop backup requires NexStock Desktop native runtime.');
+    }
+    return invokeTauriStrict('desktop_export_encrypted_backup', {
+      req: {
+        tenantId,
+        branchId,
+        deviceId: plainBundle.deviceId,
+        passphrase: String(passphrase || ''),
+        clientBundleJson: plainBundle,
+      },
+    });
+  }
+
+  async function importEncryptedRecoveryBackup({ expectedTenantId, passphrase, encryptedEnvelopeJson }) {
+    if (!hasTauriIpc()) {
+      throw new Error('Encrypted desktop restore requires NexStock Desktop native runtime.');
+    }
+    const res = await invokeTauriStrict('desktop_import_encrypted_backup', {
+      req: {
+        expectedTenantId: expectedTenantId || null,
+        passphrase: String(passphrase || ''),
+        encryptedEnvelopeJson: String(encryptedEnvelopeJson || ''),
+      },
+    });
+    const decrypted = res?.decryptedBundle || null;
+    if (decrypted) {
+      const existing = new Set((await listOutboxCommands(decrypted.tenantId)).map((x) => x.commandId));
+      for (const cmd of (decrypted.pendingOutbox || [])) {
+        if (!existing.has(cmd.commandId)) {
+          await idbPut(STORES.OUTBOX, cmd);
+        }
+      }
+      for (const inv of (decrypted.localInvoices || [])) {
+        await idbPut(STORES.INVOICES, inv);
+      }
+      for (const mov of (decrypted.inventoryMovements || [])) {
+        await idbPut(STORES.MOVEMENTS, mov);
+      }
+      for (const trf of (decrypted.transferRequests || [])) {
+        await idbPut(STORES.TRANSFERS, trf);
+      }
+      for (const wd of (decrypted.wasteDrafts || [])) {
+        await idbPut(STORES.WASTE_DRAFTS, wd);
+      }
+    }
+    return res;
   }
 
   global.NexStockOfflineClient = {
@@ -1575,5 +2254,16 @@
     resolveLocalConflict,
     exportRecoveryBackup,
     importRecoveryBackup,
+    exportEncryptedRecoveryBackup,
+    importEncryptedRecoveryBackup,
+    storeAuthSession,
+    hasAuthRefreshSession,
+    refreshDesktopAccessToken,
+    clearAuthSession,
+    getDesktopRuntimeStatus,
+    checkDesktopIntegrity,
+    queueDesktopPrintJob,
+    flushDesktopSyncOutbox,
+    enrollDeviceIfEntitled,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

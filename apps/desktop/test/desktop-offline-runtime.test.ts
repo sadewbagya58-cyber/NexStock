@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -364,5 +364,219 @@ describe('@nexstock/desktop — Tauri v2 Offline-First SQLite Runtime & Bridge',
     expect(deskBackup.pendingOutbox).toHaveLength(2);
     expect(deskBackup.checksumSha256.length).toBe(64);
     db.close();
+  });
+
+  it('4. Stage 2 Foundation: verifies Rust 0001..0012 SQLite migrations, IPC contract parity, Tauri dev config & WebView bridge', () => {
+    const tauriRoot = resolve(process.cwd(), 'src-tauri');
+    const dbRs = readFileSync(resolve(tauriRoot, 'src/db.rs'), 'utf8');
+    const commandsRs = readFileSync(resolve(tauriRoot, 'src/commands.rs'), 'utf8');
+    const libRs = readFileSync(resolve(tauriRoot, 'src/lib.rs'), 'utf8');
+    const tauriConf = readFileSync(resolve(tauriRoot, 'tauri.conf.json'), 'utf8');
+    const offlineClientJs = readFileSync(
+      resolve(process.cwd(), '../web/public/nexstock-offline-client.js'),
+      'utf8',
+    );
+    const webHtml = readFileSync(resolve(process.cwd(), '../web/public/index.html'), 'utf8');
+
+    // All 12 canonical migrations embedded in Rust + incremental tracking + integrity check
+    for (const mig of getCanonicalSqliteMigrations()) {
+      expect(dbRs).toContain(mig.filename);
+    }
+    expect(dbRs).toContain('applied_versions');
+    expect(dbRs).toContain('local_subscription_entitlement');
+    expect(dbRs).toContain('PRAGMA quick_check;');
+
+    // Rust IPC contract parity with SyncCatalogPricingResponse / SyncPushBatchRequest & Response
+    expect(commandsRs).toContain('pub struct SaveSyncSnapshotRequest');
+    expect(commandsRs).toContain('req: SaveSyncSnapshotRequest');
+    expect(commandsRs).toContain('INSERT INTO local_products');
+    expect(commandsRs).toContain('INSERT INTO local_customers');
+    expect(commandsRs).toContain('INSERT INTO local_inventory_balances');
+    expect(commandsRs).toContain('INSERT INTO local_sales_payments');
+    expect(commandsRs).toContain('INSERT INTO local_sales_invoice_sync_meta');
+    expect(commandsRs).toContain('"branchId": target_branch_id');
+    expect(commandsRs).toContain('"localSeq": seq_cursor');
+    expect(commandsRs).toContain('.get("receipts")');
+    expect(commandsRs).toContain('pub fn desktop_apply_sync_receipts');
+    expect(libRs).toContain('commands::desktop_apply_sync_receipts');
+
+    // Canonical Web SPA hosted directly via Tauri dev/build config + Tauri URL resolution
+    expect(tauriConf).toContain('"frontendDist": "../../web/public"');
+    expect(tauriConf).toContain('"devUrl": "http://localhost:4173"');
+    expect(tauriConf).toContain('beforeDevCommand');
+    expect(tauriConf).toContain('tauri.localhost');
+    expect(webHtml).toContain("protocol === 'tauri:' || hostname === 'tauri.localhost'");
+
+    // Bridge parity inside nexstock-offline-client.js
+    expect(offlineClientJs).toContain('desktop_apply_sync_receipts');
+    expect(offlineClientJs).toContain('getDesktopRuntimeStatus');
+    expect(offlineClientJs).toContain('checkDesktopIntegrity');
+    expect(offlineClientJs).toContain('queueDesktopPrintJob');
+    expect(offlineClientJs).toContain('flushDesktopSyncOutbox');
+  });
+
+  it('5. Stage 3 Native Polish: verifies window_state persistence, WAL shutdown checkpoint, min size, splash & barcode-safe shortcuts', () => {
+    const tauriRoot = resolve(process.cwd(), 'src-tauri');
+    const winStateRs = readFileSync(resolve(tauriRoot, 'src/window_state.rs'), 'utf8');
+    const libRs = readFileSync(resolve(tauriRoot, 'src/lib.rs'), 'utf8');
+    const commandsRs = readFileSync(resolve(tauriRoot, 'src/commands.rs'), 'utf8');
+    const tauriConf = readFileSync(resolve(tauriRoot, 'tauri.conf.json'), 'utf8');
+    const webHtml = readFileSync(resolve(process.cwd(), '../web/public/index.html'), 'utf8');
+
+    expect(tauriConf).toContain('"minWidth": 800');
+    expect(tauriConf).toContain('"minHeight": 600');
+    expect(winStateRs).toContain('pub struct WindowState');
+    expect(winStateRs).toContain('clamp_dimensions');
+    expect(libRs).toContain('nexstock-window-state.json');
+    expect(libRs).toContain('WindowEvent::CloseRequested');
+    expect(libRs).toContain('PRAGMA wal_checkpoint(TRUNCATE);');
+    expect(libRs).toContain('commands::desktop_toggle_fullscreen');
+    expect(commandsRs).toContain('pub fn desktop_toggle_fullscreen(');
+
+    expect(webHtml).toContain('id="nexstockDesktopBootSplash"');
+    expect(webHtml).toContain('function dismissDesktopBootSplash(');
+    expect(webHtml).toContain('function setupDesktopKeyboardShortcuts(');
+    expect(webHtml).toContain('desktop_toggle_fullscreen');
+  });
+
+  it('6. Stage 4 Offline Engine: verifies SQLite inventory/transfer/waste/conflict/security IPC parity & GS1 barcode support', () => {
+    const tauriRoot = resolve(process.cwd(), 'src-tauri');
+    const commandsRs = readFileSync(resolve(tauriRoot, 'src/commands.rs'), 'utf8');
+    const libRs = readFileSync(resolve(tauriRoot, 'src/lib.rs'), 'utf8');
+    const offlineClientJs = readFileSync(
+      resolve(process.cwd(), '../web/public/nexstock-offline-client.js'),
+      'utf8',
+    );
+    const webHtml = readFileSync(resolve(process.cwd(), '../web/public/index.html'), 'utf8');
+
+    // Rust Stage 4 commands registered
+    for (const cmd of [
+      'desktop_clear_draft_cart',
+      'desktop_set_device_security_state',
+      'desktop_queue_offline_movement',
+      'desktop_queue_offline_transfer',
+      'desktop_queue_offline_waste_draft',
+      'desktop_list_outbox',
+      'desktop_resolve_local_conflict',
+    ]) {
+      expect(commandsRs).toContain(`pub fn ${cmd}`);
+      expect(libRs).toContain(`commands::${cmd}`);
+    }
+    expect(commandsRs).toContain('assert_desktop_offline_security');
+    expect(commandsRs).toContain('OFFLINE_AUTH_EXPIRED');
+    expect(commandsRs).toContain('OFFLINE_DEVICE_REVOKED');
+    expect(commandsRs).toContain('OFFLINE_SUBSCRIPTION_READ_ONLY');
+
+    // Bridge parity inside nexstock-offline-client.js
+    expect(offlineClientJs).toContain('function parseGs1BarcodeString(');
+    expect(offlineClientJs).toContain('function invokeTauriStrict(');
+    expect(offlineClientJs).toContain('desktop_queue_offline_movement');
+    expect(offlineClientJs).toContain('desktop_queue_offline_transfer');
+    expect(offlineClientJs).toContain('desktop_queue_offline_waste_draft');
+    expect(offlineClientJs).toContain('desktop_resolve_local_conflict');
+    expect(offlineClientJs).toContain('desktop_clear_draft_cart');
+    expect(offlineClientJs).toContain('wasteDrafts: await listOfflineWasteDrafts');
+
+    // Web SPA Stage 4 fixes
+    expect(webHtml).toContain('stockIntakeLotId: c.stockIntakeLotId || null');
+    expect(webHtml).toContain('serialId: c.serialId || null');
+    expect(webHtml).toContain('getDesktopRuntimeStatus');
+    expect(webHtml).toContain('checkDesktopIntegrity');
+  });
+
+  it('7. Stage 5 Security & Sync Reliability: verifies auto-enrollment bridge, IN_FLIGHT outbox crash rollback, zero x-user-id fallback, and explicit sync command handlers', () => {
+    const tauriRoot = resolve(process.cwd(), 'src-tauri');
+    const commandsRs = readFileSync(resolve(tauriRoot, 'src/commands.rs'), 'utf8');
+    const offlineClientJs = readFileSync(
+      resolve(process.cwd(), '../web/public/nexstock-offline-client.js'),
+      'utf8',
+    );
+    const webHtml = readFileSync(resolve(process.cwd(), '../web/public/index.html'), 'utf8');
+    const apiAppTs = readFileSync(resolve(process.cwd(), '../../apps/api/src/app.ts'), 'utf8');
+    const syncSvcTs = readFileSync(
+      resolve(process.cwd(), '../../apps/api/src/modules/sync/application/sync.service.ts'),
+      'utf8',
+    );
+
+    // 1. Auto device enrollment + security sync in offline client and Web SPA
+    expect(offlineClientJs).toContain('async function enrollDeviceIfEntitled(params)');
+    expect(offlineClientJs).toContain('/v1/sync/devices/enroll');
+    expect(offlineClientJs).toContain('desktop_set_device_security_state');
+    expect(webHtml).toContain('enrollDeviceIfEntitled');
+
+    // 2. Crash-safe IN_FLIGHT lock & rollback across sales, movements, transfers & waste drafts
+    expect(commandsRs).toContain('UPDATE local_inventory_movements_queue');
+    expect(commandsRs).toContain('UPDATE local_stock_transfers');
+    expect(commandsRs).toContain('UPDATE local_waste_drafts_queue');
+    expect(commandsRs).toContain('rollback_in_flight');
+
+    // 3. Backend /v1/sync/push uses AuthenticatedTenantHeadersSchema (no x-user-id fallback) & requireEnrolled: true
+    const syncPushStart = apiAppTs.indexOf("'/v1/sync/push'");
+    expect(syncPushStart).toBeGreaterThan(-1);
+    const syncPushSlice = apiAppTs.slice(syncPushStart, syncPushStart + 1800);
+    expect(syncPushSlice).toContain('AuthenticatedTenantHeadersSchema');
+    expect(syncPushSlice).toContain('requireEnrolled: true');
+    expect(syncPushSlice).not.toContain('x-user-id');
+
+    // 4. Explicit domain handlers & zero silent APPLIED fallback
+    for (const cmdType of [
+      'POS_OPEN_SHIFT',
+      'POS_CLOSE_SHIFT',
+      'INV_RECEIVE_TRANSFER',
+      'INV_SUBMIT_STOCKTAKE_COUNT',
+    ]) {
+      expect(syncSvcTs).toContain(`rawCmdType === '${cmdType}'`);
+    }
+    expect(syncSvcTs).toContain('SYNC_UNSUPPORTED_COMMAND');
+    expect(syncSvcTs).not.toContain("return { status: 'APPLIED' };");
+  });
+
+  it('8. Stage 5.5 DB Encryption, DPAPI & Recovery Backups: verifies SQLCipher, DPAPI key protection, non-destructive migration, token isolation & Argon2id+AES-GCM backups', () => {
+    const tauriRoot = resolve(process.cwd(), 'src-tauri');
+    const cargoToml = readFileSync(resolve(tauriRoot, 'Cargo.toml'), 'utf8');
+    const securityRs = readFileSync(resolve(tauriRoot, 'src/security.rs'), 'utf8');
+    const cryptoBackupRs = readFileSync(resolve(tauriRoot, 'src/crypto_backup.rs'), 'utf8');
+    const dbRs = readFileSync(resolve(tauriRoot, 'src/db.rs'), 'utf8');
+    const commandsRs = readFileSync(resolve(tauriRoot, 'src/commands.rs'), 'utf8');
+    const libRs = readFileSync(resolve(tauriRoot, 'src/lib.rs'), 'utf8');
+    const webHtml = readFileSync(resolve(process.cwd(), '../web/public/index.html'), 'utf8');
+
+    expect(cargoToml).toContain('bundled-sqlcipher-vendored-openssl');
+    expect(cargoToml).toContain('windows-sys');
+    expect(cargoToml).toContain('Win32_Security_Cryptography');
+    expect(cargoToml).toContain('aes-gcm');
+    expect(cargoToml).toContain('argon2');
+    expect(cargoToml).toContain('zeroize');
+
+    expect(securityRs).toContain('CryptProtectData');
+    expect(securityRs).toContain('CryptUnprotectData');
+    expect(securityRs).toContain('CRYPTPROTECT_UI_FORBIDDEN');
+    expect(securityRs).toContain('NX_SEC_KEY_MISSING');
+    expect(securityRs).toContain('NX_SEC_KEY_INACCESSIBLE');
+
+    expect(dbRs).toContain('sqlcipher_export');
+    expect(dbRs).toContain('VACUUM INTO');
+    expect(dbRs).toContain('PRAGMA temp_store = MEMORY');
+    expect(cryptoBackupRs).toContain('Algorithm::Argon2id');
+    expect(cryptoBackupRs).toContain('Aes256Gcm');
+    expect(cryptoBackupRs).toContain('NX_BACKUP_AUTH_FAILED');
+
+    for (const cmd of [
+      'desktop_store_auth_session',
+      'desktop_has_auth_session',
+      'desktop_refresh_auth_session',
+      'desktop_clear_auth_session',
+      'desktop_export_encrypted_backup',
+      'desktop_import_encrypted_backup',
+    ]) {
+      expect(
+        commandsRs.includes(`pub fn ${cmd}`) || commandsRs.includes(`pub async fn ${cmd}`),
+      ).toBe(true);
+      expect(libRs).toContain(`commands::${cmd}`);
+    }
+
+    expect(webHtml).toContain('function persistClientAuthTokens(');
+    expect(webHtml).toContain('refreshDesktopAccessToken');
+    expect(webHtml).toContain('openEncryptedRecoveryRestoreModal');
   });
 });

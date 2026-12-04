@@ -279,6 +279,7 @@ export const ErrorCodeSchema = Type.Union([
   Type.Literal('INV_TRANSFER_BRANCH_CONFLICT'),
   Type.Literal('ERR_INTERNAL_SERVER_ERROR'),
   Type.Literal('SYNC_DEVICE_REVOKED'),
+  Type.Literal('SYNC_DEVICE_NOT_ENROLLED'),
   Type.Literal('POS_INTAKE_LOT_NOT_FOUND'),
   Type.Literal('POS_INTAKE_LOT_INACTIVE'),
   Type.Literal('POS_INTAKE_LOT_EXHAUSTED'),

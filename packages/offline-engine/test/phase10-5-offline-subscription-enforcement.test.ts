@@ -288,4 +288,71 @@ describe('@nexstock/offline-engine — Phase 10.5 Offline Subscription & Read-On
       }),
     ).rejects.toThrow(/Pro|Offline Inventory/i);
   });
+
+  it('blocks INV_OFFLINE_WASTE_DRAFT in READ_ONLY and blocks TAURI_DESKTOP writes when desktopOfflinePos is false', async () => {
+    const { inventory, storage } = await setupEngineWithSub({
+      planCode: 'GROWTH',
+      status: 'ACTIVE',
+      features: {
+        desktopOfflinePos: false,
+        mobileOfflinePos: true,
+        offlineInventory: true,
+      },
+    });
+
+    // Simulate TAURI_DESKTOP context with Growth plan (mobileOfflinePos=true, desktopOfflinePos=false)
+    const ctx = storage.getDeviceContext()!;
+    storage.saveDeviceContext({
+      ...ctx,
+      permissions: [...ctx.permissions, 'inv:waste:create'],
+      clientPlatform: 'TAURI_DESKTOP',
+      subscriptionSnapshot: {
+        ...ctx.subscriptionSnapshot!,
+        offlineEntitled: true,
+        features: {
+          desktopOfflinePos: false,
+          mobileOfflinePos: true,
+        },
+      },
+    });
+
+    await expect(
+      inventory.recordOfflineWasteDraft({
+        tenantId: TENANT_ID,
+        branchId: BRANCH_1,
+        input: {
+          warehouseId: WH_1,
+          reasonCode: 'DAMAGED',
+          lines: [{ productId: PROD_1, quantity: '1.000000' }],
+          isOnline: false,
+        },
+      }),
+    ).rejects.toThrow(/Scale|Desktop Offline POS/i);
+
+    // Enable desktopOfflinePos but switch to READ_ONLY -> INV_OFFLINE_WASTE_DRAFT must still be blocked
+    storage.saveDeviceContext({
+      ...storage.getDeviceContext()!,
+      permissions: [...ctx.permissions, 'inv:waste:create'],
+      subscriptionSnapshot: {
+        ...ctx.subscriptionSnapshot!,
+        status: 'READ_ONLY',
+        isReadOnly: true,
+        offlineEntitled: true,
+        features: { desktopOfflinePos: true },
+      },
+    });
+
+    await expect(
+      inventory.recordOfflineWasteDraft({
+        tenantId: TENANT_ID,
+        branchId: BRANCH_1,
+        input: {
+          warehouseId: WH_1,
+          reasonCode: 'DAMAGED',
+          lines: [{ productId: PROD_1, quantity: '1.000000' }],
+          isOnline: false,
+        },
+      }),
+    ).rejects.toThrow(/Read-Only Mode/i);
+  });
 });

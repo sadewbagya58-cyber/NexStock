@@ -1,11 +1,14 @@
 import type {
+  ClosePosShiftRequest,
   CreatePosReturnRequest,
   CreatePosSaleRequest,
   CreateStockTransferRequest,
   CreateWasteLogRequest,
   EnrollOfflineDeviceRequest,
   OfflineDeviceRecord,
+  OpenPosShiftRequest,
   PostStockMovementRequest,
+  ReceiveStockTransferRequest,
   ResolveSyncConflictRequest,
   ResolveSyncConflictResponse,
   SyncCommandEnvelope,
@@ -15,14 +18,21 @@ import type {
 } from '@nexstock/contracts';
 import { sql } from 'kysely';
 import { getSyncCatalogPricingSnapshot } from '../../cat/index.js';
-import { assertAuthorized } from '../../iam/index.js';
+import { assertAuthorized, resolveMemberAuthorizationContext } from '../../iam/index.js';
 import {
   createStockTransfer,
   createWasteLog,
   postStockMovement,
+  receiveStockTransfer,
+  submitStocktakeSession,
   transitionSerialStatus,
 } from '../../inv/index.js';
-import { checkoutSale, createPosReturn } from '../../pos/index.js';
+import {
+  checkoutSale,
+  closePosShift,
+  createPosReturn,
+  openPosShift,
+} from '../../pos/index.js';
 import {
   AppError,
   type SyncCommandHandlerOutcome,
@@ -121,7 +131,60 @@ function mapConflictRow(row: {
 export async function assertDeviceAuthorizedForSync(
   trx: TenantTransactionContext,
   deviceId: string,
+  options?: {
+    readonly requireEnrolled?: boolean;
+    readonly branchId?: string;
+    readonly commands?: readonly Pick<SyncCommandEnvelope, 'actorUserId'>[];
+  },
 ): Promise<void> {
+  if (options?.branchId !== undefined || options?.requireEnrolled) {
+    const authCtx = await resolveMemberAuthorizationContext(trx);
+    if (
+      options?.branchId &&
+      !authCtx.allLocationsAccess &&
+      !authCtx.allowedBranchIds.has(options.branchId)
+    ) {
+      throw new AppError({
+        statusCode: 403,
+        errorCode: 'IAM_LOCATION_SCOPE_DENIED',
+        title: 'Branch Location Scope Denied',
+        detail:
+          'You do not have access to push offline data for this store branch. Contact your administrator.',
+        extensions: { branchId: options.branchId },
+      });
+    }
+  }
+
+  if (options?.commands && options.commands.length > 0) {
+    const distinctActors = [
+      ...new Set(options.commands.map((c) => c.actorUserId).filter(Boolean)),
+    ];
+    const foreignActors = distinctActors.filter((id) => id !== trx.userId);
+    if (foreignActors.length > 0) {
+      await assertAuthorized(trx, {
+        permission: 'pos:sale:create',
+        ...(options.branchId ? { branchId: options.branchId } : {}),
+      });
+      const memberRows = await trx.db
+        .selectFrom('tenant_memberships')
+        .select(['user_id'])
+        .where('tenant_id', '=', trx.tenantId)
+        .where('status', '=', 'ACTIVE')
+        .where('user_id', 'in', foreignActors)
+        .execute();
+      const validIds = new Set(memberRows.map((m) => m.user_id));
+      const invalidActor = foreignActors.find((id) => !validIds.has(id));
+      if (invalidActor) {
+        throw new AppError({
+          statusCode: 403,
+          errorCode: 'ERR_FORBIDDEN',
+          title: 'Invalid Sync Actor Identity',
+          detail: `Command actor "${invalidActor}" is not an active member of tenant "${trx.tenantId}".`,
+        });
+      }
+    }
+  }
+
   const existingDevice = await trx.db
     .selectFrom('offline_devices')
     .select(['id', 'status', 'revoked_reason'])
@@ -137,6 +200,15 @@ export async function assertDeviceAuthorizedForSync(
       detail:
         existingDevice.revoked_reason ??
         `Device "${deviceId}" has been revoked and cannot push or pull offline data.`,
+    });
+  }
+
+  if (options?.requireEnrolled && !existingDevice) {
+    throw new AppError({
+      statusCode: 403,
+      errorCode: 'SYNC_DEVICE_NOT_ENROLLED',
+      title: 'Offline Device Not Enrolled',
+      detail: `Device "${deviceId}" must be enrolled via POST /v1/sync/devices/enroll before pushing offline transactions.`,
     });
   }
 
@@ -821,7 +893,216 @@ async function executeDomainSyncCommand(
     }
   }
 
-  return { status: 'APPLIED' };
+  // 7. Open POS Shift (Offline -> Synced)
+  if (rawCmdType === 'POS_OPEN_SHIFT') {
+    const registerId = envelope.payload['registerId'];
+    const rawOpening =
+      envelope.payload['openingCashFloat'] ??
+      envelope.payload['openingFloatAmount'] ??
+      envelope.payload['openingFloat'];
+    if (
+      typeof registerId !== 'string' ||
+      !registerId.trim() ||
+      typeof rawOpening !== 'string' ||
+      !/^\d+(\.\d{1,4})?$/.test(rawOpening.trim())
+    ) {
+      throw new SyncPoisonPillError(
+        'INVALID_OFFLINE_COMMAND_PAYLOAD',
+        'POS_OPEN_SHIFT requires valid registerId and decimal openingCashFloat.',
+        { commandType: envelope.commandType, entityType: 'POS_SHIFT' },
+      );
+    }
+    const openInput: OpenPosShiftRequest = {
+      registerId,
+      openingCashFloat: rawOpening.trim(),
+      ...(typeof envelope.payload['notes'] === 'string' || envelope.payload['notes'] === null
+        ? { notes: envelope.payload['notes'] as string | null }
+        : {}),
+    };
+    const spName = `sp_sync_shopen_${envelope.localSeq}_${Date.now() % 10000}`;
+    await sql`SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+    try {
+      const shift = await openPosShift(cmdTrx, openInput);
+      await sql`RELEASE SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      return {
+        status: 'APPLIED',
+        serverReferenceId: shift.id,
+        responsePayload: { shiftId: shift.id, status: shift.status },
+      };
+    } catch (err) {
+      await sql`ROLLBACK TO SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      await sql`RELEASE SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      if (err instanceof AppError) {
+        throw new SyncPoisonPillError(err.errorCode, err.message, {
+          commandType: envelope.commandType,
+          entityType: 'POS_SHIFT',
+          statusCode: err.statusCode,
+        });
+      }
+      throw err;
+    }
+  }
+
+  // 8. Close POS Shift (Offline -> Synced, preserves already-closed/ownership errors cleanly)
+  if (rawCmdType === 'POS_CLOSE_SHIFT') {
+    const shiftId = envelope.payload['shiftId'];
+    const rawCounted =
+      envelope.payload['countedClosingCash'] ?? envelope.payload['closingCash'];
+    if (
+      typeof shiftId !== 'string' ||
+      !shiftId.trim() ||
+      typeof rawCounted !== 'string' ||
+      !/^\d+(\.\d{1,4})?$/.test(rawCounted.trim())
+    ) {
+      throw new SyncPoisonPillError(
+        'INVALID_OFFLINE_COMMAND_PAYLOAD',
+        'POS_CLOSE_SHIFT requires valid shiftId and decimal countedClosingCash.',
+        { commandType: envelope.commandType, entityType: 'POS_SHIFT' },
+      );
+    }
+    const closeInput: ClosePosShiftRequest = {
+      countedClosingCash: rawCounted.trim(),
+      ...(typeof envelope.payload['notes'] === 'string' || envelope.payload['notes'] === null
+        ? { notes: envelope.payload['notes'] as string | null }
+        : {}),
+      ...(typeof envelope.payload['adminOverride'] === 'boolean'
+        ? { adminOverride: envelope.payload['adminOverride'] }
+        : {}),
+      ...(typeof envelope.payload['overrideReason'] === 'string' ||
+      envelope.payload['overrideReason'] === null
+        ? { overrideReason: envelope.payload['overrideReason'] as string | null }
+        : {}),
+    };
+    const spName = `sp_sync_shclose_${envelope.localSeq}_${Date.now() % 10000}`;
+    await sql`SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+    try {
+      const shift = await closePosShift(cmdTrx, shiftId, closeInput);
+      await sql`RELEASE SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      return {
+        status: 'APPLIED',
+        serverReferenceId: shift.id,
+        responsePayload: { shiftId: shift.id, status: shift.status },
+      };
+    } catch (err) {
+      await sql`ROLLBACK TO SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      await sql`RELEASE SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      if (err instanceof AppError) {
+        throw new SyncPoisonPillError(err.errorCode, err.message, {
+          commandType: envelope.commandType,
+          entityType: 'POS_SHIFT',
+          shiftId,
+          statusCode: err.statusCode,
+        });
+      }
+      throw err;
+    }
+  }
+
+  // 9. Receive Stock Transfer (Enforces destination branch/warehouse permission & IN_TRANSIT status)
+  if (rawCmdType === 'INV_RECEIVE_TRANSFER') {
+    const transferId = envelope.payload['transferId'];
+    if (typeof transferId !== 'string' || !transferId.trim()) {
+      throw new SyncPoisonPillError(
+        'INVALID_OFFLINE_COMMAND_PAYLOAD',
+        'INV_RECEIVE_TRANSFER requires valid transferId.',
+        { commandType: envelope.commandType, entityType: 'INV_TRANSFER_RECEIVE' },
+      );
+    }
+    const receiveInput: ReceiveStockTransferRequest = {
+      ...(typeof envelope.payload['notes'] === 'string' || envelope.payload['notes'] === null
+        ? { notes: envelope.payload['notes'] as string | null }
+        : {}),
+      ...(Array.isArray(envelope.payload['lines'])
+        ? {
+            lines: envelope.payload['lines'] as NonNullable<
+              ReceiveStockTransferRequest['lines']
+            >,
+          }
+        : {}),
+    };
+    const spName = `sp_sync_trf_rcv_${envelope.localSeq}_${Date.now() % 10000}`;
+    await sql`SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+    try {
+      const trf = await receiveStockTransfer(cmdTrx, transferId, receiveInput);
+      await sql`RELEASE SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      return {
+        status: 'APPLIED',
+        serverReferenceId: trf.id,
+        serverReferenceNumber: trf.transferNumber,
+        responsePayload: {
+          transferId: trf.id,
+          transferNumber: trf.transferNumber,
+          status: trf.status,
+        },
+      };
+    } catch (err) {
+      await sql`ROLLBACK TO SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      await sql`RELEASE SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      if (err instanceof AppError) {
+        throw new SyncPoisonPillError(err.errorCode, err.message, {
+          commandType: envelope.commandType,
+          entityType: 'INV_TRANSFER_RECEIVE',
+          transferId,
+          statusCode: err.statusCode,
+        });
+      }
+      throw err;
+    }
+  }
+
+  // 10. Submit Stocktake Count Session
+  if (rawCmdType === 'INV_SUBMIT_STOCKTAKE_COUNT') {
+    const sessionId = envelope.payload['sessionId'];
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      throw new SyncPoisonPillError(
+        'INVALID_OFFLINE_COMMAND_PAYLOAD',
+        'INV_SUBMIT_STOCKTAKE_COUNT requires valid sessionId.',
+        { commandType: envelope.commandType, entityType: 'INV_STOCKTAKE' },
+      );
+    }
+    const spName = `sp_sync_stk_${envelope.localSeq}_${Date.now() % 10000}`;
+    await sql`SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+    try {
+      const session = await submitStocktakeSession(cmdTrx, sessionId);
+      await sql`RELEASE SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      return {
+        status: 'APPLIED',
+        serverReferenceId: session.id,
+        serverReferenceNumber: session.countNumber,
+        responsePayload: {
+          sessionId: session.id,
+          countNumber: session.countNumber,
+          status: session.status,
+        },
+      };
+    } catch (err) {
+      await sql`ROLLBACK TO SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      await sql`RELEASE SAVEPOINT ${sql.raw(spName)}`.execute(cmdTrx);
+      if (err instanceof AppError) {
+        throw new SyncPoisonPillError(err.errorCode, err.message, {
+          commandType: envelope.commandType,
+          entityType: 'INV_STOCKTAKE',
+          sessionId,
+          statusCode: err.statusCode,
+        });
+      }
+      throw err;
+    }
+  }
+
+  if (isDomainSyncCommand) {
+    throw new SyncPoisonPillError(
+      'INVALID_OFFLINE_COMMAND_PAYLOAD',
+      `Sync command "${rawCmdType}" has missing or malformed required payload fields.`,
+      { commandType: envelope.commandType, entityType: 'MALFORMED_SYNC_COMMAND' },
+    );
+  }
+
+  throw new SyncPoisonPillError(
+    'SYNC_UNSUPPORTED_COMMAND',
+    `Sync command type "${rawCmdType}" is not supported.`,
+    { commandType: envelope.commandType },
+  );
 }
 
 function isStockShortageCode(errorCode: string): string {

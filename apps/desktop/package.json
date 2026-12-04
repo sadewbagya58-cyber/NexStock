@@ -6,7 +6,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "tauri": "tauri",
+    "dev:web": "corepack pnpm --filter @nexstock/web run build && node -e \"process.env.WEB_PORT='4173'; process.env.HOST='127.0.0.1'; import('../web/dist/src/server.js').then(m => m.startWebServer());\""
   },
   "dependencies": {
     "@nexstock/contracts": "workspace:*",
@@ -16,6 +18,7 @@
     "@nexstock/ui": "workspace:*"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.5.0",
     "typescript": "^5.8.2",
     "vitest": "^3.0.8"
   }

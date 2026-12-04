@@ -4,6 +4,8 @@
   "version": "0.1.0",
   "identifier": "com.nexstock.erp",
   "build": {
+    "beforeDevCommand": "corepack pnpm --filter @nexstock/desktop run dev:web",
+    "beforeBuildCommand": "corepack pnpm --filter @nexstock/web run build",
     "frontendDist": "../../web/public",
     "devUrl": "http://localhost:4173"
   },
@@ -14,17 +16,47 @@
         "title": "NexStock ERP & POS",
         "width": 1366,
         "height": 840,
-        "minWidth": 360,
-        "minHeight": 640,
+        "minWidth": 800,
+        "minHeight": 600,
         "resizable": true
       }
     ],
     "security": {
-      "csp": "default-src 'self' 'unsafe-inline' data: blob: https:; connect-src 'self' http://localhost:* http://127.0.0.1:* https://*.onrender.com https://*.supabase.co"
+      "csp": "default-src 'self' 'unsafe-inline' data: blob: https:; connect-src 'self' ipc: tauri: http://tauri.localhost https://tauri.localhost http://localhost:* http://127.0.0.1:* https://*.onrender.com https://*.supabase.co"
     }
   },
   "bundle": {
     "active": true,
-    "targets": "all"
+    "targets": ["nsis"],
+    "publisher": "NexStock",
+    "copyright": "Copyright © 2026 NexStock. All rights reserved.",
+    "category": "Business",
+    "shortDescription": "NexStock ERP & POS",
+    "longDescription": "NexStock Multi-Tenant ERP & POS Offline-First Desktop Application",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "windows": {
+      "certificateThumbprint": null,
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "https://timestamp.digicert.com",
+      "tsp": true,
+      "allowDowngrades": false,
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "installMode": "currentUser",
+        "compression": "lzma",
+        "displayLanguageSelector": false,
+        "installerHooks": "windows/installer-hooks.nsh"
+      }
+    }
   }
 }

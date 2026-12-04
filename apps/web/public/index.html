@@ -69,6 +69,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
       width: 100%;
       height: 100%;
       padding: 0 24px;
@@ -79,6 +80,7 @@
       display: flex;
       align-items: center;
       gap: 12px;
+      flex-shrink: 0;
       min-width: 0;
     }
 
@@ -91,10 +93,20 @@
       color: var(--accent-primary);
       text-decoration: none;
       white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .topbar-mobile-subbar {
       display: none;
+      height: 36px;
+      background: var(--bg-primary);
+      border-top: 1px solid var(--border-subtle);
+      padding: 0 16px;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      box-sizing: border-box;
+      font-size: 12px;
     }
 
     .badge-pill {
@@ -104,6 +116,8 @@
       font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.05em;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     .badge-blue { background: var(--accent-light); color: var(--accent-primary); }
     .badge-purple { background: rgba(139, 92, 246, 0.16); color: #7c3aed; }
@@ -114,7 +128,11 @@
     .topbar-context {
       display: flex;
       align-items: center;
-      gap: 16px;
+      justify-content: center;
+      flex: 1 1 auto;
+      min-width: 0;
+      gap: 10px;
+      overflow: hidden;
     }
 
     .context-selector {
@@ -124,17 +142,64 @@
       font-size: 13px;
       color: var(--text-secondary);
       background: var(--bg-primary);
-      padding: 6px 12px;
+      padding: 6px 10px;
       border-radius: var(--radius);
       border: 1px solid var(--border-subtle);
+      min-width: 0;
+      white-space: nowrap;
+      flex-shrink: 1;
     }
 
     .context-selector strong { color: var(--text-primary); font-weight: 600; }
 
+    #topbarTenantName,
+    #topbarBranchName {
+      max-width: 190px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      display: inline-block;
+      vertical-align: bottom;
+    }
+
+    #topbarUserName {
+      max-width: 150px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      display: inline-block;
+      vertical-align: middle;
+    }
+
     .topbar-actions {
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+
+    .nexstock-desktop-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      transition: opacity 0.18s ease;
+    }
+    .nexstock-desktop-splash.active { display: flex; }
+    .nexstock-desktop-splash-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 24px;
+      font-weight: 700;
+      color: var(--accent-primary);
     }
 
     .btn-icon {
@@ -3043,6 +3108,97 @@
       margin-bottom: 16px;
     }
 
+    .mobile-subbar-tenant {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      min-width: 0;
+      max-width: 65%;
+    }
+
+    .subbar-label {
+      color: var(--text-secondary);
+      font-size: 11px;
+      text-transform: uppercase;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .subbar-tenant-name {
+      color: var(--text-primary);
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 240px;
+    }
+
+    .mobile-subbar-branch {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      max-width: 45%;
+    }
+
+    .subbar-divider {
+      color: var(--text-secondary);
+      opacity: 0.6;
+      font-weight: 700;
+    }
+
+    .subbar-branch-name {
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    @media (min-width: 961px) {
+      .topbar-mobile-subbar {
+        display: none !important;
+      }
+    }
+
+    @media (min-width: 769px) and (max-width: 1290px) {
+      #topbarUserName {
+        display: none !important;
+      }
+    }
+
+    @media (min-width: 769px) and (max-width: 1180px) {
+      #topbarVersionBadge,
+      #topbarRoleContext,
+      #topbarUserName {
+        display: none !important;
+      }
+      .topbar-primary-row {
+        padding: 0 16px;
+        gap: 10px;
+      }
+      #topbarTenantName,
+      #topbarBranchName {
+        max-width: 170px;
+      }
+    }
+
+    @media (min-width: 769px) and (max-width: 960px) {
+      header.topbar {
+        height: auto;
+        min-height: 56px;
+      }
+      .topbar-primary-row {
+        height: 56px;
+      }
+      .topbar-context {
+        display: none !important;
+      }
+      .subbar-tenant-name {
+        max-width: 320px;
+      }
+    }
+
     /* Tablet Screen Media Query */
     @media (min-width: 769px) and (max-width: 1024px) {
       :root {
@@ -4117,6 +4273,28 @@
   </style>
 </head>
 <body data-theme="light">
+  <div id="nexstockDesktopBootSplash" class="nexstock-desktop-splash" aria-hidden="true">
+    <div class="nexstock-desktop-splash-brand">
+      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+      <span>NexStock</span>
+    </div>
+    <div style="font-size: 13px; color: var(--text-secondary); font-weight: 500;">Initializing local workspace &amp; SQLite runtime...</div>
+  </div>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('nexstock_theme');
+        if (t === 'dark' || t === 'light') {
+          document.body.setAttribute('data-theme', t);
+        }
+        if (window.__TAURI_INTERNALS__) {
+          var s = document.getElementById('nexstockDesktopBootSplash');
+          if (s) s.classList.add('active');
+          setTimeout(function () { if (s) s.classList.remove('active'); }, 2500);
+        }
+      } catch {}
+    })();
+  </script>
 
   <!-- Top Bar -->
   <header class="topbar">
@@ -4412,7 +4590,7 @@
     window.getAppInitMetrics = () => window._appPerf.getMetrics();
     window._appPerf.mark('script_start');
 
-    // Resolves API base URL: preserves local development while defaulting production to Render
+    // Resolves API base URL: preserves local development while defaulting production (and Tauri production bundles) to Render
     function resolveApiBaseUrl() {
       if (typeof window !== 'undefined') {
         if (window.__NEXSTOCK_API_URL__) {
@@ -4430,12 +4608,19 @@
         } catch {
           // Ignore localStorage security/privacy restrictions if restricted
         }
+        const protocol = window.location.protocol ? window.location.protocol.toLowerCase() : '';
         const hostname = window.location.hostname ? window.location.hostname.toLowerCase() : '';
+        if (protocol === 'tauri:' || hostname === 'tauri.localhost') {
+          return 'https://nexstock-vu5i.onrender.com';
+        }
         if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0' || hostname === '') {
           return 'http://localhost:4000';
         }
       }
       return 'https://nexstock-vu5i.onrender.com';
+    }
+    if (typeof window !== 'undefined') {
+      window.resolveApiBaseUrl = resolveApiBaseUrl;
     }
 
     // Helper: HTML Escaping for safe DOM interpolation and XSS mitigation
@@ -4558,8 +4743,62 @@
       window.getSoftPastelBg = getSoftPastelBg;
     }
 
-    // Stored credentials cache
-    const storedSessionToken = (typeof localStorage !== 'undefined') ? (localStorage.getItem('nexstock_session_token') || '') : '';
+    function isDesktopNativeRuntime() {
+      return Boolean(window.NexStockOfflineClient && typeof window.NexStockOfflineClient.hasTauriIpc === 'function' && window.NexStockOfflineClient.hasTauriIpc());
+    }
+
+    async function persistClientAuthTokens(sessionToken, refreshToken, userObj) {
+      state.token = sessionToken || '';
+      const exp = sessionToken ? getTokenExpiry(sessionToken) : null;
+      if (exp) state.tokenExpiresAt = exp;
+
+      if (isDesktopNativeRuntime()) {
+        // Keep short-lived access tokens in JS memory on Desktop and clear any legacy plaintext localStorage tokens
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem('nexstock_session_token');
+            localStorage.removeItem('nexstock_auth_token');
+            localStorage.removeItem('nexstock_refresh_token');
+          }
+        } catch {}
+        if (refreshToken && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.storeAuthSession === 'function') {
+          await window.NexStockOfflineClient.storeAuthSession(refreshToken, userObj);
+        }
+        return;
+      }
+
+      if (typeof localStorage !== 'undefined') {
+        if (sessionToken) {
+          localStorage.setItem('nexstock_session_token', sessionToken);
+          localStorage.setItem('nexstock_auth_token', sessionToken);
+        }
+        if (refreshToken) {
+          localStorage.setItem('nexstock_refresh_token', refreshToken);
+        }
+      }
+    }
+
+    async function clearClientAuthTokens() {
+      state.token = '';
+      state.tokenExpiresAt = 0;
+      if (window.NexStockOfflineClient && typeof window.NexStockOfflineClient.clearAuthSession === 'function') {
+        await window.NexStockOfflineClient.clearAuthSession();
+        return;
+      }
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem('nexstock_session_token');
+          localStorage.removeItem('nexstock_auth_token');
+          localStorage.removeItem('nexstock_refresh_token');
+        }
+      } catch {}
+    }
+
+    // Stored credentials cache (Browser/PWA; Desktop uses DPAPI-protected native session storage)
+    const isBootDesktopRuntime = isDesktopNativeRuntime();
+    const storedSessionToken = (!isBootDesktopRuntime && typeof localStorage !== 'undefined')
+      ? (localStorage.getItem('nexstock_session_token') || '')
+      : '';
     const storedRefreshToken = (typeof localStorage !== 'undefined') ? (localStorage.getItem('nexstock_refresh_token') || '') : '';
     const storedActiveTenantId = (typeof localStorage !== 'undefined') ? (localStorage.getItem('nexstock_active_tenant_id') || '') : '';
 
@@ -4838,6 +5077,26 @@
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
         try {
+          const rawBase = (state.apiBaseUrl && typeof state.apiBaseUrl === 'string' && state.apiBaseUrl.trim() !== '')
+            ? state.apiBaseUrl.trim()
+            : resolveApiBaseUrl();
+          const baseUrl = rawBase.replace(/\/+$/, '');
+
+          if (isDesktopNativeRuntime() && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.refreshDesktopAccessToken === 'function') {
+            const deskRes = await window.NexStockOfflineClient.refreshDesktopAccessToken(baseUrl);
+            if (!deskRes || deskRes.expired) {
+              return false;
+            }
+            if (deskRes.temporaryError) {
+              return null;
+            }
+            if (deskRes.ok && deskRes.token) {
+              await persistClientAuthTokens(deskRes.token, null, deskRes.user || state.user);
+              return true;
+            }
+            return false;
+          }
+
           const storedRefreshToken = (typeof localStorage !== 'undefined')
             ? localStorage.getItem('nexstock_refresh_token')
             : null;
@@ -4845,11 +5104,6 @@
           if (!storedRefreshToken) {
             return false;
           }
-
-          const rawBase = (state.apiBaseUrl && typeof state.apiBaseUrl === 'string' && state.apiBaseUrl.trim() !== '')
-            ? state.apiBaseUrl.trim()
-            : resolveApiBaseUrl();
-          const baseUrl = rawBase.replace(/\/+$/, '');
 
           const res = await fetch(`${baseUrl}/v1/auth/refresh`, {
             method: 'POST',
@@ -4871,15 +5125,7 @@
 
           const data = await res.json();
           if (data && data.token) {
-            state.token = data.token;
-            const exp = getTokenExpiry(data.token);
-            if (exp) state.tokenExpiresAt = exp;
-            if (typeof localStorage !== 'undefined') {
-              localStorage.setItem('nexstock_session_token', data.token);
-              if (data.refreshToken) {
-                localStorage.setItem('nexstock_refresh_token', data.refreshToken);
-              }
-            }
+            await persistClientAuthTokens(data.token, data.refreshToken || null, data.user || state.user);
             return true;
           }
 
@@ -5186,7 +5432,7 @@
       }
 
       const executeRequest = (async () => {
-        if (!isAuthBypass && !state.token && typeof localStorage !== 'undefined') {
+        if (!isAuthBypass && !state.token && !isDesktopNativeRuntime() && typeof localStorage !== 'undefined') {
           const savedToken = localStorage.getItem('nexstock_session_token');
           if (savedToken) {
             state.token = savedToken;
@@ -6660,6 +6906,8 @@
     let realtimeBroadcastChannel = null;
     let realtimePollTimer = null;
     let lastRealtimeEventId = null;
+    let lastRealtimeEventEpochMs = null;
+    let lastRealtimeServerEpochMs = null;
 
     const processedRealtimeEventIds = new Set();
     const recentlyCommittedSaleIds = new Set();
@@ -6673,6 +6921,114 @@
         processedRealtimeEventIds.delete(oldest);
       }
       return false;
+    }
+
+    function parseRealtimeEventTimestampMs(rawTimestamp) {
+      if (rawTimestamp == null || rawTimestamp === '') return null;
+      if (typeof rawTimestamp === 'number') {
+        if (!Number.isFinite(rawTimestamp) || rawTimestamp < 0) return null;
+        return Math.trunc(rawTimestamp);
+      }
+      if (typeof rawTimestamp !== 'string') return null;
+      const trimmed = rawTimestamp.trim();
+      if (!trimmed) return null;
+      if (/^\d+$/.test(trimmed)) {
+        const num = Number(trimmed);
+        return Number.isSafeInteger(num) && num >= 0 ? num : null;
+      }
+      if (!/^\d{4}-\d{2}-\d{2}[T\s]/.test(trimmed)) return null;
+      const parsed = Date.parse(trimmed);
+      if (!Number.isFinite(parsed) || parsed < 0) return null;
+      return Math.trunc(parsed);
+    }
+
+    function getRealtimePollSinceEpochMs(cursorEpochMs, serverEpochMs) {
+      if (!Number.isInteger(cursorEpochMs) || cursorEpochMs < 0) return null;
+      // Backend /v1/realtime/poll filters with strict `timestamp > sinceEpoch`.
+      // Step back 1ms unless serverEpochMs is already strictly ahead so same-ms events are never skipped.
+      if (Number.isInteger(serverEpochMs) && serverEpochMs > cursorEpochMs) {
+        return cursorEpochMs;
+      }
+      return Math.max(0, cursorEpochMs - 1);
+    }
+
+    function buildRealtimePollUrl(tenantId, branchId, cursorEpochMs = lastRealtimeEventEpochMs, serverEpochMs = lastRealtimeServerEpochMs) {
+      let url = `/v1/realtime/poll?tenantId=${encodeURIComponent(tenantId)}`;
+      const sinceEpoch = getRealtimePollSinceEpochMs(cursorEpochMs, serverEpochMs);
+      if (sinceEpoch !== null) {
+        url += `&since=${sinceEpoch}`;
+      }
+      if (branchId) {
+        url += `&branchId=${encodeURIComponent(branchId)}`;
+      }
+      return url;
+    }
+
+    function recordRealtimeSseEventCursor(eventPayload) {
+      if (!eventPayload || typeof eventPayload !== 'object') return;
+      if (eventPayload.id) lastRealtimeEventId = eventPayload.id;
+      const evTs = parseRealtimeEventTimestampMs(eventPayload.timestamp);
+      if (evTs !== null && (lastRealtimeEventEpochMs === null || evTs > lastRealtimeEventEpochMs)) {
+        lastRealtimeEventEpochMs = evTs;
+      }
+    }
+
+    function applyRealtimePollBatch(res, processFn) {
+      if (!res || !Array.isArray(res.events)) {
+        return { processed: 0, deduplicated: 0, failed: false };
+      }
+      let processed = 0;
+      let deduplicated = 0;
+      let failed = false;
+      let highestSafeEventTs = null;
+
+      for (const ev of res.events) {
+        if (!ev || typeof ev !== 'object') continue;
+        const evId = typeof ev.id === 'string' && ev.id ? ev.id : null;
+        if (evId && processedRealtimeEventIds.has(evId)) {
+          deduplicated += 1;
+          const dupTs = parseRealtimeEventTimestampMs(ev.timestamp);
+          if (!failed && dupTs !== null && (highestSafeEventTs === null || dupTs > highestSafeEventTs)) {
+            highestSafeEventTs = dupTs;
+          }
+          continue;
+        }
+        try {
+          const outcome = processFn(ev);
+          if (outcome === false) {
+            failed = true;
+            break;
+          }
+          if (evId) {
+            lastRealtimeEventId = evId;
+            markRealtimeEventSeen(evId);
+          }
+          processed += 1;
+          const evTs = parseRealtimeEventTimestampMs(ev.timestamp);
+          if (evTs !== null && (highestSafeEventTs === null || evTs > highestSafeEventTs)) {
+            highestSafeEventTs = evTs;
+          }
+        } catch {
+          failed = true;
+          break;
+        }
+      }
+
+      if (highestSafeEventTs !== null) {
+        if (lastRealtimeEventEpochMs === null || highestSafeEventTs > lastRealtimeEventEpochMs) {
+          lastRealtimeEventEpochMs = highestSafeEventTs;
+        }
+      }
+
+      const serverEpoch = parseRealtimeEventTimestampMs(res.currentEpoch);
+      if (!failed && serverEpoch !== null) {
+        lastRealtimeServerEpochMs = serverEpoch;
+        if (res.events.length === 0 && lastRealtimeEventEpochMs === null && serverEpoch > 0) {
+          lastRealtimeEventEpochMs = serverEpoch - 1;
+        }
+      }
+
+      return { processed, deduplicated, failed };
     }
 
     let realtimeSseRecoveryInFlight = false;
@@ -6721,9 +7077,9 @@
           realtimeEventSource.onmessage = (e) => {
             try {
               const eventPayload = JSON.parse(e.data);
-              if (eventPayload.id) lastRealtimeEventId = eventPayload.id;
               if (eventPayload.eventType) {
                 handleRealtimeEvent(eventPayload.eventType, eventPayload.data, eventPayload.id || null);
+                recordRealtimeSseEventCursor(eventPayload);
               }
             } catch (err) {
               console.warn('Error parsing realtime SSE payload:', err);
@@ -6734,8 +7090,8 @@
             realtimeEventSource.addEventListener(evType, (e) => {
               try {
                 const eventPayload = JSON.parse(e.data);
-                if (eventPayload.id) lastRealtimeEventId = eventPayload.id;
                 handleRealtimeEvent(evType, eventPayload.data || eventPayload, eventPayload.id || null);
+                recordRealtimeSseEventCursor(eventPayload);
               } catch (err) {
                 console.warn(`Error parsing realtime SSE ${evType} payload:`, err);
               }
@@ -6790,15 +7146,12 @@
         if (!state.tenantId || !state.token) return;
         if (typeof document !== 'undefined' && document.hidden) return;
         try {
-          let url = `/v1/realtime/poll?tenantId=${encodeURIComponent(state.tenantId)}`;
-          if (lastRealtimeEventId) url += `&since=${encodeURIComponent(lastRealtimeEventId)}`;
-          if (state.branchId) url += `&branchId=${encodeURIComponent(state.branchId)}`;
+          const url = buildRealtimePollUrl(state.tenantId, state.branchId, lastRealtimeEventEpochMs, lastRealtimeServerEpochMs);
           const res = await apiFetch(url, { silent: true, noRetry: true });
           if (res && Array.isArray(res.events)) {
-            for (const ev of res.events) {
-              lastRealtimeEventId = ev.id;
+            applyRealtimePollBatch(res, (ev) => {
               handleRealtimeEvent(ev.eventType, ev.data, ev.id || null);
-            }
+            });
           }
         } catch {}
       }, 5000);
@@ -6817,11 +7170,17 @@
         clearInterval(realtimePollTimer);
         realtimePollTimer = null;
       }
+      lastRealtimeEventId = null;
+      lastRealtimeEventEpochMs = null;
+      lastRealtimeServerEpochMs = null;
+      processedRealtimeEventIds.clear();
     }
 
     function handleRealtimeEvent(type, data, eventId = null) {
       if (!data) return;
-      if (eventId && markRealtimeEventSeen(eventId)) return;
+      if (eventId && processedRealtimeEventIds.has(eventId)) return;
+      let shouldMarkSeen = Boolean(eventId);
+      try {
 
       if (type === 'STOCK_CHANGED') {
         // BUG-094 / BUG-095: Enforce warehouse scoping, signed base-UOM deltas, and authoritative balanceAfter reconciliation
@@ -6912,6 +7271,12 @@
           showToast(data.title, data.severity === 'CRITICAL' ? 'error' : (data.severity === 'WARNING' ? 'warning' : 'info'));
         }
       }
+      } catch (err) {
+        shouldMarkSeen = false;
+        throw err;
+      } finally {
+        if (shouldMarkSeen) markRealtimeEventSeen(eventId);
+      }
     }
 
     // Fetch Subscription Features & Entitlements (V1 Entitlement Gating & V2 Premium Readiness)
@@ -6996,9 +7361,11 @@
         : resolveApiBaseUrl();
       const apiBase = rawBase.replace(/\/+$/, '');
 
-      // Synchronously clear localStorage
+      // Synchronously clear localStorage and native DPAPI refresh storage
+      clearClientAuthTokens().catch(() => {});
       try {
         localStorage.removeItem('nexstock_session_token');
+        localStorage.removeItem('nexstock_auth_token');
         localStorage.removeItem('nexstock_refresh_token');
         localStorage.removeItem('nexstock_active_tenant_id');
         localStorage.removeItem('nexstock_active_currency');
@@ -8434,13 +8801,9 @@
         }
 
         const sessionToken = data.token || data.accessToken;
-        state.token = sessionToken;
         state.tokenExpiresAt = getTokenExpiry(sessionToken);
         state.sessionEpoch = (state.sessionEpoch || 0) + 1;
-        localStorage.setItem('nexstock_session_token', sessionToken);
-        if (data.refreshToken) {
-          localStorage.setItem('nexstock_refresh_token', data.refreshToken);
-        }
+        await persistClientAuthTokens(sessionToken, data.refreshToken || null, data.user);
 
         state.user = data.user;
         state.fullName = data.user.fullName || data.user.email;
@@ -8678,12 +9041,8 @@
 
         const sessionToken = data.token || data.accessToken;
         if (sessionToken) {
-          state.token = sessionToken;
-          localStorage.setItem('nexstock_session_token', sessionToken);
-          if (data.refreshToken) {
-            localStorage.setItem('nexstock_refresh_token', data.refreshToken);
-          }
           state.user = { id: data.userId, email: data.email, fullName: data.fullName };
+          await persistClientAuthTokens(sessionToken, data.refreshToken || null, state.user);
           state.fullName = data.fullName || data.email;
           state.userEmail = data.email;
           state.memberships = [];
@@ -14688,6 +15047,30 @@
 
     async function downloadOfflineRecoveryBackupUi() {
       if (!window.NexStockOfflineClient || !state.tenantId || !state.branchId) return;
+      if (isDesktopNativeRuntime() && typeof window.NexStockOfflineClient.exportEncryptedRecoveryBackup === 'function') {
+        openModal({
+          title: 'Export Encrypted Recovery Backup',
+          maxWidth: '460px',
+          bodyHtml: `
+            <p style="font-size:12px;color:var(--text-secondary);margin-bottom:12px;">
+              Your offline sales, outbox queue, and local recovery state will be encrypted using <strong>AES-256-GCM</strong> + <strong>Argon2id</strong>. Passphrases are never saved locally.
+            </p>
+            <div class="form-group">
+              <label for="backupExportPassphrase">Backup Encryption Passphrase (min 8 chars)</label>
+              <input type="password" id="backupExportPassphrase" class="input" autocomplete="new-password" placeholder="Enter a strong passphrase" />
+            </div>
+            <div class="form-group" style="margin-top:10px;">
+              <label for="backupExportPassphraseConfirm">Confirm Passphrase</label>
+              <input type="password" id="backupExportPassphraseConfirm" class="input" autocomplete="new-password" placeholder="Re-enter passphrase" />
+            </div>
+          `,
+          footerHtml: `
+            <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+            <button type="button" class="btn btn-primary" onclick="executeEncryptedRecoveryBackupExport()">Download Encrypted Backup</button>
+          `
+        });
+        return;
+      }
       const backup = await window.NexStockOfflineClient.exportRecoveryBackup(state.tenantId, state.branchId);
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -14699,6 +15082,86 @@
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       showToast(`Exported checksummed recovery backup (${backup.pendingOutbox.length} queued commands).`, 'success');
+    }
+
+    async function executeEncryptedRecoveryBackupExport() {
+      const p1 = (document.getElementById('backupExportPassphrase')?.value || '');
+      const p2 = (document.getElementById('backupExportPassphraseConfirm')?.value || '');
+      if (p1.length < 8) {
+        return showToast('Backup passphrase must be at least 8 characters.', 'warning');
+      }
+      if (p1 !== p2) {
+        return showToast('Backup passphrases do not match.', 'warning');
+      }
+      try {
+        const res = await window.NexStockOfflineClient.exportEncryptedRecoveryBackup(state.tenantId, state.branchId, p1);
+        const blob = new Blob([res.encryptedEnvelopeJson], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `nexstock-offline-backup-${state.branchId.slice(0, 8)}-${new Date().toISOString().slice(0, 10)}.nexstock.enc.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        closeModal();
+        showToast('Exported AES-256-GCM encrypted recovery backup.', 'success');
+      } catch (err) {
+        showToast(`Encrypted backup export failed: ${err?.message || 'Unknown error'}`, 'error');
+      }
+    }
+
+    function openEncryptedRecoveryRestoreModal() {
+      openModal({
+        title: 'Restore Encrypted Recovery Backup',
+        maxWidth: '480px',
+        bodyHtml: `
+          <p style="font-size:12px;color:var(--text-secondary);margin-bottom:12px;">
+            Restores are authenticated with AES-256-GCM + Argon2id, verified inside an isolated staging database first, and keep a pre-restore safety snapshot of your current database.
+          </p>
+          <div class="form-group">
+            <label for="backupRestoreFileInput">Encrypted Backup File (.enc.json)</label>
+            <input type="file" id="backupRestoreFileInput" accept=".json,.enc.json" class="input" />
+          </div>
+          <div class="form-group" style="margin-top:10px;">
+            <label for="backupRestorePassphrase">Backup Passphrase</label>
+            <input type="password" id="backupRestorePassphrase" class="input" autocomplete="off" placeholder="Enter backup passphrase" />
+          </div>
+        `,
+        footerHtml: `
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button type="button" class="btn btn-primary" onclick="executeEncryptedRecoveryBackupRestore()">Verify &amp; Restore</button>
+        `
+      });
+    }
+
+    async function executeEncryptedRecoveryBackupRestore() {
+      const fileEl = document.getElementById('backupRestoreFileInput');
+      const passphrase = document.getElementById('backupRestorePassphrase')?.value || '';
+      const file = fileEl?.files?.[0];
+      if (!file) return showToast('Select an encrypted backup file first.', 'warning');
+      if (!passphrase) return showToast('Enter the backup decryption passphrase.', 'warning');
+      try {
+        const rawText = await file.text();
+        if (isDesktopNativeRuntime() && typeof window.NexStockOfflineClient.importEncryptedRecoveryBackup === 'function') {
+          const res = await window.NexStockOfflineClient.importEncryptedRecoveryBackup({
+            expectedTenantId: state.tenantId || null,
+            passphrase,
+            encryptedEnvelopeJson: rawText,
+          });
+          closeModal();
+          await updatePosOfflineFreshnessBadge();
+          showToast(`Verified & restored encrypted backup (${res?.restoredOutboxCount ?? 0} outbox command(s) recovered).`, 'success');
+          openOfflineSyncQueueModal();
+          return;
+        }
+        const parsed = JSON.parse(rawText);
+        const res = await window.NexStockOfflineClient.importRecoveryBackup(parsed);
+        closeModal();
+        showToast(`Restored backup (${res?.restoredOutboxCount ?? 0} command(s)).`, 'success');
+      } catch (err) {
+        showToast(`Restore failed: ${err?.message || 'Authentication or integrity verification failed.'}`, 'error');
+      }
     }
 
     async function syncOfflineSnapshotForActiveBranch(showFeedback = true) {
@@ -14714,12 +15177,27 @@
       try {
         const snap = await apiFetch(`/v1/sync/catalog-pricing?branchId=${encodeURIComponent(targetBranchId)}`, { silent: true });
         if (snap && snap.tenantId) {
+          const derivedSubSnap = snap.subscriptionState || (state.subscription ? {
+            status: state.subscription.status || 'ACTIVE',
+            planCode: state.subscription.planCode || 'GROWTH',
+            isReadOnly: Boolean(state.subscription.isReadOnly),
+            offlineEntitled: Boolean(state.subscription.features?.desktopOfflinePos || state.subscription.features?.mobileOfflinePos),
+            features: state.subscription.features || {},
+          } : null);
           const res = await window.NexStockOfflineClient.ingestServerSnapshot({
             tenantId: state.tenantId,
             branchId: targetBranchId,
             warehouseId: targetWarehouseId,
-            snapshot: snap,
+            snapshot: { ...snap, subscriptionState: derivedSubSnap },
           });
+          if (typeof window.NexStockOfflineClient.enrollDeviceIfEntitled === 'function') {
+            window.NexStockOfflineClient.enrollDeviceIfEntitled({
+              tenantId: state.tenantId,
+              branchId: targetBranchId,
+              apiFetchFn: apiFetch,
+              subscriptionState: derivedSubSnap,
+            }).catch(() => {});
+          }
           if (state.branchId !== targetBranchId) return res;
           if (Array.isArray(snap.customers) && snap.customers.length > 0) {
             state.cachedCustomers = snap.customers;
@@ -14761,6 +15239,12 @@
       const platformLabel = window.NexStockOfflineClient.hasTauriIpc()
         ? 'Desktop Offline Engine (SQLite + IndexedDB)'
         : 'Mobile / Browser Offline Engine (IndexedDB)';
+      const desktopStatus = window.NexStockOfflineClient.hasTauriIpc() && window.NexStockOfflineClient.getDesktopRuntimeStatus
+        ? await window.NexStockOfflineClient.getDesktopRuntimeStatus()
+        : null;
+      const desktopIntegrity = window.NexStockOfflineClient.hasTauriIpc() && window.NexStockOfflineClient.checkDesktopIntegrity
+        ? await window.NexStockOfflineClient.checkDesktopIntegrity()
+        : null;
       const stateLabel = summary?.connectionState || (offline ? 'OFFLINE' : 'ONLINE');
 
       openModal({
@@ -14783,6 +15267,14 @@
                 Open Conflicts: <strong>${openConflicts.length}</strong> &bull;
                 Cached: ${fresh.counts.products} products, ${fresh.counts.batches} batches
               </div>
+              ${desktopStatus ? `
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">
+                  SQLite Schema v${desktopStatus.schemaVersion} &bull;
+                  ${desktopStatus.sqlcipherActive ? `Security: <strong>SQLCipher (${escapeHtml(desktopStatus.keyProtection || 'DPAPI')})</strong> &bull; ` : ''}
+                  Integrity: <strong>${desktopIntegrity?.ok ? 'OK' : escapeHtml(desktopIntegrity?.details || 'Check failed')}</strong> &bull;
+                  Outbox (SQLite): <strong>${desktopStatus.pendingOutboxCount}</strong>
+                </div>
+              ` : ''}
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn btn-primary btn-sm" onclick="syncOfflineTransactionsNow(true).then(() => openOfflineSyncQueueModal())" ${offline ? 'disabled' : ''}>
@@ -14794,6 +15286,11 @@
               <button type="button" class="btn btn-secondary btn-sm" onclick="downloadOfflineRecoveryBackupUi()">
                 Export Backup
               </button>
+              ${window.NexStockOfflineClient.hasTauriIpc() ? `
+                <button type="button" class="btn btn-secondary btn-sm" onclick="openEncryptedRecoveryRestoreModal()">
+                  Restore Backup
+                </button>
+              ` : ''}
             </div>
           </div>
 
@@ -19572,14 +20069,21 @@
           sku: c.sku || '',
           productName: c.name || '',
           batchId: c.batchId || null,
+          serialId: c.serialId || null,
+          stockIntakeLotId: c.stockIntakeLotId || null,
+          scannedBarcode: c.scannedBarcode || null,
           quantity: Number(c.qty).toFixed(6),
           normalizedBaseQty: Number(c.normalizedBaseQty || c.qty).toFixed(6),
+          conversionFactorToBase: Number(c.conversionFactorToBase || 1).toFixed(6),
           uomCode: c.uomCode || 'PCS',
           originalEnteredQty: Number(c.qty).toFixed(6),
           originalUomCode: c.uomCode || 'PCS',
           priceUom: c.priceUom || c.baseUom || c.uomCode || 'PCS',
           pricePerPriceUom: Number(c.pricePerPriceUom || c.unitPrice || c.overrideSellingPrice || 0).toFixed(4),
           unitPrice: Number(c.unitPrice || c.overrideSellingPrice || 0).toFixed(4),
+          unitCostSnapshot: Number(c.unitCostSnapshot || c.purchaseCost || 0).toFixed(4),
+          discountAmount: Number(c.discountAmount || c.lineDiscount || 0).toFixed(4),
+          taxAmount: Number(c.taxAmount || 0).toFixed(4),
           lineTotal: computeCartLineTotal(c).toFixed(4),
           entrySource: c.entrySource || (c.productQtyMode === 'VARIABLE' ? 'MANUAL_WEIGHT' : 'MANUAL'),
         }));
@@ -39273,23 +39777,6 @@
         });
 
         const sessionToken = res.token || res.accessToken;
-        if (sessionToken) {
-          state.token = sessionToken;
-          if (res.expiresIn) {
-            state.tokenExpiresAt = Date.now() + (res.expiresIn * 1000);
-          } else {
-            const exp = getTokenExpiry(sessionToken);
-            if (exp) state.tokenExpiresAt = exp;
-          }
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem('nexstock_session_token', sessionToken);
-            localStorage.setItem('nexstock_auth_token', sessionToken);
-            if (res.refreshToken) {
-              localStorage.setItem('nexstock_refresh_token', res.refreshToken);
-            }
-          }
-        }
-
         if (res.user) {
           state.user = res.user;
           state.fullName = res.user.fullName || res.user.email;
@@ -39297,6 +39784,13 @@
           try {
             localStorage.setItem('nexstock_user_profile', JSON.stringify(res.user));
           } catch {}
+        }
+
+        if (sessionToken) {
+          await persistClientAuthTokens(sessionToken, res.refreshToken || null, res.user || null);
+          if (res.expiresIn) {
+            state.tokenExpiresAt = Date.now() + (res.expiresIn * 1000);
+          }
         }
 
         if (res.memberships && res.memberships.length > 0) {
@@ -40303,10 +40797,13 @@
         }
       });
 
-      // Check for stored session token and refresh token
-      const storedToken = localStorage.getItem('nexstock_session_token');
-      const storedRefreshToken = localStorage.getItem('nexstock_refresh_token');
-      if (!storedToken && !storedRefreshToken) {
+      // Check for stored session token or refresh session (DPAPI on Desktop, localStorage on Browser/PWA)
+      const storedToken = !isDesktopNativeRuntime() ? localStorage.getItem('nexstock_session_token') : (state.token || '');
+      let storedRefreshToken = localStorage.getItem('nexstock_refresh_token');
+      const hasDesktopRefresh = (isDesktopNativeRuntime() && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.hasAuthRefreshSession === 'function')
+        ? await window.NexStockOfflineClient.hasAuthRefreshSession()
+        : Boolean(storedRefreshToken);
+      if (!storedToken && !storedRefreshToken && !hasDesktopRefresh) {
         state.isInitializing = false;
         state._isInitRunning = false;
         const targetRoute = state.pendingTargetView || getRouteFromLocation();
@@ -40372,7 +40869,7 @@
         let activeToken = storedToken;
 
         // Proactive token check (BUG-066): If stored token is expired or within 30s of expiry, refresh before calling /v1/auth/me
-        if (storedRefreshToken) {
+        if (storedRefreshToken || hasDesktopRefresh) {
           const exp = getTokenExpiry(activeToken);
           const isExpiredOrExpiringSoon = !activeToken || (exp && (exp - Date.now() < 30000));
           if (isExpiredOrExpiringSoon) {
@@ -40407,7 +40904,7 @@
           }
 
           // If /v1/auth/me returns 401, attempt token refresh before giving up
-          if (res && res.status === 401 && storedRefreshToken) {
+          if (res && res.status === 401 && (storedRefreshToken || hasDesktopRefresh)) {
             const refreshed = await refreshAccessToken();
             if (refreshed === true && state.token) {
               activeToken = state.token;
@@ -40422,11 +40919,9 @@
               state.isInitializing = false;
               state._isInitRunning = false;
               state.pendingTargetView = null;
-              localStorage.removeItem('nexstock_session_token');
-              localStorage.removeItem('nexstock_refresh_token');
+              await clearClientAuthTokens();
               localStorage.removeItem('nexstock_active_membership');
               localStorage.removeItem('nexstock_user_profile');
-              state.token = '';
               showToast('Your session has expired. Please sign in again.', 'warning');
               setAppInitPhase(APP_INIT_STATES.READY);
               renderView('welcome');
@@ -40527,11 +41022,9 @@
           state._isInitRunning = false;
           const targetRoute = state.pendingTargetView || getRouteFromLocation();
           state.pendingTargetView = null;
-          localStorage.removeItem('nexstock_session_token');
-          localStorage.removeItem('nexstock_refresh_token');
+          await clearClientAuthTokens();
           localStorage.removeItem('nexstock_active_membership');
           localStorage.removeItem('nexstock_user_profile');
-          state.token = '';
           showToast('Your session has expired. Please sign in again.', 'warning');
           setAppInitPhase(APP_INIT_STATES.READY);
           if (targetRoute && (AUTH_VIEWS.includes(targetRoute) || PUBLIC_LEGAL_VIEWS.includes(targetRoute))) {
@@ -43789,7 +44282,7 @@
       const defaultWhList = warehouses.filter(w => !defaultBranchId || w.branchId === defaultBranchId);
       const defaultWarehouseId = st.warehouseId || state.warehouseId || defaultWhList[0]?.id || warehouses[0]?.id || '';
       _wasteDraftLines = [];
-      const isOfflineMode = (typeof navigator !== 'undefined' && navigator.onLine === false);
+      const isOfflineMode = isDeviceOffline();
       const canConfirm = hasPermission('inv:waste:confirm');
 
       openModal({
@@ -44028,7 +44521,7 @@
     async function refreshWasteCostPreview() {
       const totalEl = document.getElementById('wastePreviewTotalVal');
       if (!totalEl) return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (isDeviceOffline()) {
         totalEl.textContent = 'Calculated on Sync';
         return;
       }
@@ -44094,7 +44587,7 @@
         }
       }
 
-      if (confirmImmediately && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (confirmImmediately && isDeviceOffline()) {
         return showToast('Confirming waste & deducting stock requires an online connection. Use Save Offline Draft instead.', 'error');
       }
 
@@ -44112,7 +44605,7 @@
       if (btnConfirm) { btnConfirm.disabled = true; if (confirmImmediately) btnConfirm.innerHTML = '<span class="spinner-sm"></span> Confirming...'; }
 
       try {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false && window.NexStockOfflineClient) {
+        if (isDeviceOffline() && window.NexStockOfflineClient) {
           const reasonName = reasonSel?.options[reasonSel.selectedIndex]?.text || reasonCode;
           await window.NexStockOfflineClient.recordOfflineWasteDraft({
             tenantId: state.tenantId,
@@ -45365,7 +45858,9 @@
       const idleMs = now - lastAppActivityAt;
       lastAppActivityAt = now;
 
-      const hasRefreshToken = typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('nexstock_refresh_token'));
+      const hasRefreshToken = (isDesktopNativeRuntime() && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.hasAuthRefreshSession === 'function')
+        ? await window.NexStockOfflineClient.hasAuthRefreshSession()
+        : (typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('nexstock_refresh_token')));
       if (!state.token && !hasRefreshToken) return;
       if (state.isInitializing || state._isInitRunning) return;
 
@@ -45458,10 +45953,58 @@
       });
     }
 
+    function dismissDesktopBootSplash() {
+      const splash = typeof document !== 'undefined' ? document.getElementById('nexstockDesktopBootSplash') : null;
+      if (splash) splash.classList.remove('active');
+    }
+
+    function setupDesktopKeyboardShortcuts() {
+      if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__?.invoke) return;
+      if (window._nexstockDesktopShortcutsBound) return;
+      window._nexstockDesktopShortcutsBound = true;
+
+      window.addEventListener('keydown', (e) => {
+        // Strictly ignore plain characters, Enter, Tab, and Ctrl+J/Ctrl+M used by HID barcode scanners
+        if (e.key === 'F11') {
+          e.preventDefault();
+          window.__TAURI_INTERNALS__.invoke('desktop_toggle_fullscreen', {}).catch(() => {});
+          return;
+        }
+        if (e.key === 'F5' || (e.ctrlKey && e.shiftKey && (e.key === 'R' || e.key === 'r'))) {
+          e.preventDefault();
+          if (typeof renderView === 'function' && state.activeView) {
+            renderView(state.activeView, { forceRefresh: true });
+          }
+          return;
+        }
+        if (e.ctrlKey && e.shiftKey && (e.key === 'T' || e.key === 't')) {
+          e.preventDefault();
+          if (typeof toggleTheme === 'function') toggleTheme();
+          return;
+        }
+        if (e.ctrlKey && e.shiftKey && (e.key === 'S' || e.key === 's')) {
+          e.preventDefault();
+          if (state.token && state.tenantId && typeof openOfflineSyncQueueModal === 'function') {
+            openOfflineSyncQueueModal();
+          }
+        }
+      });
+    }
+
+    function startDesktopAppRuntime() {
+      setupDesktopKeyboardShortcuts();
+      const bootRes = initApp();
+      if (bootRes && typeof bootRes.finally === 'function') {
+        bootRes.finally(dismissDesktopBootSplash);
+      } else {
+        dismissDesktopBootSplash();
+      }
+    }
+
     if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', initApp);
+      document.addEventListener('DOMContentLoaded', startDesktopAppRuntime);
     } else {
-      initApp();
+      startDesktopAppRuntime();
     }
   </script>
 </body>

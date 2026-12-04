@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,8 +6,11 @@ import { PGlite } from '@electric-sql/pglite';
 import { type Kysely, sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  DEFAULT_SUPABASE_JWT_AUDIENCE,
+  DEFAULT_SUPABASE_JWT_ISSUER,
   type NexStockDatabase,
   type PostgresMigrationSpec,
+  StaticJwksProvider,
   assertActiveRoleEnforcesRls,
   assertPostgresMigrationSqlCompatible,
   buildApp,
@@ -1003,19 +1007,92 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
 
   describe('5. Offline Synchronization Batch Invariants (Savepoints, Quarantine, Deduplication)', () => {
     it('isolates poison-pill commands via SAVEPOINT into QUARANTINED status while applying subsequent commands and flagging negative stock conflicts', async () => {
-      const app = await buildApp({ db: harness.db });
+      const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const kid = 'foundation-sync-test-key';
+      const jwksProvider = new StaticJwksProvider({
+        keys: [
+          {
+            ...publicKey.export({ format: 'jwk' }),
+            kty: 'EC',
+            crv: 'P-256',
+            alg: 'ES256',
+            use: 'sig',
+            kid,
+          },
+        ],
+      });
+      const app = await buildApp({ db: harness.db, jwksProvider });
+      const syncTenantId = generateUuidV7();
+      const syncOwnerId = generateUuidV7();
       const deviceId = generateUuidV7();
-      const branchId = generateUuidV7();
       const cmd1Id = generateUuidV7();
       const cmd2PoisonId = generateUuidV7();
       const cmd3ConflictId = generateUuidV7();
 
-      const pushRes = await app.inject({
+      const headerB64 = Buffer.from(
+        JSON.stringify({ alg: 'ES256', typ: 'JWT', kid }),
+        'utf-8',
+      ).toString('base64url');
+      const payloadB64 = Buffer.from(
+        JSON.stringify({
+          sub: syncOwnerId,
+          aud: DEFAULT_SUPABASE_JWT_AUDIENCE,
+          iss: DEFAULT_SUPABASE_JWT_ISSUER,
+          email: 'sync-foundation-owner@nexstock.test',
+          exp: Math.floor(Date.now() / 1000) + 3600,
+        }),
+        'utf-8',
+      ).toString('base64url');
+      const sig = sign('sha256', Buffer.from(`${headerB64}.${payloadB64}`, 'utf-8'), {
+        key: privateKey,
+        dsaEncoding: 'ieee-p1363',
+      }).toString('base64url');
+      const token = `${headerB64}.${payloadB64}.${sig}`;
+      const authHeaders = {
+        authorization: `Bearer ${token}`,
+        'x-tenant-id': syncTenantId,
+      };
+
+      const onboardRes = await app.inject({
+        method: 'POST',
+        url: '/v1/org/tenants/onboard',
+        headers: authHeaders,
+        payload: {
+          slug: `sync-sec-${syncTenantId.slice(0, 8)}`,
+          legalName: 'Foundation Sync Security Ltd',
+          baseCurrency: 'USD',
+          ownerEmail: 'sync-foundation-owner@nexstock.test',
+          ownerFullName: 'Foundation Sync Owner',
+          planCode: 'ENTERPRISE',
+        },
+      });
+      expect(onboardRes.statusCode).toBe(201);
+
+      const branchRes = await app.inject({
+        method: 'POST',
+        url: '/v1/org/branches',
+        headers: authHeaders,
+        payload: { code: 'SYNC-01', name: 'Sync Main Branch' },
+      });
+      expect(branchRes.statusCode).toBe(201);
+      const branchId = branchRes.json().id as string;
+
+      const regRes = await app.inject({
+        method: 'POST',
+        url: '/v1/pos/registers/ensure-default',
+        headers: authHeaders,
+        payload: { branchId },
+      });
+      expect(regRes.statusCode).toBe(200);
+      const registerId = regRes.json().id as string;
+
+      // Reject unauthenticated x-user-id fallback on /v1/sync/push
+      const unauthRes = await app.inject({
         method: 'POST',
         url: '/v1/sync/push',
         headers: {
-          'x-tenant-id': TENANT_ALPHA,
-          'x-user-id': USER_ALPHA,
+          'x-tenant-id': syncTenantId,
+          'x-user-id': syncOwnerId,
         },
         payload: {
           deviceId,
@@ -1023,23 +1100,65 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
           commands: [
             {
               localSeq: 1,
-              commandId: cmd1Id,
-              tenantId: TENANT_ALPHA,
+              commandId: generateUuidV7(),
+              tenantId: syncTenantId,
               branchId,
               deviceId,
-              actorUserId: USER_ALPHA,
+              actorUserId: syncOwnerId,
               commandType: 'POS_OPEN_SHIFT',
               schemaVersion: 1,
               occurredAt: '2026-10-26T08:00:00.000Z',
-              payload: { openingFloat: '100.0000' },
+              payload: { registerId, openingCashFloat: '100.0000' },
+            },
+          ],
+        },
+      });
+      expect(unauthRes.statusCode).toBe(401);
+
+      const enrollRes = await app.inject({
+        method: 'POST',
+        url: '/v1/sync/devices/enroll',
+        headers: authHeaders,
+        payload: {
+          deviceId,
+          branchId,
+          clientPlatform: 'TAURI_DESKTOP',
+          deviceName: 'Foundation Desktop POS',
+          appVersion: '0.1.0',
+        },
+      });
+      expect(enrollRes.statusCode).toBe(200);
+
+      const pushRes = await app.inject({
+        method: 'POST',
+        url: '/v1/sync/push',
+        headers: authHeaders,
+        payload: {
+          deviceId,
+          branchId,
+          commands: [
+            {
+              localSeq: 1,
+              commandId: cmd1Id,
+              tenantId: syncTenantId,
+              branchId,
+              deviceId,
+              actorUserId: syncOwnerId,
+              commandType: 'POS_OPEN_SHIFT',
+              schemaVersion: 1,
+              occurredAt: '2026-10-26T08:00:00.000Z',
+              payload: {
+                registerId,
+                openingCashFloat: '100.0000',
+              },
             },
             {
               localSeq: 2,
               commandId: cmd2PoisonId,
-              tenantId: TENANT_ALPHA,
+              tenantId: syncTenantId,
               branchId,
               deviceId,
-              actorUserId: USER_ALPHA,
+              actorUserId: syncOwnerId,
               commandType: 'POS_RECORD_SALE',
               schemaVersion: 1,
               occurredAt: '2026-10-26T08:01:00.000Z',
@@ -1048,10 +1167,10 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
             {
               localSeq: 3,
               commandId: cmd3ConflictId,
-              tenantId: TENANT_ALPHA,
+              tenantId: syncTenantId,
               branchId,
               deviceId,
-              actorUserId: USER_ALPHA,
+              actorUserId: syncOwnerId,
               commandType: 'POS_RECORD_SALE',
               schemaVersion: 1,
               occurredAt: '2026-10-26T08:02:00.000Z',
@@ -1074,8 +1193,8 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
       await withTenantTransaction(
         harness.db,
         {
-          tenantId: TENANT_ALPHA,
-          userId: USER_ALPHA,
+          tenantId: syncTenantId,
+          userId: syncOwnerId,
           traceId: 'trace_verify_sync',
         },
         async (trx) => {
@@ -1111,10 +1230,7 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
       const replayRes = await app.inject({
         method: 'POST',
         url: '/v1/sync/push',
-        headers: {
-          'x-tenant-id': TENANT_ALPHA,
-          'x-user-id': USER_ALPHA,
-        },
+        headers: authHeaders,
         payload: {
           deviceId,
           branchId,
@@ -1122,14 +1238,17 @@ describe('@nexstock/api — Milestone 0 Foundation, RLS, Idempotency & Sync Inva
             {
               localSeq: 1,
               commandId: cmd1Id,
-              tenantId: TENANT_ALPHA,
+              tenantId: syncTenantId,
               branchId,
               deviceId,
-              actorUserId: USER_ALPHA,
+              actorUserId: syncOwnerId,
               commandType: 'POS_OPEN_SHIFT',
               schemaVersion: 1,
               occurredAt: '2026-10-26T08:00:00.000Z',
-              payload: { openingFloat: '100.0000' },
+              payload: {
+                registerId,
+                openingCashFloat: '100.0000',
+              },
             },
           ],
         },

@@ -455,6 +455,7 @@ export interface OfflineRecoveryBackupPayload {
   readonly localInvoices: readonly OfflineLocalInvoice[];
   readonly inventoryMovements: readonly OfflineInventoryHistoryEntry[];
   readonly transferRequests: readonly OfflineTransferRequestRecord[];
+  readonly wasteDrafts?: readonly OfflineWasteDraftRecord[];
   readonly conflicts: readonly OfflineLocalConflictRecord[];
 }
 

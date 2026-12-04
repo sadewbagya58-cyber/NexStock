@@ -597,6 +597,7 @@ export class OfflinePosEngine {
         uomCode: l.uomCode,
         entrySource: l.entrySource,
         unitPrice: l.unitPrice,
+        ...(Number(l.discountAmount) > 0 ? { discountAmount: l.discountAmount } : {}),
       })),
       payments: [
         {

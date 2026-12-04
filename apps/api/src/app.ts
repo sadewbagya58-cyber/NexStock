@@ -1784,42 +1784,39 @@ export async function buildApp(
     '/v1/sync/push',
     {
       schema: {
-        headers: TenantContextHeadersSchema,
+        headers: AuthenticatedTenantHeadersSchema,
         body: SyncPushBatchRequestSchema,
         response: {
           200: SyncPushBatchResponseSchema,
+          401: ProblemDetailsSchema,
           403: ProblemDetailsSchema,
           422: ProblemDetailsSchema,
         },
       },
     },
     async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
       const tenantId = request.headers['x-tenant-id'];
-      let userId =
-        request.headers['x-user-id'] ?? '0192b4a0-0000-7000-8000-000000000001';
-      if (
-        typeof request.headers.authorization === 'string' &&
-        request.headers.authorization.startsWith('Bearer ')
-      ) {
-        const principal = await verifySupabaseJwt(
-          request.headers.authorization,
-          jwksProvider,
-          jwtOptions,
-        );
-        userId = principal.userId;
-      }
       const traceId = String(request.id);
 
       return withTenantTransaction(
         options.db,
         {
           tenantId,
-          userId,
+          userId: principal.userId,
           deviceId: request.body.deviceId,
           traceId,
         },
         async (trx) => {
-          await assertDeviceAuthorizedForSync(trx, request.body.deviceId);
+          await assertDeviceAuthorizedForSync(trx, request.body.deviceId, {
+            requireEnrolled: true,
+            branchId: request.body.branchId,
+            commands: request.body.commands,
+          });
           return processSyncCommandBatch({
             trx,
             deviceId: request.body.deviceId,
@@ -2057,6 +2054,9 @@ export async function buildApp(
             const featureKey = isMobilePlatform
               ? 'mobileOfflinePos'
               : 'desktopOfflinePos';
+            await assertSubscriptionEntitlement(trx, {
+              requireWriteAccess: true,
+            });
             await assertFeatureEntitlement(
               trx,
               featureKey,

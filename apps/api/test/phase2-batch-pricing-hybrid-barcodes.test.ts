@@ -832,10 +832,23 @@ describe('@nexstock/api — Phase 2: Batch Pricing, Hybrid Barcodes, Transfers, 
     const deviceId = generateUuidV7();
     const realSyncSaleCmdId = generateUuidV7();
     const expiredSyncSaleCmdId = generateUuidV7();
+    const enrollSyncRes = await app.inject({
+      method: 'POST',
+      url: '/v1/sync/devices/enroll',
+      headers: headers(cashierToken),
+      payload: {
+        deviceId,
+        branchId: branchAId,
+        clientPlatform: 'TAURI_DESKTOP',
+        deviceName: 'Phase 2 Sync Terminal',
+      },
+    });
+    expect(enrollSyncRes.statusCode).toBe(200);
+
     const syncPushRes = await app.inject({
       method: 'POST',
       url: '/v1/sync/push',
-      headers: { 'x-tenant-id': TENANT_ID, 'x-user-id': cashierToken ? CASHIER_ID : OWNER_ID },
+      headers: headers(cashierToken),
       payload: {
         deviceId,
         branchId: branchAId,

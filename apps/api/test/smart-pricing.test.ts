@@ -875,14 +875,23 @@ describe('@nexstock/api — Phase 4 & 5: Smart Pricing Management System (PRICE-
 
     // Offline push attempting price approval is strictly quarantined
     const offlineDeviceId = randomUUID();
+    const enrollOfflineRes = await app.inject({
+      method: 'POST',
+      url: '/v1/sync/devices/enroll',
+      headers: authHeaders(managerAToken),
+      payload: {
+        deviceId: offlineDeviceId,
+        branchId: branchAId,
+        clientPlatform: 'MOBILE_PWA',
+        deviceName: 'Smart Pricing Offline Terminal',
+      },
+    });
+    expect(enrollOfflineRes.statusCode).toBe(200);
+
     const offlineApproveAttempt = await app.inject({
       method: 'POST',
       url: '/v1/sync/push',
-      headers: {
-        'x-tenant-id': TENANT_ID,
-        'x-user-id': MANAGER_A_USER_ID,
-        'content-type': 'application/json',
-      },
+      headers: authHeaders(managerAToken),
       payload: {
         deviceId: offlineDeviceId,
         branchId: branchAId,

@@ -124,6 +124,7 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/.next/**',
       '**/coverage/**',
+      '**/target/**',
     ],
   },
   js.configs.recommended,

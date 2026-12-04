@@ -2445,6 +2445,14 @@ export class SqliteOfflineStorageAdapter implements OfflineStoragePort {
         )
         .run(params.tenantId);
 
+      this.db
+        .prepare(
+          `UPDATE local_waste_drafts_queue
+           SET sync_state = 'PENDING_SYNC'
+           WHERE tenant_id = ? AND sync_state = 'SYNC_IN_FLIGHT'`,
+        )
+        .run(params.tenantId);
+
       this.db.exec('COMMIT');
       return existing.length;
     } catch (err) {
@@ -2476,11 +2484,16 @@ export class SqliteOfflineStorageAdapter implements OfflineStoragePort {
         `UPDATE local_stock_transfers SET sync_state = 'SYNC_IN_FLIGHT'
          WHERE tenant_id = ? AND outbox_command_id = ? AND sync_state = 'PENDING_SYNC'`,
       );
+      const updWaste = this.db.prepare(
+        `UPDATE local_waste_drafts_queue SET sync_state = 'SYNC_IN_FLIGHT'
+         WHERE tenant_id = ? AND outbox_command_id = ? AND sync_state = 'PENDING_SYNC'`,
+      );
       for (const cmdId of params.commandIds) {
         updOutbox.run(params.tenantId, cmdId);
         updInv.run(now, params.tenantId, cmdId);
         updMov.run(params.tenantId, cmdId);
         updTrf.run(params.tenantId, cmdId);
+        updWaste.run(params.tenantId, cmdId);
       }
       this.db.exec('COMMIT');
     } catch (err) {
@@ -2710,9 +2723,24 @@ export class SqliteOfflineStorageAdapter implements OfflineStoragePort {
         `UPDATE local_sales_invoice_sync_meta SET sync_state = 'PENDING_SYNC', updated_at = ?
          WHERE tenant_id = ? AND outbox_command_id = ? AND server_confirmed = 0`,
       );
+      const updMov = this.db.prepare(
+        `UPDATE local_inventory_movements_queue SET sync_state = 'PENDING_SYNC'
+         WHERE tenant_id = ? AND outbox_command_id = ? AND sync_state = 'SYNC_IN_FLIGHT'`,
+      );
+      const updTrf = this.db.prepare(
+        `UPDATE local_stock_transfers SET sync_state = 'PENDING_SYNC'
+         WHERE tenant_id = ? AND outbox_command_id = ? AND sync_state = 'SYNC_IN_FLIGHT'`,
+      );
+      const updWaste = this.db.prepare(
+        `UPDATE local_waste_drafts_queue SET sync_state = 'PENDING_SYNC'
+         WHERE tenant_id = ? AND outbox_command_id = ? AND sync_state = 'SYNC_IN_FLIGHT'`,
+      );
       for (const cmdId of params.commandIds) {
         stmt.run(params.errorMessage, params.tenantId, cmdId);
         updInv.run(params.attemptedAt, params.tenantId, cmdId);
+        updMov.run(params.tenantId, cmdId);
+        updTrf.run(params.tenantId, cmdId);
+        updWaste.run(params.tenantId, cmdId);
       }
       this.db.exec('COMMIT');
     } catch (err) {
@@ -2886,6 +2914,51 @@ export class SqliteOfflineStorageAdapter implements OfflineStoragePort {
             params.tenantId,
             cRow.command_id,
           );
+        this.db
+          .prepare(
+            `UPDATE local_inventory_movements_queue
+             SET sync_state = 'SERVER_CONFIRMED',
+                 server_reference_id = COALESCE(?, server_reference_id),
+                 conflict_reason = NULL,
+                 synced_at = ?
+             WHERE tenant_id = ? AND outbox_command_id = ?`,
+          )
+          .run(params.replayedReferenceId ?? null, params.resolvedAt, params.tenantId, cRow.command_id);
+        this.db
+          .prepare(
+            `UPDATE local_stock_transfers
+             SET sync_state = 'SERVER_CONFIRMED',
+                 status = 'SERVER_CONFIRMED',
+                 server_transfer_id = COALESCE(?, server_transfer_id),
+                 server_transfer_number = COALESCE(?, server_transfer_number),
+                 conflict_reason = NULL,
+                 synced_at = ?
+             WHERE tenant_id = ? AND outbox_command_id = ?`,
+          )
+          .run(
+            params.replayedReferenceId ?? null,
+            params.replayedReferenceNumber ?? null,
+            params.resolvedAt,
+            params.tenantId,
+            cRow.command_id,
+          );
+        this.db
+          .prepare(
+            `UPDATE local_waste_drafts_queue
+             SET sync_state = 'SERVER_CONFIRMED',
+                 server_waste_log_id = COALESCE(?, server_waste_log_id),
+                 server_waste_number = COALESCE(?, server_waste_number),
+                 conflict_reason = NULL,
+                 synced_at = ?
+             WHERE tenant_id = ? AND outbox_command_id = ?`,
+          )
+          .run(
+            params.replayedReferenceId ?? null,
+            params.replayedReferenceNumber ?? null,
+            params.resolvedAt,
+            params.tenantId,
+            cRow.command_id,
+          );
       }
 
       this.db.exec('COMMIT');
@@ -2991,6 +3064,11 @@ export class SqliteOfflineStorageAdapter implements OfflineStoragePort {
       branchId: params.branchId,
       limit: 500,
     });
+    const wasteDrafts = this.listOfflineWasteDrafts({
+      tenantId: params.tenantId,
+      branchId: params.branchId,
+      limit: 500,
+    });
     const conflicts = this.listLocalConflicts({
       tenantId: params.tenantId,
       branchId: params.branchId,
@@ -3006,6 +3084,7 @@ export class SqliteOfflineStorageAdapter implements OfflineStoragePort {
       localInvoices,
       inventoryMovements,
       transferRequests,
+      wasteDrafts,
       conflicts,
     };
   }

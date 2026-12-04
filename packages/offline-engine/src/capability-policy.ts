@@ -210,7 +210,8 @@ export function assertOfflineSecurityAndCapability(params: {
       params.operation === 'INV_OFFLINE_ADJUSTMENT' ||
       params.operation === 'INV_OFFLINE_MOVEMENT' ||
       params.operation === 'INV_OFFLINE_TRANSFER_REQUEST' ||
-      params.operation === 'INV_OFFLINE_SERIAL_OPS';
+      params.operation === 'INV_OFFLINE_SERIAL_OPS' ||
+      params.operation === 'INV_OFFLINE_WASTE_DRAFT';
 
     if (snap.status === 'SUSPENDED' || snap.status === 'CANCELLED') {
       throw new OfflineEngineError(
@@ -238,6 +239,19 @@ export function assertOfflineSecurityAndCapability(params: {
       throw new OfflineEngineError(
         'OFFLINE_SUBSCRIPTION_NOT_ENTITLED',
         `Offline POS & Offline Inventory require a Pro or Enterprise plan (current plan: ${snap.planCode}).`,
+        403,
+      );
+    }
+
+    if (
+      !params.isOnline &&
+      isWriteOp &&
+      ctx.clientPlatform === 'TAURI_DESKTOP' &&
+      snap.features?.desktopOfflinePos === false
+    ) {
+      throw new OfflineEngineError(
+        'OFFLINE_SUBSCRIPTION_NOT_ENTITLED',
+        `Desktop Offline POS requires an Enterprise (Scale) plan (current plan: ${snap.planCode}).`,
         403,
       );
     }
