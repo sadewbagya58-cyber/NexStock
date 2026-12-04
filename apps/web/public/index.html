@@ -4590,6 +4590,10 @@
     window.getAppInitMetrics = () => window._appPerf.getMetrics();
     window._appPerf.mark('script_start');
 
+    function isLoopbackHttpUrl(rawUrl) {
+      return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i.test(String(rawUrl || '').trim());
+    }
+
     // Resolves API base URL: preserves local development while defaulting production (and Tauri production bundles) to Render
     function resolveApiBaseUrl() {
       if (typeof window !== 'undefined') {
@@ -4597,20 +4601,29 @@
           const custom = String(window.__NEXSTOCK_API_URL__).trim().replace(/\/+$/, '');
           if (custom && custom !== 'undefined' && custom !== 'null') return custom;
         }
+        const protocol = window.location.protocol ? window.location.protocol.toLowerCase() : '';
+        const hostname = window.location.hostname ? window.location.hostname.toLowerCase() : '';
+        const isTauriBundle = protocol === 'tauri:' || hostname === 'tauri.localhost';
         try {
           const stored = localStorage.getItem('nexstock_api_url');
           if (stored && typeof stored === 'string') {
             const trimmed = stored.trim().replace(/\/+$/, '');
-            if (trimmed !== '' && trimmed !== 'undefined' && trimmed !== 'null') {
-              return trimmed;
+            if (trimmed !== '' && trimmed !== 'undefined' && trimmed !== 'null' && /^https?:\/\//i.test(trimmed)) {
+              const allowLocalOverride = localStorage.getItem('nexstock_allow_local_api') === '1';
+              if (isTauriBundle && isLoopbackHttpUrl(trimmed) && !allowLocalOverride) {
+                // Prevent stale local QA/dev overrides in WebView2 localStorage from breaking packaged Desktop logins
+                localStorage.removeItem('nexstock_api_url');
+              } else {
+                return trimmed;
+              }
+            } else {
+              localStorage.removeItem('nexstock_api_url');
             }
           }
         } catch {
           // Ignore localStorage security/privacy restrictions if restricted
         }
-        const protocol = window.location.protocol ? window.location.protocol.toLowerCase() : '';
-        const hostname = window.location.hostname ? window.location.hostname.toLowerCase() : '';
-        if (protocol === 'tauri:' || hostname === 'tauri.localhost') {
+        if (isTauriBundle) {
           return 'https://nexstock-vu5i.onrender.com';
         }
         if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0' || hostname === '') {
@@ -4618,6 +4631,82 @@
         }
       }
       return 'https://nexstock-vu5i.onrender.com';
+    }
+
+    let _lastApiWarmAt = 0;
+    let _activeApiWarmPromise = null;
+    async function warmProductionApiHealth(baseUrlInput) {
+      const baseUrl = String(baseUrlInput || resolveApiBaseUrl() || '').trim().replace(/\/+$/, '');
+      if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) return false;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+      const now = Date.now();
+      if (now - _lastApiWarmAt < 25000 && !_activeApiWarmPromise) return true;
+      if (_activeApiWarmPromise) return _activeApiWarmPromise;
+
+      _activeApiWarmPromise = (async () => {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 35000) : null;
+        try {
+          const res = await fetch(`${baseUrl}/v1/health/live`, {
+            method: 'GET',
+            cache: 'no-store',
+            ...(ctrl ? { signal: ctrl.signal } : {})
+          });
+          _lastApiWarmAt = Date.now();
+          return Boolean(res && res.ok);
+        } catch {
+          return false;
+        } finally {
+          if (timer) clearTimeout(timer);
+          _activeApiWarmPromise = null;
+        }
+      })();
+      return _activeApiWarmPromise;
+    }
+
+    async function authPublicFetch(endpointPath, fetchInit = {}) {
+      const baseUrl = resolveApiBaseUrl();
+      state.apiBaseUrl = baseUrl;
+      const url = `${baseUrl}${endpointPath}`;
+      const attemptOnce = async (timeoutMs) => {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+        try {
+          return await fetch(url, {
+            ...fetchInit,
+            ...(ctrl ? { signal: ctrl.signal } : {})
+          });
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
+
+      const isTransientStatus = (status) => status === 502 || status === 503 || status === 504;
+      try {
+        const firstRes = await attemptOnce(35000);
+        if (isTransientStatus(firstRes.status) && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          await warmProductionApiHealth(baseUrl);
+          return await attemptOnce(35000);
+        }
+        return firstRes;
+      } catch (firstErr) {
+        const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (!offline) {
+          // Retry once after waking sleeping cloud backend (e.g. Render cold start)
+          const warmed = await warmProductionApiHealth(baseUrl);
+          if (warmed) {
+            try {
+              return await attemptOnce(35000);
+            } catch {
+              // Fall through to descriptive connectivity error
+            }
+          }
+          throw new Error(
+            `Unable to connect to NexStock API server (${baseUrl}). Please verify your internet connection or wait a moment for the server to wake up and try again.`
+          );
+        }
+        throw new Error('You appear to be offline. Connect to the internet to continue.');
+      }
     }
     if (typeof window !== 'undefined') {
       window.resolveApiBaseUrl = resolveApiBaseUrl;
@@ -5099,10 +5188,8 @@
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
         try {
-          const rawBase = (state.apiBaseUrl && typeof state.apiBaseUrl === 'string' && state.apiBaseUrl.trim() !== '')
-            ? state.apiBaseUrl.trim()
-            : resolveApiBaseUrl();
-          const baseUrl = rawBase.replace(/\/+$/, '');
+          const baseUrl = resolveApiBaseUrl().replace(/\/+$/, '');
+          state.apiBaseUrl = baseUrl;
 
           if (isDesktopNativeRuntime() && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.refreshDesktopAccessToken === 'function') {
             const deskRes = await window.NexStockOfflineClient.refreshDesktopAccessToken(baseUrl);
@@ -8745,6 +8832,7 @@
     }
 
     function renderLoginView() {
+      warmProductionApiHealth();
       const container = document.getElementById('mainContainer');
       container.innerHTML = `
         <div class="auth-wrapper">
@@ -8797,7 +8885,7 @@
       }
 
       try {
-        const res = await fetch(`${state.apiBaseUrl}/v1/auth/login`, {
+        const res = await authPublicFetch('/v1/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, password })
@@ -8881,6 +8969,7 @@
     }
 
     function renderSignUpView() {
+      warmProductionApiHealth();
       const container = document.getElementById('mainContainer');
       container.innerHTML = `
         <div class="auth-wrapper">
@@ -9036,7 +9125,7 @@
       const acceptedLegal = typeof buildAcceptedLegalPayload === 'function' ? buildAcceptedLegalPayload() : undefined;
 
       try {
-        const res = await fetch(`${state.apiBaseUrl}/v1/auth/signup`, {
+        const res = await authPublicFetch('/v1/auth/signup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, password, fullName, ...(acceptedLegal ? { acceptedLegal } : {}) })
@@ -9113,6 +9202,7 @@
     }
 
     function renderForgotPasswordView() {
+      warmProductionApiHealth();
       const container = document.getElementById('mainContainer');
       container.innerHTML = `
         <div class="auth-wrapper">
@@ -9154,7 +9244,7 @@
       submitBtn.innerText = 'Sending...';
 
       try {
-        await fetch(`${state.apiBaseUrl}/v1/auth/recover`, {
+        await authPublicFetch('/v1/auth/recover', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email })

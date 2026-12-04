@@ -4810,5 +4810,50 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('function resolveAuthenticatedTargetRoute(candidateRoute)');
       expect(html).not.toContain('href="javascript:void(0)"');
     });
+
+    it('ignores and purges stale loopback localStorage overrides on Tauri Desktop bundles', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const start = html.indexOf('function isLoopbackHttpUrl(');
+      const end = html.indexOf('let _lastApiWarmAt = 0;');
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const slice = html.slice(start, end);
+
+      const storageMap = new Map<string, string>();
+      storageMap.set('nexstock_api_url', 'http://127.0.0.1:4000');
+
+      const mockWindow: {
+        location: { protocol: string; hostname: string };
+        __NEXSTOCK_API_URL__?: string;
+      } = {
+        location: { protocol: 'http:', hostname: 'tauri.localhost' },
+      };
+
+      const sandbox: Record<string, unknown> & { resolveApiBaseUrl?: () => string } = {
+        window: mockWindow,
+        localStorage: {
+          getItem: (k: string) => storageMap.get(k) ?? null,
+          setItem: (k: string, v: string) => storageMap.set(k, v),
+          removeItem: (k: string) => storageMap.delete(k),
+        },
+        navigator: { onLine: true },
+        state: { apiBaseUrl: '' },
+      };
+      vm.runInNewContext(slice, sandbox);
+
+      // Stale loopback override in Tauri WebView2 localStorage auto-heals to production Render API
+      expect(sandbox.resolveApiBaseUrl?.()).toBe('https://nexstock-vu5i.onrender.com');
+      expect(storageMap.has('nexstock_api_url')).toBe(false);
+
+      // Explicit local QA opt-in flag still permits local API override when intentional
+      storageMap.set('nexstock_api_url', 'http://127.0.0.1:4000');
+      storageMap.set('nexstock_allow_local_api', '1');
+      expect(sandbox.resolveApiBaseUrl?.()).toBe('http://127.0.0.1:4000');
+
+      // Browser on localhost preserves local API development default
+      storageMap.clear();
+      mockWindow.location = { protocol: 'http:', hostname: 'localhost' };
+      expect(sandbox.resolveApiBaseUrl?.()).toBe('http://localhost:4000');
+    });
   });
 });

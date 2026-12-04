@@ -3429,7 +3429,7 @@ pub async fn desktop_refresh_auth_session(
     }
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
+        .timeout(std::time::Duration::from_secs(35))
         .build()
         .map_err(|e| format!("HTTP client init failed: {e}"))?;
 
