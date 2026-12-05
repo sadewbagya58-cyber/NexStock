@@ -1,0 +1,62 @@
+[
+  {
+    "version": 1,
+    "filename": "0001_local_sync_foundation.sql",
+    "sha256": "17929a045a7fa8007c7f15b3fbdf83e015ac4b443a8a4e34a915f2ac7ab8f679"
+  },
+  {
+    "version": 2,
+    "filename": "0002_local_catalog_and_inventory.sql",
+    "sha256": "974a4e87881e66bd7ae0ae6f59f6bb5797e92754504b305bbd338929a4744b8e"
+  },
+  {
+    "version": 3,
+    "filename": "0003_local_pos_and_billing.sql",
+    "sha256": "8c984b3061bd55b20199ec3556c5a61554030c01f2afe19b5eefa564075f793c"
+  },
+  {
+    "version": 4,
+    "filename": "0004_local_advanced_inventory.sql",
+    "sha256": "a14b3ad357c7d81060c450b4bb12c0f4285d691312aeca653a688ef19e67ab39"
+  },
+  {
+    "version": 5,
+    "filename": "0005_local_uom_and_variable_products.sql",
+    "sha256": "89040eaa9f7457140e6260cbc1051da306f488251ce64649aee31eb9b3025248"
+  },
+  {
+    "version": 6,
+    "filename": "0006_local_branch_pricing.sql",
+    "sha256": "86e7057998a21de0c16de5144d2d83875c75d29848fedf6cb696e1abaa179c6b"
+  },
+  {
+    "version": 7,
+    "filename": "0007_local_batch_pricing_and_barcodes.sql",
+    "sha256": "c31f1e402c2fd76a134ca84427d88f05ec3ea08a3643f1e95c2e2a04524a6d58"
+  },
+  {
+    "version": 8,
+    "filename": "0008_offline_pos_data_and_recovery.sql",
+    "sha256": "19768a10db153bb53aed64097cfdbc553fafb89dcf193c37d340cf5ce6fd8cb1"
+  },
+  {
+    "version": 9,
+    "filename": "0009_offline_inventory_sync_and_recovery.sql",
+    "sha256": "ac5b9b47586ae3ab8ce360043ccb3488b69226dab78b5995119ee35d700dfd00"
+  },
+  {
+    "version": 10,
+    "filename": "0010_local_smart_intake_and_barcodes.sql",
+    "sha256": "158ef9d935e60ddb976aa94bf10e7e2c58e22395a3398cfe18584a2988044056"
+  },
+  {
+    "version": 11,
+    "filename": "0011_waste_drafts_queue.sql",
+    "sha256": "a111fc0628ca80614b4805574162d4e7d03a2b943b8a640e980b39a811d296bc"
+  },
+  {
+    "version": 12,
+    "filename": "0012_local_branch_contact.sql",
+    "sha256": "8765e1253c1ba820ebb056f034125d43535932ff640a9e9d382c1e1b346f48cd"
+  }
+]

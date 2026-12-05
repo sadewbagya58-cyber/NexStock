@@ -125,6 +125,8 @@ export default tseslint.config(
       '**/.next/**',
       '**/coverage/**',
       '**/target/**',
+      'apps/mobile_flutter/build/**',
+      'apps/mobile_flutter/.dart_tool/**',
     ],
   },
   js.configs.recommended,

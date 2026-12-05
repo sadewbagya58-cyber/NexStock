@@ -1,0 +1,54 @@
+name: nexstock_mobile
+description: NexStock Multi-Tenant ERP & POS Native Mobile Application (Android primary, iOS compatible).
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  go_router: ^14.8.1
+  dio: ^5.7.0
+  flutter_secure_storage: ^9.2.4
+  sqflite_sqlcipher: ^3.1.1
+  sqflite_common: ^2.5.4+6
+  path: ^1.9.0
+  path_provider: ^2.1.5
+  mobile_scanner: ^6.0.6
+  connectivity_plus: ^6.1.3
+  device_info_plus: ^11.3.0
+  package_info_plus: ^8.3.0
+  crypto: ^3.0.6
+  cryptography: ^2.7.0
+  uuid: ^4.5.1
+  intl: ^0.19.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+  mocktail: ^1.0.4
+  sqflite_common_ffi: ^2.3.4+4
+  sqlite3: ^2.7.5
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icons/nexstock_icon.png
+    - assets/icons/nexstock_icon_256.png
+    - assets/migrations/manifest.json
+    - assets/migrations/0001_local_sync_foundation.sql
+    - assets/migrations/0002_local_catalog_and_inventory.sql
+    - assets/migrations/0003_local_pos_and_billing.sql
+    - assets/migrations/0004_local_advanced_inventory.sql
+    - assets/migrations/0005_local_uom_and_variable_products.sql
+    - assets/migrations/0006_local_branch_pricing.sql
+    - assets/migrations/0007_local_batch_pricing_and_barcodes.sql
+    - assets/migrations/0008_offline_pos_data_and_recovery.sql
+    - assets/migrations/0009_offline_inventory_sync_and_recovery.sql
+    - assets/migrations/0010_local_smart_intake_and_barcodes.sql
+    - assets/migrations/0011_waste_drafts_queue.sql
+    - assets/migrations/0012_local_branch_contact.sql

@@ -63,3 +63,18 @@ yarn-error.log*
 tmp/
 .DS_Store
 Thumbs.db
+
+# Flutter / Android mobile artifacts & signing secrets
+apps/mobile_flutter/.dart_tool/
+apps/mobile_flutter/.flutter-plugins
+apps/mobile_flutter/.flutter-plugins-dependencies
+apps/mobile_flutter/build/
+apps/mobile_flutter/android/.gradle/
+apps/mobile_flutter/android/app/build/
+apps/mobile_flutter/android/key.properties
+apps/mobile_flutter/android/local.properties
+apps/mobile_flutter/**/*.iml
+apps/mobile_flutter/**/Generated.xcconfig
+*.apk
+*.aab
+*.keystore
