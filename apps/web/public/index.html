@@ -4753,27 +4753,39 @@
     window._appPerf.mark('script_start');
 
     function isLoopbackHttpUrl(rawUrl) {
-      return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i.test(String(rawUrl || '').trim());
+      return /^https?:\/\/(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i.test(String(rawUrl || '').trim());
     }
 
-    // Resolves API base URL: preserves local development while defaulting production (and Tauri production bundles) to Render
+    // Resolves API base URL: preserves intentional local dev hosts while blocking stale persisted localhost/loopback overrides on production Web and packaged Desktop builds
     function resolveApiBaseUrl() {
+      const PRODUCTION_API_URL = 'https://nexstock-vu5i.onrender.com';
+      const LOCAL_DEV_API_URL = 'http://localhost:4000';
       if (typeof window !== 'undefined') {
         if (window.__NEXSTOCK_API_URL__) {
           const custom = String(window.__NEXSTOCK_API_URL__).trim().replace(/\/+$/, '');
-          if (custom && custom !== 'undefined' && custom !== 'null') return custom;
+          if (custom && custom !== 'undefined' && custom !== 'null' && /^https?:\/\//i.test(custom)) {
+            return custom;
+          }
         }
-        const protocol = window.location.protocol ? window.location.protocol.toLowerCase() : '';
-        const hostname = window.location.hostname ? window.location.hostname.toLowerCase() : '';
-        const isTauriBundle = protocol === 'tauri:' || hostname === 'tauri.localhost';
+        const protocol = window.location && window.location.protocol ? window.location.protocol.toLowerCase() : '';
+        const hostname = window.location && window.location.hostname ? window.location.hostname.toLowerCase() : '';
+        const isPackagedDesktop = protocol === 'tauri:' || hostname === 'tauri.localhost';
+        const isLocalDevOrigin =
+          !isPackagedDesktop &&
+          (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0' || hostname === '[::1]');
+        const isProductionOrigin = isPackagedDesktop || protocol === 'https:' || (!isLocalDevOrigin && hostname !== '');
+
         try {
+          if (isProductionOrigin && localStorage.getItem('nexstock_allow_local_api') !== null) {
+            // Never permit a persisted localStorage opt-in flag to pin packaged Desktop/production Web builds to localhost across launches
+            localStorage.removeItem('nexstock_allow_local_api');
+          }
           const stored = localStorage.getItem('nexstock_api_url');
           if (stored && typeof stored === 'string') {
             const trimmed = stored.trim().replace(/\/+$/, '');
             if (trimmed !== '' && trimmed !== 'undefined' && trimmed !== 'null' && /^https?:\/\//i.test(trimmed)) {
-              const allowLocalOverride = localStorage.getItem('nexstock_allow_local_api') === '1';
-              if (isTauriBundle && isLoopbackHttpUrl(trimmed) && !allowLocalOverride) {
-                // Prevent stale local QA/dev overrides in WebView2 localStorage from breaking packaged Desktop logins
+              if (isProductionOrigin && (isLoopbackHttpUrl(trimmed) || !/^https:\/\//i.test(trimmed))) {
+                // Purge stale localhost/loopback or plain-HTTP overrides in WebView2 / production Web localStorage
                 localStorage.removeItem('nexstock_api_url');
               } else {
                 return trimmed;
@@ -4785,14 +4797,14 @@
         } catch {
           // Ignore localStorage security/privacy restrictions if restricted
         }
-        if (isTauriBundle) {
-          return 'https://nexstock-vu5i.onrender.com';
+        if (isPackagedDesktop) {
+          return PRODUCTION_API_URL;
         }
-        if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0' || hostname === '') {
-          return 'http://localhost:4000';
+        if (isLocalDevOrigin || hostname === '') {
+          return LOCAL_DEV_API_URL;
         }
       }
-      return 'https://nexstock-vu5i.onrender.com';
+      return PRODUCTION_API_URL;
     }
 
     let _lastApiWarmAt = 0;
@@ -5679,10 +5691,8 @@
     // API Client with automatic auth, token refresh, tenant header, timeout, and GET deduplication
     async function apiFetch(endpoint, options = {}) {
       const requestEpoch = state.sessionEpoch || 0;
-      const rawBase = (state.apiBaseUrl && typeof state.apiBaseUrl === 'string' && state.apiBaseUrl.trim() !== '')
-        ? state.apiBaseUrl.trim()
-        : resolveApiBaseUrl();
-      const baseUrl = rawBase.replace(/\/+$/, '');
+      const baseUrl = resolveApiBaseUrl().replace(/\/+$/, '');
+      state.apiBaseUrl = baseUrl;
       const rawEndpoint = String(endpoint || '').trim();
       const normalizedEndpoint = rawEndpoint.startsWith('/') ? rawEndpoint : `/${rawEndpoint}`;
       const url = `${baseUrl}${normalizedEndpoint}`;

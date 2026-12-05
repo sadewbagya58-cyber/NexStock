@@ -609,6 +609,7 @@ describe('@nexstock/desktop — Tauri v2 Offline-First SQLite Runtime & Bridge',
     expect(webHtml).toContain('function setupDesktopExternalLinks()');
     expect(webHtml).toContain('function resolveUnauthenticatedEntryView()');
     expect(webHtml).toContain('function isLoopbackHttpUrl(rawUrl)');
+    expect(webHtml).toContain("localStorage.removeItem('nexstock_allow_local_api')");
     expect(webHtml).toContain('async function authPublicFetch(');
     expect(commandsRs).toContain('Duration::from_secs(35)');
     expect(tauriConf).toContain("style-src 'self' blob: 'unsafe-inline'");

@@ -4812,25 +4812,35 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).not.toContain('href="javascript:void(0)"');
     });
 
-    it('ignores and purges stale loopback localStorage overrides on Tauri Desktop bundles', () => {
+    it('locks packaged Desktop and production Web to HTTPS production API, purges persisted 127.0.0.1:4099/4000 overrides even with legacy opt-in flag, and preserves local dev & health/login retries', async () => {
       const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
       const start = html.indexOf('function isLoopbackHttpUrl(');
-      const end = html.indexOf('let _lastApiWarmAt = 0;');
+      const end = html.indexOf('function escapeHtml(');
       expect(start).toBeGreaterThan(-1);
       expect(end).toBeGreaterThan(start);
       const slice = html.slice(start, end);
 
       const storageMap = new Map<string, string>();
-      storageMap.set('nexstock_api_url', 'http://127.0.0.1:4000');
+      const fetchedUrls: string[] = [];
+      let fetchImpl: (url: string) => Promise<{ ok: boolean; status: number }> = async () => ({
+        ok: true,
+        status: 200,
+      });
 
       const mockWindow: {
         location: { protocol: string; hostname: string };
         __NEXSTOCK_API_URL__?: string;
+        resolveApiBaseUrl?: () => string;
       } = {
         location: { protocol: 'http:', hostname: 'tauri.localhost' },
       };
 
-      const sandbox: Record<string, unknown> & { resolveApiBaseUrl?: () => string } = {
+      const sandbox: Record<string, unknown> & {
+        resolveApiBaseUrl?: () => string;
+        warmProductionApiHealth?: (u?: string) => Promise<boolean>;
+        authPublicFetch?: (p: string, init?: Record<string, unknown>) => Promise<{ ok: boolean; status: number }>;
+        state: { apiBaseUrl: string };
+      } = {
         window: mockWindow,
         localStorage: {
           getItem: (k: string) => storageMap.get(k) ?? null,
@@ -4838,23 +4848,73 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
           removeItem: (k: string) => storageMap.delete(k),
         },
         navigator: { onLine: true },
-        state: { apiBaseUrl: '' },
+        fetch: async (url: string) => {
+          fetchedUrls.push(url);
+          return fetchImpl(url);
+        },
+        AbortController,
+        setTimeout,
+        clearTimeout,
+        state: { apiBaseUrl: 'http://127.0.0.1:4099' },
       };
       vm.runInNewContext(slice, sandbox);
 
-      // Stale loopback override in Tauri WebView2 localStorage auto-heals to production Render API
+      // 1 & 2. Persisted 127.0.0.1:4099 + legacy nexstock_allow_local_api='1' MUST be purged and resolve to Render production API
+      storageMap.set('nexstock_api_url', 'http://127.0.0.1:4099');
+      storageMap.set('nexstock_allow_local_api', '1');
+      expect(sandbox.resolveApiBaseUrl?.()).toBe('https://nexstock-vu5i.onrender.com');
+      expect(storageMap.has('nexstock_api_url')).toBe(false);
+      expect(storageMap.has('nexstock_allow_local_api')).toBe(false);
+
+      // 3. Persisted 127.0.0.1:4000 and other loopback variants on packaged Desktop / tauri:// protocol cannot override production
+      storageMap.set('nexstock_api_url', 'http://127.0.0.1:4000');
       expect(sandbox.resolveApiBaseUrl?.()).toBe('https://nexstock-vu5i.onrender.com');
       expect(storageMap.has('nexstock_api_url')).toBe(false);
 
-      // Explicit local QA opt-in flag still permits local API override when intentional
-      storageMap.set('nexstock_api_url', 'http://127.0.0.1:4000');
+      mockWindow.location = { protocol: 'tauri:', hostname: 'localhost' };
+      storageMap.set('nexstock_api_url', 'http://localhost:4099');
       storageMap.set('nexstock_allow_local_api', '1');
-      expect(sandbox.resolveApiBaseUrl?.()).toBe('http://127.0.0.1:4000');
+      expect(sandbox.resolveApiBaseUrl?.()).toBe('https://nexstock-vu5i.onrender.com');
+      expect(storageMap.has('nexstock_api_url')).toBe(false);
+      expect(storageMap.has('nexstock_allow_local_api')).toBe(false);
 
-      // Browser on localhost preserves local API development default
+      // 4. Intentional local dev (localhost web / tauri devUrl) and explicit staging HTTPS or ephemeral runtime injection continue working
+      mockWindow.location = { protocol: 'http:', hostname: 'tauri.localhost' };
+      storageMap.set('nexstock_api_url', 'https://staging-api.nexstock.example');
+      expect(sandbox.resolveApiBaseUrl?.()).toBe('https://staging-api.nexstock.example');
       storageMap.clear();
+
+      mockWindow.__NEXSTOCK_API_URL__ = 'http://127.0.0.1:4099/';
+      expect(sandbox.resolveApiBaseUrl?.()).toBe('http://127.0.0.1:4099');
+      delete mockWindow.__NEXSTOCK_API_URL__;
+
       mockWindow.location = { protocol: 'http:', hostname: 'localhost' };
       expect(sandbox.resolveApiBaseUrl?.()).toBe('http://localhost:4000');
+      storageMap.set('nexstock_api_url', 'http://127.0.0.1:4099');
+      expect(sandbox.resolveApiBaseUrl?.()).toBe('http://127.0.0.1:4099');
+      storageMap.clear();
+
+      // 5, 6 & 7. Health prewarm, login request, and transient 503 retry all use Render production API (never localhost fallback)
+      mockWindow.location = { protocol: 'http:', hostname: 'tauri.localhost' };
+      storageMap.set('nexstock_api_url', 'http://127.0.0.1:4099');
+      storageMap.set('nexstock_allow_local_api', '1');
+
+      const warmOk = await sandbox.warmProductionApiHealth?.();
+      expect(warmOk).toBe(true);
+      expect(fetchedUrls[0]).toBe('https://nexstock-vu5i.onrender.com/v1/health/live');
+
+      let attempt = 0;
+      fetchImpl = async (url: string) => {
+        attempt += 1;
+        if (attempt === 1 && url.endsWith('/v1/auth/login')) {
+          return { ok: false, status: 503 };
+        }
+        return { ok: true, status: 200 };
+      };
+      const loginRes = await sandbox.authPublicFetch?.('/v1/auth/login', { method: 'POST' });
+      expect(loginRes?.status).toBe(200);
+      expect(sandbox.state.apiBaseUrl).toBe('https://nexstock-vu5i.onrender.com');
+      expect(fetchedUrls.some((u) => u.includes('127.0.0.1') || u.includes('localhost'))).toBe(false);
     });
 
     it('enforces Web UI parity tokens, anti-clipping shell, safe text selection, table alignment & CSP-safe print CSS', () => {
