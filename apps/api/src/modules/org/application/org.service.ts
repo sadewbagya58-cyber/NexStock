@@ -437,13 +437,22 @@ async function hydrateBranchRows(
     .orderBy('code', 'asc')
     .execute();
 
-  const branchAuditLogs = await trx.db
+  const branchAuditLogsDesc = await trx.db
     .selectFrom('audit_logs')
     .select(['resource_id', 'action', 'metadata_json', 'created_at'])
     .where('tenant_id', '=', trx.tenantId)
     .where('resource_type', '=', 'BRANCH')
-    .orderBy('created_at', 'asc')
+    .where('action', 'in', [
+      'ORG_BRANCH_CREATED',
+      'ORG_BRANCH_UPDATED',
+      'ORG_BRANCH_ARCHIVED',
+      'ORG_BRANCH_RESTORED',
+      'ORG_BRANCH_SET_MAIN',
+    ])
+    .orderBy('created_at', 'desc')
+    .limit(Math.max(rows.length * 12, 250))
     .execute();
+  const branchAuditLogs = [...branchAuditLogsDesc].reverse();
 
   const metaByBranchId = new Map<string, BranchExtendedMeta>();
   let explicitMainBranchId: string | null = null;

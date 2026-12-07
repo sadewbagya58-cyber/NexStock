@@ -982,7 +982,7 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
 
       // 3. Singleton token refresh mutex
       expect(html).toContain('let activeRefreshPromise = null;');
-      expect(html).toContain('async function refreshAccessToken()');
+      expect(html).toContain('async function refreshAccessToken(');
       expect(html).toContain('if (activeRefreshPromise)');
       expect(html).toContain('activeRefreshPromise = (async () =>');
 
@@ -1735,7 +1735,7 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain("localStorage.getItem('nexstock_user_profile')");
 
       // AbortController timeout for /v1/auth/me to avoid hanging cold starts
-      expect(html).toContain('setTimeout(() => controller.abort(), 12000)');
+      expect(html).toContain('setTimeout(() => controller.abort(), 35000)');
 
       // 8-second cold boot status alert
       expect(html).toContain('Waking up NexStock cloud server...');
@@ -2345,13 +2345,13 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('state.viewRenderSeq = (state.viewRenderSeq || 0) + 1;');
 
       // SWR and race-condition guards applied to primary views
-      expect(html).toContain("const cached = getViewCache('dashboard');");
+      expect(html).toContain("getViewCache('dashboard'");
       expect(html).toContain("!isCurrentViewRender('dashboard', renderSeq)");
-      expect(html).toContain("const cached = getViewCache('products');");
+      expect(html).toContain("getViewCache('products'");
       expect(html).toContain("!isCurrentViewRender('products', renderSeq)");
-      expect(html).toContain("const cachedCats = getViewCache('categories');");
-      expect(html).toContain("const cachedSups = getViewCache('suppliers');");
-      expect(html).toContain("const cachedBalances = getViewCache('balances');");
+      expect(html).toContain("getViewCache('categories'");
+      expect(html).toContain("getViewCache('suppliers'");
+      expect(html).toContain("getViewCache('balances'");
     });
 
     it('BUG-048: verifies non-blocking tenant selection, structured skeleton placeholders, and connection recovery UI', () => {
@@ -3219,7 +3219,7 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('All Branches (Business-Wide)');
 
       // 2. Branch CRUD, Main Branch Designation, Archive/Restore & Details
-      expect(html).toContain('async function renderBranchesView()');
+      expect(html).toContain('async function renderBranchesView(');
       expect(html).toContain('function openCreateBranchModal()');
       expect(html).toContain('async function openEditBranchModal(');
       expect(html).toContain('async function openBranchDetailsModal(');
@@ -4024,9 +4024,9 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
 
       // Bounded refreshAccessToken
-      const refreshStart = html.indexOf('async function refreshAccessToken()');
-      const refreshFn = html.slice(refreshStart, refreshStart + 2500);
-      expect(refreshFn).toContain('setTimeout(() => controller.abort(), 12000)');
+      const refreshStart = html.indexOf('async function refreshAccessToken(');
+      const refreshFn = html.slice(refreshStart, refreshStart + 3500);
+      expect(refreshFn).toContain('35000');
 
       // Safe GET retry & expired token fail-fast
       const apiFetchBody = html.slice(

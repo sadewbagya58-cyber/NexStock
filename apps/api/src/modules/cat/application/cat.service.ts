@@ -41,6 +41,7 @@ import {
   generateUuidV7,
   realtimeEventHub,
 } from '../../shared/index.js';
+import { sql } from 'kysely';
 import { triggerCostChangeSuggestionIfApplicable } from './pricing.service.js';
 import { assertSubscriptionEntitlement } from '../../sub/index.js';
 import { assertAuthorized, resolveMemberAuthorizationContext } from '../../iam/index.js';
@@ -3062,6 +3063,51 @@ export async function listProducts(
       query.trackInventory === 'true',
     );
   }
+  let branchRow: { id: string; created_at: Date } | undefined;
+  if (targetBranchId) {
+    branchRow = await trx.db
+      .selectFrom('branches')
+      .select(['id', 'created_at'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', '=', targetBranchId)
+      .executeTakeFirst();
+
+    if (!branchRow) {
+      return {
+        data: [],
+        pageInfo: { hasNextPage: false, nextCursor: null },
+      };
+    }
+
+    dbQuery = dbQuery.where((eb) =>
+      eb.or([
+        eb.exists(
+          eb
+            .selectFrom('product_branch_assignments as pba')
+            .select('pba.id')
+            .whereRef('pba.tenant_id', '=', 'products.tenant_id')
+            .whereRef('pba.product_id', '=', 'products.id')
+            .where('pba.branch_id', '=', targetBranchId)
+            .$if(Boolean(query.status), (qb) => qb.where('pba.status', '=', query.status!)),
+        ),
+        eb.and([
+          eb('products.origin_branch_id', 'is', null),
+          eb('products.created_at', '>=', branchRow!.created_at),
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom('product_branch_assignments as pba_any')
+                .select('pba_any.id')
+                .whereRef('pba_any.tenant_id', '=', 'products.tenant_id')
+                .whereRef('pba_any.product_id', '=', 'products.id'),
+            ),
+          ),
+          ...(query.status ? [eb('products.status', '=', query.status)] : []),
+        ]),
+      ]),
+    );
+  }
+
   const sortDir = query.sortDir ?? 'asc';
   if (query.cursor) {
     dbQuery = dbQuery.where('id', sortDir === 'desc' ? '<' : '>', query.cursor);
@@ -3078,99 +3124,37 @@ export async function listProducts(
   }
 
   const searchLower = query.search?.trim().toLowerCase();
-  if (!searchLower && !targetBranchId) {
-    dbQuery = dbQuery.limit(limit + 1);
-  }
-
-  const rows = await dbQuery.execute();
-
-  let branchScopedRows = rows;
-  if (targetBranchId) {
-    const [branchRow, assignmentRows] = await Promise.all([
-      trx.db
-        .selectFrom('branches')
-        .select(['id', 'created_at'])
-        .where('tenant_id', '=', trx.tenantId)
-        .where('id', '=', targetBranchId)
-        .executeTakeFirst(),
-      trx.db
-        .selectFrom('product_branch_assignments')
-        .select(['product_id', 'branch_id', 'status'])
-        .where('tenant_id', '=', trx.tenantId)
-        .execute(),
-    ]);
-
-    if (!branchRow) {
-      return {
-        data: [],
-        pageInfo: { hasNextPage: false, nextCursor: null },
-      };
-    }
-
-    const branchCreatedAtMs = new Date(branchRow.created_at).getTime();
-    const assignmentsByProduct = new Map<
-      string,
-      Array<{ branch_id: string; status: string }>
-    >();
-    for (const a of assignmentRows) {
-      const list = assignmentsByProduct.get(a.product_id) ?? [];
-      list.push(a);
-      assignmentsByProduct.set(a.product_id, list);
-    }
-
-    branchScopedRows = rows.filter((r) => {
-      const pAssignments = assignmentsByProduct.get(r.id) ?? [];
-      const currentBranchAssignment = pAssignments.find(
-        (a) => a.branch_id === targetBranchId,
-      );
-      if (currentBranchAssignment) {
-        return query.status
-          ? currentBranchAssignment.status === query.status
-          : true;
-      }
-      if (r.origin_branch_id !== null || pAssignments.length > 0) {
-        return false;
-      }
-      const isLegacyVisible =
-        new Date(r.created_at).getTime() >= branchCreatedAtMs;
-      if (!isLegacyVisible) {
-        return false;
-      }
-      return query.status ? r.status === query.status : true;
-    });
-  }
-
-  let matchedProductIdsByBarcode: Set<string> | null = null;
   if (searchLower) {
-    const bcRows = await trx.db
-      .selectFrom('product_barcodes')
-      .select(['product_id', 'barcode', 'branch_id'])
-      .where('tenant_id', '=', trx.tenantId)
-      .execute();
-
-    matchedProductIdsByBarcode = new Set(
-      bcRows
-        .filter(
-          (b) =>
-            (!targetBranchId || b.branch_id === null || b.branch_id === targetBranchId) &&
-            b.barcode.toLowerCase().includes(searchLower),
-        )
-        .map((b) => b.product_id),
+    const pattern = `%${searchLower.replace(/[%_\\]/g, '\\$&')}%`;
+    dbQuery = dbQuery.where((eb) =>
+      eb.or([
+        eb(sql`LOWER(products.name)`, 'like', pattern),
+        eb(sql`LOWER(products.sku)`, 'like', pattern),
+        eb(sql`LOWER(COALESCE(products.description, ''))`, 'like', pattern),
+        eb.exists(
+          eb
+            .selectFrom('product_barcodes as pb')
+            .select('pb.id')
+            .whereRef('pb.tenant_id', '=', 'products.tenant_id')
+            .whereRef('pb.product_id', '=', 'products.id')
+            .$if(Boolean(targetBranchId), (qb) =>
+              qb.where((subEb) =>
+                subEb.or([
+                  subEb('pb.branch_id', 'is', null),
+                  subEb('pb.branch_id', '=', targetBranchId!),
+                ]),
+              ),
+            )
+            .where(sql`LOWER(pb.barcode)`, 'like', pattern),
+        ),
+      ]),
     );
   }
 
-  const filtered = searchLower
-    ? branchScopedRows.filter(
-        (r) =>
-          r.name.toLowerCase().includes(searchLower) ||
-          r.sku.toLowerCase().includes(searchLower) ||
-          (r.description?.toLowerCase().includes(searchLower) ?? false) ||
-          (matchedProductIdsByBarcode?.has(r.id) ?? false),
-      )
-    : branchScopedRows;
+  const rows = await dbQuery.limit(limit + 1).execute();
 
-  const pageRows = filtered.slice(0, limit);
-  const hasNextPage = filtered.length > limit;
+  const pageRows = rows.slice(0, limit);
+  const hasNextPage = rows.length > limit;
   const nextCursor =
     hasNextPage && pageRows.length > 0
       ? pageRows[pageRows.length - 1]!.id

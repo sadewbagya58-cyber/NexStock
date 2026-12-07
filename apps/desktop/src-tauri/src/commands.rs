@@ -3434,20 +3434,36 @@ pub async fn desktop_refresh_auth_session(
         .map_err(|e| format!("HTTP client init failed: {e}"))?;
 
     let refresh_token_owned = Zeroizing::new(session.refresh_token);
-    let resp = match client
-        .post(format!("{base}/v1/auth/refresh"))
-        .header("content-type", "application/json")
-        .json(&json!({ "refreshToken": &*refresh_token_owned }))
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => {
-            return Ok(json!({
-                "ok": false,
-                "expired": false,
-                "temporaryError": true,
-            }));
+    let url = format!("{base}/v1/auth/refresh");
+    let mut attempt = 0u8;
+    let resp = loop {
+        attempt += 1;
+        match client
+            .post(&url)
+            .header("content-type", "application/json")
+            .json(&json!({ "refreshToken": &*refresh_token_owned }))
+            .send()
+            .await
+        {
+            Ok(r) => {
+                let code = r.status().as_u16();
+                if attempt == 1 && (r.status().is_server_error() || code == 429 || code == 408) {
+                    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                    continue;
+                }
+                break r;
+            }
+            Err(_) if attempt == 1 => {
+                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                continue;
+            }
+            Err(_) => {
+                return Ok(json!({
+                    "ok": false,
+                    "expired": false,
+                    "temporaryError": true,
+                }));
+            }
         }
     };
 

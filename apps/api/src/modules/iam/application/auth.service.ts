@@ -571,23 +571,60 @@ export async function handleRefreshToken(
   const anonKey = config.supabaseAnonKey ?? process.env['SUPABASE_ANON_KEY'] ?? process.env['SUPABASE_PUBLISHABLE_KEY'];
 
   if (anonKey && anonKey !== 'SET_IN_LOCAL_ENV') {
-    try {
-      const resp = await fetch(`${supabaseUrl}/auth/v1/token?grant_type=refresh_token`, {
+    const attemptUpstreamRefresh = async (timeoutMs: number): Promise<Response> =>
+      fetch(`${supabaseUrl}/auth/v1/token?grant_type=refresh_token`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           apikey: anonKey,
           Authorization: `Bearer ${anonKey}`,
         },
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({
           refresh_token: input.refreshToken,
         }),
       });
 
-      const data = (await resp.json()) as SupabaseSessionResponse & SupabaseAuthErrorBody;
+    try {
+      let resp: Response;
+      try {
+        resp = await attemptUpstreamRefresh(20000);
+        if (resp.status >= 500 || resp.status === 429 || resp.status === 408) {
+          await new Promise((resolve) => setTimeout(resolve, 450));
+          resp = await attemptUpstreamRefresh(20000);
+        }
+      } catch (firstErr) {
+        if (firstErr instanceof AppError) throw firstErr;
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        resp = await attemptUpstreamRefresh(20000);
+      }
 
-      if (!resp.ok || !data.access_token) {
+      const rawBody = await resp.text();
+      let data = {} as SupabaseSessionResponse & SupabaseAuthErrorBody;
+      try {
+        data = rawBody ? (JSON.parse(rawBody) as SupabaseSessionResponse & SupabaseAuthErrorBody) : ({} as SupabaseSessionResponse & SupabaseAuthErrorBody);
+      } catch {
+        data = {} as SupabaseSessionResponse & SupabaseAuthErrorBody;
+      }
+
+      if (!resp.ok) {
+        if (resp.status >= 500 || resp.status === 429 || resp.status === 408) {
+          throw new AppError({
+            statusCode: 503,
+            errorCode: 'ERR_INTERNAL_SERVER_ERROR',
+            title: 'Authentication Service Temporarily Unavailable',
+            detail: `Authentication provider returned HTTP ${resp.status}. Please retry shortly.`,
+          });
+        }
+        throw new AppError({
+          statusCode: 401,
+          errorCode: 'IAM_UNAUTHENTICATED_TOKEN',
+          title: 'Session Expired',
+          detail: 'Your refresh session has expired or been revoked. Please log in again.',
+        });
+      }
+
+      if (!data.access_token) {
         throw new AppError({
           statusCode: 401,
           errorCode: 'IAM_UNAUTHENTICATED_TOKEN',

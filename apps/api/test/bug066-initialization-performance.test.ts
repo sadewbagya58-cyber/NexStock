@@ -369,7 +369,7 @@ describe('BUG-066 — Global Application Initialization & Loading Performance Re
 
     it('verifies immediate fast-path synchronous paint executes in < 50ms before DOMContentLoaded', () => {
       expect(html).toContain('if (!storedSessionToken && !storedRefreshToken) {');
-      expect(html).toContain('const initialRoute = getRouteFromLocation();');
+      expect(html).toContain('normalizeDesktopPublicRoute(getRouteFromLocation())');
       expect(html).toContain('if (initialRoute && AUTH_VIEWS.includes(initialRoute))');
       expect(html).toContain('hasCachedMembership');
       expect(html).toContain('updateTopbarContext();');
@@ -388,7 +388,7 @@ describe('BUG-066 — Global Application Initialization & Loading Performance Re
     });
 
     it('verifies Dashboard view does not execute redundant POS register queries', () => {
-      const dashFuncStart = html.indexOf('async function renderDashboardView()');
+      const dashFuncStart = html.indexOf('async function renderDashboardView(');
       const dashFuncEnd = html.indexOf('function paintProductsHtml', dashFuncStart);
       const dashBody = html.substring(dashFuncStart, dashFuncEnd);
 
@@ -398,7 +398,8 @@ describe('BUG-066 — Global Application Initialization & Loading Performance Re
 
     it('verifies role-aware landing view resolution avoids unauthorized dashboard bounce', () => {
       expect(html).toContain('resolveDefaultLandingView()');
-      expect(html).toContain('canAccessView(locRoute)');
+      expect(html).toContain('resolveAuthenticatedTargetRoute(locRoute)');
+      expect(html).toContain('canAccessView(candidateRoute)');
     });
   });
 });

@@ -2253,66 +2253,80 @@ export async function listInventoryBalances(
     );
   }
 
-  const rows = await dbQuery.execute();
-  const searchLower = query.search?.trim().toLowerCase();
+  if (!includeZeroStock) {
+    dbQuery = dbQuery.where(
+      sql<boolean>`(${sql.ref('inventory_balances.qty_on_hand')})::numeric <> 0`,
+    );
+  }
 
-  let matchedProductIdsFromCodes: Set<string> | null = null;
-  if (searchLower && rows.length > 0) {
-    const rowProductIds = [...new Set(rows.map((r) => r.product_id))];
-    const [pbMatches, batchMatches, serialMatches] = await Promise.all([
-      trx.db
-        .selectFrom('product_barcodes')
-        .select(['product_id', 'barcode'])
-        .where('tenant_id', '=', trx.tenantId)
-        .where('product_id', 'in', rowProductIds)
-        .execute(),
-      trx.db
-        .selectFrom('inventory_batches')
-        .select(['product_id', 'internal_barcode', 'batch_number'])
-        .where('tenant_id', '=', trx.tenantId)
-        .where('product_id', 'in', rowProductIds)
-        .execute(),
-      trx.db
-        .selectFrom('inventory_serials')
-        .select(['product_id', 'internal_barcode', 'serial_number'])
-        .where('tenant_id', '=', trx.tenantId)
-        .where('product_id', 'in', rowProductIds)
-        .execute(),
-    ]);
-    matchedProductIdsFromCodes = new Set<string>();
-    for (const pb of pbMatches) {
-      if (pb.barcode.toLowerCase().includes(searchLower)) {
-        matchedProductIdsFromCodes.add(pb.product_id);
-      }
-    }
-    for (const b of batchMatches) {
-      if (
-        (b.internal_barcode?.toLowerCase().includes(searchLower) ?? false) ||
-        b.batch_number.toLowerCase().includes(searchLower)
-      ) {
-        matchedProductIdsFromCodes.add(b.product_id);
-      }
-    }
-    for (const s of serialMatches) {
-      if (
-        (s.internal_barcode?.toLowerCase().includes(searchLower) ?? false) ||
-        s.serial_number.toLowerCase().includes(searchLower)
-      ) {
-        matchedProductIdsFromCodes.add(s.product_id);
-      }
+  if (query.stockState && query.stockState !== 'ALL') {
+    const qtyCol = sql.ref('inventory_balances.qty_on_hand');
+    const roCol = sql.ref('products.reorder_point');
+    if (query.stockState === 'NEGATIVE_STOCK') {
+      dbQuery = dbQuery.where(sql<boolean>`(${qtyCol})::numeric < 0`);
+    } else if (query.stockState === 'ZERO_STOCK') {
+      dbQuery = dbQuery.where(sql<boolean>`(${qtyCol})::numeric = 0`);
+    } else if (query.stockState === 'LOW_STOCK') {
+      dbQuery = dbQuery.where(
+        sql<boolean>`((${qtyCol})::numeric < 0 OR ((${qtyCol})::numeric = 0 AND (${roCol})::numeric > 0) OR ((${qtyCol})::numeric > 0 AND (${roCol})::numeric > 0 AND (${qtyCol})::numeric <= (${roCol})::numeric))`,
+      );
+    } else if (query.stockState === 'OK') {
+      dbQuery = dbQuery.where(
+        sql<boolean>`((${qtyCol})::numeric > 0 AND ((${roCol})::numeric <= 0 OR (${qtyCol})::numeric > (${roCol})::numeric))`,
+      );
     }
   }
 
-  const barcodeListByProduct = new Map<string, string[]>();
-  const matchedRows = rows.filter((r) => {
-    if (!searchLower) return true;
-    return (
-      r.sku.toLowerCase().includes(searchLower) ||
-      r.product_name.toLowerCase().includes(searchLower) ||
-      (r.primary_barcode?.toLowerCase().includes(searchLower) ?? false) ||
-      (matchedProductIdsFromCodes?.has(r.product_id) ?? false)
+  const searchLower = query.search?.trim().toLowerCase();
+  if (searchLower) {
+    const pattern = `%${searchLower.replace(/[%_\\]/g, '\\$&')}%`;
+    dbQuery = dbQuery.where((eb) =>
+      eb.or([
+        eb(sql`LOWER(products.sku)`, 'like', pattern),
+        eb(sql`LOWER(products.name)`, 'like', pattern),
+        eb(sql`LOWER(COALESCE(products.primary_barcode, ''))`, 'like', pattern),
+        eb.exists(
+          eb
+            .selectFrom('product_barcodes as pb')
+            .select('pb.id')
+            .whereRef('pb.tenant_id', '=', 'inventory_balances.tenant_id')
+            .whereRef('pb.product_id', '=', 'inventory_balances.product_id')
+            .where(sql`LOWER(pb.barcode)`, 'like', pattern),
+        ),
+        eb.exists(
+          eb
+            .selectFrom('inventory_batches as ib')
+            .select('ib.id')
+            .whereRef('ib.tenant_id', '=', 'inventory_balances.tenant_id')
+            .whereRef('ib.product_id', '=', 'inventory_balances.product_id')
+            .where((sub) =>
+              sub.or([
+                sub(sql`LOWER(COALESCE(ib.internal_barcode, ''))`, 'like', pattern),
+                sub(sql`LOWER(ib.batch_number)`, 'like', pattern),
+              ]),
+            ),
+        ),
+        eb.exists(
+          eb
+            .selectFrom('inventory_serials as iser')
+            .select('iser.id')
+            .whereRef('iser.tenant_id', '=', 'inventory_balances.tenant_id')
+            .whereRef('iser.product_id', '=', 'inventory_balances.product_id')
+            .where((sub) =>
+              sub.or([
+                sub(sql`LOWER(COALESCE(iser.internal_barcode, ''))`, 'like', pattern),
+                sub(sql`LOWER(iser.serial_number)`, 'like', pattern),
+              ]),
+            ),
+        ),
+      ]),
     );
-  });
+  }
+
+  const rows = await dbQuery.limit(limit + 1).execute();
+
+  const barcodeListByProduct = new Map<string, string[]>();
+  const matchedRows = rows;
 
   if (matchedRows.length > 0) {
     const prodIdsForBc = [...new Set(matchedRows.map((r) => r.product_id))];

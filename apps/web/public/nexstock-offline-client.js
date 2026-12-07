@@ -2139,13 +2139,31 @@
         legacyRefresh = localStorage.getItem('nexstock_refresh_token') || null;
       }
     } catch { /* ignore */ }
-    const res = await invokeTauri('desktop_refresh_auth_session', {
-      req: {
-        apiBaseUrl: String(apiBaseUrl || ''),
-        legacyRefreshToken: legacyRefresh,
-      },
-    });
-    if (res && (res.ok || res.expired) && legacyRefresh) {
+    let res = null;
+    try {
+      res = await invokeTauriStrict('desktop_refresh_auth_session', {
+        req: {
+          apiBaseUrl: String(apiBaseUrl || ''),
+          legacyRefreshToken: legacyRefresh,
+        },
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        expired: false,
+        temporaryError: true,
+        error: err && err.message ? err.message : 'Desktop IPC refresh failed temporarily',
+      };
+    }
+    if (!res || typeof res !== 'object') {
+      return {
+        ok: false,
+        expired: false,
+        temporaryError: true,
+        error: 'Empty response from desktop session refresh',
+      };
+    }
+    if ((res.ok || res.expired) && legacyRefresh) {
       try {
         if (typeof localStorage !== 'undefined') {
           localStorage.removeItem('nexstock_refresh_token');

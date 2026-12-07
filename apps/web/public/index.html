@@ -380,7 +380,13 @@
       user-select: text;
     }
 
-    button, .btn, .btn-icon, .nav-link, .nex-select-trigger {
+    button, .btn, .btn-icon, .nav-link, .nex-select-trigger, .nex-select-option,
+    main.main-content button, main.main-content .btn, main.main-content .btn-icon,
+    main.main-content label.btn, main.main-content .badge[role="button"],
+    main.main-content .badge-pill[onclick], main.main-content .tab-btn,
+    main.main-content [role="button"], .context-selector, .mobile-subbar-tenant,
+    .mobile-subbar-branch, #topbarUserName, #topbarSyncStatus,
+    .pos-product-card, .pos-category-pill, .legal-doc-card {
       -webkit-user-select: none;
       user-select: none;
     }
@@ -640,7 +646,8 @@
     }
 
     /* Modal System */
-    .modal-backdrop {
+    .modal-backdrop,
+    .modal-overlay {
       display: none;
       position: fixed;
       inset: 0;
@@ -651,7 +658,8 @@
       justify-content: center;
       padding: 20px;
     }
-    .modal-backdrop.active {
+    .modal-backdrop.active,
+    .modal-overlay.active {
       display: flex;
     }
     .form-row-2col {
@@ -659,7 +667,8 @@
       grid-template-columns: 1fr 1fr;
       gap: 10px;
     }
-    .modal-box {
+    .modal-box,
+    .modal-content {
       background: var(--surface-card);
       border: 1px solid var(--border-subtle);
       border-radius: var(--radius);
@@ -1179,7 +1188,7 @@
     }
     .pos-product-card:hover {
       border-color: var(--accent-primary);
-      transform: translateY(-2px);
+      background: var(--bg-hover);
       box-shadow: var(--shadow-sm);
     }
     .pos-product-card:active {
@@ -2866,7 +2875,7 @@
     }
 
     .landing-feature-box:hover {
-      transform: translateY(-2px);
+      border-color: var(--accent-primary);
       box-shadow: var(--shadow);
     }
 
@@ -4130,8 +4139,8 @@
     }
     .legal-doc-card:hover {
       border-color: var(--accent-primary);
+      background: var(--bg-hover);
       box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
-      transform: translateY(-1px);
     }
     .legal-reader-topbar {
       display: flex;
@@ -4504,8 +4513,8 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
         </button>
 
-        <div class="badge-pill badge-green" id="topbarSyncStatus" onclick="openOfflineSyncQueueModal()" style="cursor: pointer;" title="Open Sync & Offline Queue Center">
-          ● Connected
+        <div class="badge-pill badge-yellow" id="topbarSyncStatus" onclick="openOfflineSyncQueueModal()" style="cursor: pointer;" title="Open Sync & Offline Queue Center">
+          ● Connecting...
         </div>
       </div>
     </div>
@@ -5350,74 +5359,143 @@
       }
     }
 
+    function isAuthScreenActive() {
+      const view = state.activeView || '';
+      return AUTH_VIEWS.includes(view) || view === 'login' || view === 'signup' || view === 'welcome' || view === 'forgot-password';
+    }
+
+    function setTopbarSyncIndicator(mode = 'connected', customLabel = null) {
+      const syncEl = typeof document !== 'undefined' ? document.getElementById('topbarSyncStatus') : null;
+      if (!syncEl) return;
+      if (mode === 'connected') {
+        syncEl.innerText = customLabel || '● Connected';
+        syncEl.className = 'badge-pill badge-green';
+      } else if (mode === 'live') {
+        syncEl.innerText = customLabel || '● Live Sync';
+        syncEl.className = 'badge-pill badge-green';
+      } else if (mode === 'reconnecting') {
+        syncEl.innerText = customLabel || '● Reconnecting...';
+        syncEl.className = 'badge-pill badge-yellow';
+      } else if (mode === 'offline') {
+        syncEl.innerText = customLabel || '● Offline';
+        syncEl.className = 'badge-pill badge-red';
+      } else if (mode === 'auth_required') {
+        syncEl.innerText = customLabel || '● Sign In Required';
+        syncEl.className = 'badge-pill badge-red';
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => {
+        if (state.token && state.tenantId) {
+          setTopbarSyncIndicator('reconnecting');
+          if (typeof resumeFromInactivityIfNeeded === 'function') {
+            resumeFromInactivityIfNeeded('online');
+          }
+        }
+      });
+      window.addEventListener('offline', () => {
+        if (state.tenantId) {
+          setTopbarSyncIndicator('offline');
+        }
+      });
+    }
+
     // Helper: Singleton Token Refresh Mutex (guards concurrent API requests)
     let activeRefreshPromise = null;
 
-    async function refreshAccessToken() {
+    async function refreshAccessToken(options = {}) {
       if (activeRefreshPromise) {
         return activeRefreshPromise;
       }
 
       activeRefreshPromise = (async () => {
-        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
-        try {
-          const baseUrl = resolveApiBaseUrl().replace(/\/+$/, '');
-          state.apiBaseUrl = baseUrl;
+        const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 35000;
+        const attemptDesktopOrWebRefresh = async (attemptBudgetMs) => {
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timeoutId = controller ? setTimeout(() => controller.abort(), attemptBudgetMs) : null;
+          try {
+            const baseUrl = resolveApiBaseUrl().replace(/\/+$/, '');
+            state.apiBaseUrl = baseUrl;
 
-          if (isDesktopNativeRuntime() && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.refreshDesktopAccessToken === 'function') {
-            const deskRes = await window.NexStockOfflineClient.refreshDesktopAccessToken(baseUrl);
-            if (!deskRes || deskRes.expired) {
-              return false;
-            }
-            if (deskRes.temporaryError) {
+            if (isDesktopNativeRuntime() && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.refreshDesktopAccessToken === 'function') {
+              const deskRes = await window.NexStockOfflineClient.refreshDesktopAccessToken(baseUrl);
+              if (!deskRes || deskRes.temporaryError) {
+                return null;
+              }
+              if (deskRes.expired) {
+                return false;
+              }
+              if (deskRes.ok && deskRes.token) {
+                await persistClientAuthTokens(deskRes.token, null, deskRes.user || state.user);
+                return true;
+              }
               return null;
             }
-            if (deskRes.ok && deskRes.token) {
-              await persistClientAuthTokens(deskRes.token, null, deskRes.user || state.user);
-              return true;
-            }
-            return false;
-          }
 
-          const storedRefreshToken = (typeof localStorage !== 'undefined')
-            ? localStorage.getItem('nexstock_refresh_token')
-            : null;
+            const storedRefreshToken = (typeof localStorage !== 'undefined')
+              ? localStorage.getItem('nexstock_refresh_token')
+              : null;
 
-          if (!storedRefreshToken) {
-            return false;
-          }
-
-          const res = await fetch(`${baseUrl}/v1/auth/refresh`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ refreshToken: storedRefreshToken }),
-            ...(controller ? { signal: controller.signal } : {})
-          });
-
-          if (!res.ok) {
-            // 401 or 403 means the refresh token is genuinely invalid, revoked, or expired
-            if (res.status === 401 || res.status === 403) {
+            if (!storedRefreshToken) {
               return false;
             }
-            // 5xx or server gateway issue: temporary server problem, do NOT destroy session!
+
+            const res = await fetch(`${baseUrl}/v1/auth/refresh`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({ refreshToken: storedRefreshToken }),
+              ...(controller ? { signal: controller.signal } : {})
+            });
+
+            if (!res.ok) {
+              // 401 or 403 means the refresh token is genuinely invalid, revoked, or expired
+              if (res.status === 401 || res.status === 403) {
+                return false;
+              }
+              // 5xx or gateway timeout/rate-limit: temporary server problem, do NOT destroy session!
+              return null;
+            }
+
+            const data = await res.json();
+            if (data && data.token) {
+              await persistClientAuthTokens(data.token, data.refreshToken || null, data.user || state.user);
+              return true;
+            }
+
+            return null;
+          } catch {
+            // Temporary network/timeout error during refresh (offline / DNS / waking server)
+            return null;
+          } finally {
+            if (timeoutId) clearTimeout(timeoutId);
+          }
+        };
+
+        try {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            setTopbarSyncIndicator('offline');
             return null;
           }
-
-          const data = await res.json();
-          if (data && data.token) {
-            await persistClientAuthTokens(data.token, data.refreshToken || null, data.user || state.user);
-            return true;
+          setTopbarSyncIndicator('reconnecting');
+          let outcome = await attemptDesktopOrWebRefresh(timeoutMs);
+          if (outcome === null && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+            const baseUrl = resolveApiBaseUrl().replace(/\/+$/, '');
+            await warmProductionApiHealth(baseUrl).catch(() => false);
+            await new Promise((r) => setTimeout(r, 450));
+            outcome = await attemptDesktopOrWebRefresh(timeoutMs);
           }
-
-          return false;
-        } catch (err) {
-          // Temporary network/timeout error during refresh (offline / DNS / waking server)
-          return null;
+          if (outcome === true) {
+            setTopbarSyncIndicator(realtimeEventSource && realtimeEventSource.readyState === 1 ? 'live' : 'connected');
+          } else if (outcome === false) {
+            setTopbarSyncIndicator('auth_required');
+          } else {
+            setTopbarSyncIndicator(isDeviceOffline() ? 'offline' : 'reconnecting', isDeviceOffline() ? null : '● Server Reconnecting...');
+          }
+          return outcome;
         } finally {
-          if (timeoutId) clearTimeout(timeoutId);
           activeRefreshPromise = null;
         }
       })();
@@ -5593,6 +5671,11 @@
     function handleViewLoadFailure(viewLabel, viewKey, err, retryCallbackExpr, customFallbackHtml = null) {
       const container = document.getElementById('mainContainer');
       if (!container) return;
+      if (err && (err.status === 503 || err.name === 'AbortError' || err.name === 'TypeError')) {
+        setTopbarSyncIndicator(isDeviceOffline() ? 'offline' : 'reconnecting', isDeviceOffline() ? null : '● Server Reconnecting...');
+      } else if (err && (err.status === 401 || err.statusCode === 401)) {
+        setTopbarSyncIndicator('auth_required');
+      }
       const retryCall = retryCallbackExpr.includes('(') ? retryCallbackExpr : `${retryCallbackExpr}()`;
       const cached = getViewCache(`html:${viewKey}`) || getViewCache(viewKey);
       const errMsg = formatUserFacingErrorMessage(err);
@@ -5607,7 +5690,7 @@
         container.prepend(banner);
         return;
       }
-      container.innerHTML = customFallbackHtml || `<div class="card" style="color: var(--status-danger); padding: 24px;"><p><strong>Failed to load ${escapeHtml(viewLabel)}:</strong> ${escapeHtml(errMsg)}</p><button type="button" class="btn btn-secondary btn-sm" style="margin-top: 8px;" onclick="${retryCall}">Retry</button></div>`;
+      container.innerHTML = customFallbackHtml || `<div class="card" data-view-error="1" style="color: var(--status-danger); padding: 24px;"><p><strong>Failed to load ${escapeHtml(viewLabel)}:</strong> ${escapeHtml(errMsg)}</p><button type="button" class="btn btn-secondary btn-sm" style="margin-top: 8px;" onclick="${retryCall}">Retry</button></div>`;
     }
 
     // Resolve Linked Employee Profile for Self-Service (BUG-059)
@@ -5723,16 +5806,28 @@
 
         if (!isAuthBypass && !state.token) {
           const refreshed = await refreshAccessToken();
-          if (refreshed !== true || !state.token) {
-            if (typeof handleSignOut === 'function' && state.currentView !== 'signin') {
+          if (refreshed === false) {
+            if (typeof handleSignOut === 'function' && !isAuthScreenActive()) {
               handleSignOut();
             }
             const authErr = new Error('Authentication required. Please sign in again.');
             authErr.status = 401;
+            setTopbarSyncIndicator('auth_required');
             if (!options.silent) {
               showToast(authErr.message, 'warning');
+              authErr._toastShown = true;
             }
             throw authErr;
+          }
+          if (refreshed !== true || !state.token) {
+            setTopbarSyncIndicator(isDeviceOffline() ? 'offline' : 'reconnecting', isDeviceOffline() ? null : '● Server Reconnecting...');
+            const transientErr = new Error('Unable to connect to NexStock server to restore your session. Please check your connection and retry.');
+            transientErr.status = 503;
+            if (!options.silent) {
+              showToast(transientErr.message, 'warning');
+              transientErr._toastShown = true;
+            }
+            throw transientErr;
           }
         }
 
@@ -5742,11 +5837,12 @@
           if (exp && Date.now() + 30000 >= exp) {
             const refreshed = await refreshAccessToken();
             if (refreshed === false) {
-              if (typeof handleSignOut === 'function' && state.currentView !== 'signin') {
+              if (typeof handleSignOut === 'function' && !isAuthScreenActive()) {
                 handleSignOut();
               }
               const authErr = new Error('Your session has expired. Please sign in again.');
               authErr.status = 401;
+              setTopbarSyncIndicator('auth_required');
               if (!options.silent) {
                 showToast(authErr.message, 'warning');
                 authErr._toastShown = true;
@@ -5754,6 +5850,7 @@
               throw authErr;
             }
             if (refreshed === null && Date.now() >= exp) {
+              setTopbarSyncIndicator(isDeviceOffline() ? 'offline' : 'reconnecting', isDeviceOffline() ? null : '● Server Reconnecting...');
               const transientErr = new Error('Unable to refresh session while connecting to server. Please retry.');
               transientErr.status = 503;
               if (!options.silent) {
@@ -5870,6 +5967,13 @@
           // Scoped view cache invalidation on write mutations (keeps unrelated views warm)
           if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
             invalidateTenantViewCacheForMutation(normalizedEndpoint);
+          }
+
+          if (!isAuthBypass && state.token && state.tenantId) {
+            const syncEl = typeof document !== 'undefined' ? document.getElementById('topbarSyncStatus') : null;
+            if (syncEl && syncEl.classList.contains('badge-yellow') && !(realtimeEventSource && realtimeEventSource.readyState === 1)) {
+              setTopbarSyncIndicator('connected');
+            }
           }
 
           return data;
@@ -6144,7 +6248,10 @@
       }
     }
 
-    function syncNexSelectUI(selectEl) {
+    let _isMutatingNexSelectDom = false;
+    const _pendingNexSelectRoots = new Set();
+
+    function syncNexSelectUI(selectEl, rebuildList = false) {
       if (!selectEl || !selectEl._nexSelectRefs) return;
       const { wrapEl, triggerBtn, valueSpan } = selectEl._nexSelectRefs;
       const isSmall = selectEl.classList.contains('form-select-sm');
@@ -6154,8 +6261,12 @@
       const selectedOpt = (selectEl.selectedOptions && selectEl.selectedOptions[0])
         || (selectEl.options && selectEl.selectedIndex >= 0 ? selectEl.options[selectEl.selectedIndex] : null);
       valueSpan.textContent = selectedOpt ? selectedOpt.textContent : 'Select...';
-      if (_activeNexSelectState && _activeNexSelectState.selectEl === selectEl && typeof _activeNexSelectState.renderList === 'function') {
-        _activeNexSelectState.renderList();
+      if (_activeNexSelectState && _activeNexSelectState.selectEl === selectEl) {
+        if (rebuildList && typeof _activeNexSelectState.renderList === 'function') {
+          _activeNexSelectState.renderList();
+        } else if (typeof _activeNexSelectState.syncSelectionOnly === 'function') {
+          _activeNexSelectState.syncSelectionOnly();
+        }
       }
     }
 
@@ -6217,18 +6328,20 @@
 
           const btn = document.createElement('button');
           btn.type = 'button';
+          btn.dataset.optionValue = opt.value;
           btn.className = 'nex-select-option' + (opt.value === selectEl.value && opt.selected ? ' selected' : '');
           btn.disabled = Boolean(opt.disabled);
           const lblSpan = document.createElement('span');
           lblSpan.textContent = text;
           btn.appendChild(lblSpan);
-          if (opt.selected) {
-            const chk = document.createElement('span');
-            chk.textContent = '✓';
-            chk.style.fontSize = '12px';
-            btn.appendChild(chk);
-          }
-          btn.addEventListener('click', () => {
+          const chk = document.createElement('span');
+          chk.className = 'nex-select-check';
+          chk.textContent = opt.selected ? '✓' : '';
+          chk.style.fontSize = '12px';
+          chk.style.display = opt.selected ? '' : 'none';
+          btn.appendChild(chk);
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
             if (opt.disabled) return;
             const changed = selectEl.value !== opt.value;
             selectEl.value = opt.value;
@@ -6254,6 +6367,19 @@
         if (highlightedIdx >= visibleButtons.length) highlightedIdx = visibleButtons.length - 1;
         visibleButtons.forEach((b, i) => b.classList.toggle('highlighted', i === highlightedIdx));
         return visibleButtons;
+      };
+
+      const syncSelectionOnly = () => {
+        const curVal = selectEl.value;
+        optionsContainer.querySelectorAll('.nex-select-option').forEach((btn) => {
+          const isSel = btn.dataset.optionValue === curVal;
+          btn.classList.toggle('selected', isSel);
+          const chk = btn.querySelector('.nex-select-check');
+          if (chk) {
+            chk.textContent = isSel ? '✓' : '';
+            chk.style.display = isSel ? '' : 'none';
+          }
+        });
       };
 
       const positionMenu = () => {
@@ -6314,15 +6440,21 @@
         }
       };
 
-      document.body.appendChild(menuEl);
-      renderList();
-      positionMenu();
+      _isMutatingNexSelectDom = true;
+      try {
+        document.body.appendChild(menuEl);
+        renderList();
+        positionMenu();
+      } finally {
+        _isMutatingNexSelectDom = false;
+      }
 
       if (searchInput) {
         searchInput.addEventListener('input', () => {
           searchQuery = searchInput.value;
           highlightedIdx = 0;
-          renderList();
+          _isMutatingNexSelectDom = true;
+          try { renderList(); } finally { _isMutatingNexSelectDom = false; }
         });
         setTimeout(() => searchInput.focus(), 10);
       }
@@ -6332,80 +6464,101 @@
       document.addEventListener('pointerdown', onOutsideClick, true);
       document.addEventListener('keydown', onOutsideClick, true);
 
-      _activeNexSelectState = { selectEl, menuEl, wrapEl, renderList, onReposition, onOutsideClick };
+      _activeNexSelectState = { selectEl, menuEl, wrapEl, renderList, syncSelectionOnly, onReposition, onOutsideClick };
     }
 
     function enhanceNexSelect(selectEl) {
       if (!selectEl || selectEl.tagName !== 'SELECT') return;
       if (selectEl.multiple || selectEl.classList.contains('no-nex-select')) return;
       if (selectEl.dataset.nexEnhanced === '1') {
-        syncNexSelectUI(selectEl);
+        syncNexSelectUI(selectEl, false);
         return;
       }
       if (!selectEl.parentNode) return;
 
-      selectEl.dataset.nexEnhanced = '1';
-      const wrapEl = document.createElement('div');
-      wrapEl.className = 'nex-select-wrap' + (selectEl.classList.contains('form-select-sm') ? ' nex-select-sm' : '');
-      if (selectEl.style.width) wrapEl.style.width = selectEl.style.width;
-      if (selectEl.style.minWidth) wrapEl.style.minWidth = selectEl.style.minWidth;
-      if (selectEl.style.maxWidth) wrapEl.style.maxWidth = selectEl.style.maxWidth;
-      if (selectEl.style.flex) wrapEl.style.flex = selectEl.style.flex;
-      if (selectEl.style.marginBottom) {
-        wrapEl.style.marginBottom = selectEl.style.marginBottom;
-        selectEl.style.marginBottom = '0';
+      _isMutatingNexSelectDom = true;
+      try {
+        selectEl.dataset.nexEnhanced = '1';
+        const wrapEl = document.createElement('div');
+        wrapEl.className = 'nex-select-wrap' + (selectEl.classList.contains('form-select-sm') ? ' nex-select-sm' : '');
+        if (selectEl.style.width) wrapEl.style.width = selectEl.style.width;
+        if (selectEl.style.minWidth) wrapEl.style.minWidth = selectEl.style.minWidth;
+        if (selectEl.style.maxWidth) wrapEl.style.maxWidth = selectEl.style.maxWidth;
+        if (selectEl.style.flex) wrapEl.style.flex = selectEl.style.flex;
+        if (selectEl.style.marginBottom) {
+          wrapEl.style.marginBottom = selectEl.style.marginBottom;
+          selectEl.style.marginBottom = '0';
+        }
+
+        const parent = selectEl.parentNode;
+        parent.insertBefore(wrapEl, selectEl);
+        wrapEl.appendChild(selectEl);
+        selectEl.classList.add('nex-select-hidden-native');
+        selectEl.tabIndex = -1;
+        selectEl.setAttribute('aria-hidden', 'true');
+
+        const triggerBtn = document.createElement('button');
+        triggerBtn.type = 'button';
+        triggerBtn.className = 'nex-select-trigger';
+        triggerBtn.setAttribute('aria-haspopup', 'listbox');
+
+        const valueSpan = document.createElement('span');
+        valueSpan.className = 'nex-select-value';
+        const chevSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        chevSvg.setAttribute('viewBox', '0 0 24 24');
+        chevSvg.setAttribute('fill', 'none');
+        chevSvg.setAttribute('stroke', 'currentColor');
+        chevSvg.setAttribute('stroke-width', '2');
+        chevSvg.setAttribute('class', 'nex-select-chevron');
+        chevSvg.innerHTML = '<polyline points="6 9 12 15 18 9"></polyline>';
+
+        triggerBtn.appendChild(valueSpan);
+        triggerBtn.appendChild(chevSvg);
+        wrapEl.appendChild(triggerBtn);
+
+        selectEl._nexSelectRefs = { wrapEl, triggerBtn, valueSpan };
+        selectEl._nexSelectSync = (rebuildList = false) => syncNexSelectUI(selectEl, rebuildList);
+
+        triggerBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          openNexSelectMenu(selectEl);
+        });
+        selectEl.addEventListener('change', () => syncNexSelectUI(selectEl, false));
+
+        syncNexSelectUI(selectEl, false);
+      } finally {
+        _isMutatingNexSelectDom = false;
       }
-
-      const parent = selectEl.parentNode;
-      parent.insertBefore(wrapEl, selectEl);
-      wrapEl.appendChild(selectEl);
-      selectEl.classList.add('nex-select-hidden-native');
-      selectEl.tabIndex = -1;
-      selectEl.setAttribute('aria-hidden', 'true');
-
-      const triggerBtn = document.createElement('button');
-      triggerBtn.type = 'button';
-      triggerBtn.className = 'nex-select-trigger';
-      triggerBtn.setAttribute('aria-haspopup', 'listbox');
-
-      const valueSpan = document.createElement('span');
-      valueSpan.className = 'nex-select-value';
-      const chevSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      chevSvg.setAttribute('viewBox', '0 0 24 24');
-      chevSvg.setAttribute('fill', 'none');
-      chevSvg.setAttribute('stroke', 'currentColor');
-      chevSvg.setAttribute('stroke-width', '2');
-      chevSvg.setAttribute('class', 'nex-select-chevron');
-      chevSvg.innerHTML = '<polyline points="6 9 12 15 18 9"></polyline>';
-
-      triggerBtn.appendChild(valueSpan);
-      triggerBtn.appendChild(chevSvg);
-      wrapEl.appendChild(triggerBtn);
-
-      selectEl._nexSelectRefs = { wrapEl, triggerBtn, valueSpan };
-      selectEl._nexSelectSync = () => syncNexSelectUI(selectEl);
-
-      triggerBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        openNexSelectMenu(selectEl);
-      });
-      selectEl.addEventListener('change', () => syncNexSelectUI(selectEl));
-
-      syncNexSelectUI(selectEl);
     }
 
     function enhanceNexSelects(root = document) {
-      if (typeof document === 'undefined') return;
-      const selects = (root || document).querySelectorAll('select.form-select, select.form-select-sm');
+      if (typeof document === 'undefined' || !root || typeof root.querySelectorAll !== 'function') return;
+      const selects = root.querySelectorAll('select.form-select:not([data-nex-enhanced="1"]), select.form-select-sm:not([data-nex-enhanced="1"])');
       selects.forEach(enhanceNexSelect);
     }
 
-    function scheduleEnhanceNexSelects() {
+    function scheduleEnhanceNexSelects(rootNode = null) {
+      if (rootNode && rootNode.nodeType === 1) {
+        _pendingNexSelectRoots.add(rootNode);
+      }
       if (_nexSelectEnhanceQueued) return;
       _nexSelectEnhanceQueued = true;
       const run = () => {
         _nexSelectEnhanceQueued = false;
-        enhanceNexSelects(document);
+        const roots = Array.from(_pendingNexSelectRoots);
+        _pendingNexSelectRoots.clear();
+        if (roots.length === 0) {
+          enhanceNexSelects(document);
+        } else {
+          for (const r of roots) {
+            if (!r.isConnected) continue;
+            if (r.tagName === 'SELECT' && (r.classList.contains('form-select') || r.classList.contains('form-select-sm'))) {
+              enhanceNexSelect(r);
+            } else {
+              enhanceNexSelects(r);
+            }
+          }
+        }
       };
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
       else setTimeout(run, 0);
@@ -6421,23 +6574,35 @@
             get() { return valDesc.get.call(this); },
             set(v) {
               valDesc.set.call(this, v);
-              if (this._nexSelectSync) this._nexSelectSync();
+              if (this._nexSelectSync) this._nexSelectSync(false);
             }
           });
         }
       }
       if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
         const mo = new MutationObserver((mutations) => {
-          let needsEnhance = false;
+          if (_isMutatingNexSelectDom) return;
           for (const m of mutations) {
-            if (m.target && m.target.tagName === 'SELECT' && m.target._nexSelectSync) {
-              m.target._nexSelectSync();
+            const targetEl = m.target && m.target.nodeType === 1 ? m.target : null;
+            if (targetEl && targetEl.closest && (targetEl.closest('.nex-select-menu') || (targetEl.closest('.nex-select-wrap') && targetEl.tagName !== 'SELECT'))) {
+              continue;
+            }
+            if (targetEl && targetEl.tagName === 'SELECT' && targetEl._nexSelectSync) {
+              targetEl._nexSelectSync(m.type === 'childList');
             }
             if (m.addedNodes && m.addedNodes.length > 0) {
-              needsEnhance = true;
+              for (const added of m.addedNodes) {
+                if (!added || added.nodeType !== 1) continue;
+                if (added.classList && (added.classList.contains('nex-select-menu') || added.classList.contains('nex-select-wrap') || added.classList.contains('nex-select-option'))) {
+                  continue;
+                }
+                if (added.closest && added.closest('.nex-select-menu')) continue;
+                if (added.tagName === 'SELECT' || (added.querySelector && added.querySelector('select.form-select:not([data-nex-enhanced="1"]), select.form-select-sm:not([data-nex-enhanced="1"])'))) {
+                  scheduleEnhanceNexSelects(added);
+                }
+              }
             }
           }
-          if (needsEnhance) scheduleEnhanceNexSelects();
         });
         mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'class'] });
       }
@@ -7348,11 +7513,7 @@
               clearInterval(realtimePollTimer);
               realtimePollTimer = null;
             }
-            const syncEl = document.getElementById('topbarSyncStatus');
-            if (syncEl) {
-              syncEl.innerText = '● Live Sync';
-              syncEl.className = 'badge-pill badge-green';
-            }
+            setTopbarSyncIndicator('live');
           };
 
           realtimeEventSource.onmessage = (e) => {
@@ -7380,11 +7541,7 @@
           });
 
           realtimeEventSource.onerror = async () => {
-            const syncEl = document.getElementById('topbarSyncStatus');
-            if (syncEl) {
-              syncEl.innerText = '● Connecting...';
-              syncEl.className = 'badge-pill badge-yellow';
-            }
+            setTopbarSyncIndicator(isDeviceOffline() ? 'offline' : 'reconnecting', isDeviceOffline() ? null : '● Connecting...');
             if (typeof document !== 'undefined' && document.hidden) {
               if (realtimeEventSource) {
                 try { realtimeEventSource.close(); } catch {}
@@ -7429,6 +7586,9 @@
         try {
           const url = buildRealtimePollUrl(state.tenantId, state.branchId, lastRealtimeEventEpochMs, lastRealtimeServerEpochMs);
           const res = await apiFetch(url, { silent: true, noRetry: true });
+          if (res) {
+            setTopbarSyncIndicator('connected');
+          }
           if (res && Array.isArray(res.events)) {
             applyRealtimePollBatch(res, (ev) => {
               handleRealtimeEvent(ev.eventType, ev.data, ev.id || null);
@@ -7464,6 +7624,7 @@
       try {
 
       if (type === 'STOCK_CHANGED') {
+        invalidateTenantViewCacheKeys(['dashboard', 'balances', 'batches', 'movements', 'valuation', 'reports', 'pos-checkout']);
         // BUG-094 / BUG-095: Enforce warehouse scoping, signed base-UOM deltas, and authoritative balanceAfter reconciliation
         if (data.warehouseId && state.warehouseId && data.warehouseId !== state.warehouseId) {
           return;
@@ -7503,6 +7664,7 @@
           }
         }
       } else if (type === 'PRICE_CHANGED') {
+        invalidateTenantViewCacheKeys(['dashboard', 'products', 'pricing', 'smart-pricing', 'pos-checkout']);
         // Refresh POS catalog cache cleanly (global or matching active branch) without altering items already in state.cart
         const appliesToCurrentBranch =
           data.scope === 'GLOBAL' || !data.branchId || data.branchId === state.branchId;
@@ -8517,10 +8679,8 @@
         renderAccessDeniedView(viewName);
         return;
       }
-      if (container && !options.backgroundRefresh) {
-        const paintedCachedHtml = (viewName !== 'dashboard' && viewName !== 'products')
-          ? paintCachedHtmlIfPresent(viewName, container)
-          : null;
+      if (container && !options.backgroundRefresh && !options.forceRefresh) {
+        const paintedCachedHtml = paintCachedHtmlIfPresent(viewName, container);
         if (!paintedCachedHtml && !getViewCache(viewName)) {
           container.innerHTML = renderViewSkeleton(viewName);
         }
@@ -8534,23 +8694,23 @@
         case 'onboard-business': renderOnboardBusinessView(); break;
         case 'tenant-select': renderTenantSelectView(); break;
         case 'membership-restricted': renderMembershipRestrictedView(); break;
-        case 'dashboard': renderDashboardView(); break;
-        case 'reports': renderBusinessReportsView(); break;
-        case 'products': renderProductsView(); break;
+        case 'dashboard': renderDashboardView(options); break;
+        case 'reports': renderBusinessReportsView(options); break;
+        case 'products': renderProductsView(options); break;
         case 'pricing': renderSmartPricingView(); break;
         case 'categories': renderCategoriesView(); break;
         case 'suppliers': renderSuppliersView(); break;
         case 'purchasing': renderPurchasingView(); break;
         case 'movements': renderMovementsView(); break;
-        case 'balances': renderBalancesView(); break;
+        case 'balances': renderBalancesView(options); break;
         case 'batches': renderBatchesView(); break;
         case 'serials': renderSerialsView(); break;
         case 'valuation': renderValuationView(); break;
         case 'stocktakes': renderStocktakesView(); break;
         case 'waste-log': renderWasteLogView(); break;
-        case 'pos-checkout': renderPosCheckoutView(); break;
-        case 'pos-registers': renderPosRegistersView(); break;
-        case 'pos-shifts': renderPosShiftsView(); break;
+        case 'pos-checkout': renderPosCheckoutView(options); break;
+        case 'pos-registers': renderPosRegistersView(options); break;
+        case 'pos-shifts': renderPosShiftsView(options); break;
         case 'pos-sales': renderPosSalesView(); break;
         case 'employees': renderEmployeesView(); break;
         case 'attendance': renderAttendanceView(); break;
@@ -8562,7 +8722,7 @@
         case 'customers': renderCustomersView(); break;
         case 'credit-accounts': renderCreditAccountsView(); break;
         case 'team-staff': renderTeamStaffAccountsView(); break;
-        case 'branches': renderBranchesView(); break;
+        case 'branches': renderBranchesView(options); break;
         case 'accept-invitation': renderAcceptInvitationView(); break;
         case 'roles-permissions': renderRolesPermissionsView(); break;
         case 'org-settings': renderOrgSettingsView(options); break;
@@ -10542,7 +10702,7 @@
       `;
     }
 
-    async function renderDashboardView() {
+    async function renderDashboardView(options = {}) {
       const container = document.getElementById('mainContainer');
       const renderSeq = state.viewRenderSeq;
 
@@ -10577,10 +10737,14 @@
 
         const cacheKey = `dashboard::${preset}::${effectiveBranchId}::${localDates.startDate}::${localDates.endDate}`;
         const isDefaultDash = cacheKey === `dashboard::TODAY::::${localDates.startDate}::${localDates.endDate}`;
-        const cached = getViewCache('dashboard');
-        const cachedScoped = isDefaultDash ? cached : getViewCache(cacheKey);
+        const cached = getViewCache('dashboard', 60000);
+        const cachedScoped = getViewCache(cacheKey, 60000) || (isDefaultDash ? cached : null);
         if (cachedScoped && cachedScoped.data && container) {
           paintCentralizedDashboardHtml(container, cachedScoped.data.summary, cachedScoped.data.branches);
+          if (cachedScoped.isFresh && !options?.forceRefresh && !options?.backgroundRefresh) {
+            if (isDefaultDash) saveRenderedViewHtml('dashboard', container);
+            return;
+          }
         }
 
         const qs = new URLSearchParams();
@@ -10589,21 +10753,35 @@
         qs.set('startDate', localDates.startDate);
         qs.set('endDate', localDates.endDate);
 
+        const cachedActiveBranches = getViewCache('branches:active', 120000);
+        const reuseBranches = Boolean(
+          !options?.forceRefresh &&
+          Array.isArray(state.cachedBranches) &&
+          state.cachedBranches.length > 0 &&
+          cachedActiveBranches &&
+          cachedActiveBranches.isFresh
+        );
+
         const [summary, branchesRes] = await Promise.all([
           apiFetch(`/v1/dashboard/summary?${qs.toString()}`, { silent: true }),
-          hasPermission('org:branch:read')
-            ? apiFetch('/v1/org/branches?status=ACTIVE', { silent: true }).catch(() => ({ items: [] }))
-            : Promise.resolve({ items: state.cachedBranches || [] })
+          (!hasPermission('org:branch:read') || reuseBranches)
+            ? Promise.resolve({ items: state.cachedBranches || [] })
+            : apiFetch('/v1/org/branches?status=ACTIVE', { silent: true }).catch(() => ({ items: state.cachedBranches || [] }))
         ]);
 
         if (dashSeq !== state.dashboardFetchSeq) return;
         const branches = Array.isArray(branchesRes?.items) ? branchesRes.items : (Array.isArray(branchesRes) ? branchesRes : []);
-        if (branches.length > 0) state.cachedBranches = branches;
+        if (branches.length > 0) {
+          state.cachedBranches = branches;
+          setViewCache('branches:active', branches);
+        }
         if (isDefaultDash) setViewCache('dashboard', { summary, branches });
         setViewCache(cacheKey, { summary, branches });
 
         if (!isCurrentViewRender('dashboard', renderSeq) || !container) return;
         paintCentralizedDashboardHtml(container, summary, branches);
+        saveRenderedViewHtml(cacheKey, container);
+        if (isDefaultDash) saveRenderedViewHtml('dashboard', container);
       } catch (err) {
         if (dashSeq !== state.dashboardFetchSeq) return;
         if (!isCurrentViewRender('dashboard', renderSeq) || !container) return;
@@ -10843,15 +11021,19 @@
         `;
     }
 
-    async function renderProductsView() {
+    async function renderProductsView(options = {}) {
       const container = document.getElementById('mainContainer');
       const renderSeq = state.viewRenderSeq;
       try {
-        const cached = getViewCache('products');
+        const cached = getViewCache('products', 90000);
         if (cached && cached.data && container) {
           state.cachedProducts = cached.data.products || state.cachedProducts;
           state.cachedCategories = cached.data.categories || state.cachedCategories;
           paintProductsHtml(container);
+          if (cached.isFresh && !options?.forceRefresh && !options?.backgroundRefresh) {
+            saveRenderedViewHtml('products', container);
+            return;
+          }
         }
 
         const [productsRes, categoriesRes] = await Promise.all([
@@ -10866,14 +11048,13 @@
         ]);
         state.cachedProducts = productsRes?.data || (Array.isArray(productsRes) ? productsRes : []);
         state.cachedCategories = categoriesRes?.data || (Array.isArray(categoriesRes) ? categoriesRes : []);
-        state.posCachedProducts = null;
-        state.posCachedCategories = null;
         setViewCache('products', { products: state.cachedProducts, categories: state.cachedCategories });
         setViewCache('categories', state.cachedCategories);
 
         if (!isCurrentViewRender('products', renderSeq) || !container) return;
         const activeSearch = document.getElementById('productSearchInput')?.value || '';
         paintProductsHtml(container);
+        saveRenderedViewHtml('products', container);
         if (activeSearch) {
           const searchInput = document.getElementById('productSearchInput');
           if (searchInput) {
@@ -14482,13 +14663,30 @@
         wrapEl._pickerController = controller;
       }
 
+      let pointerDownInsidePicker = false;
+      if (resultsEl) {
+        resultsEl.tabIndex = -1;
+      }
+      if (wrapEl) {
+        wrapEl.addEventListener('pointerdown', () => {
+          pointerDownInsidePicker = true;
+        }, true);
+        const clearPointerFlag = () => {
+          if (pointerDownInsidePicker) {
+            setTimeout(() => { pointerDownInsidePicker = false; }, 120);
+          }
+        };
+        document.addEventListener('pointerup', clearPointerFlag, true);
+        document.addEventListener('pointercancel', clearPointerFlag, true);
+      }
+
       searchEl.onfocus = () => {
         if (items.length === 0) fetchPage(false);
         else renderResults();
       };
       searchEl.onblur = () => {
         setTimeout(() => {
-          if (wrapEl && !wrapEl.contains(document.activeElement)) {
+          if (wrapEl && !pointerDownInsidePicker && !wrapEl.contains(document.activeElement)) {
             resultsEl.style.display = 'none';
           }
         }, 180);
@@ -14922,7 +15120,7 @@
       }
     }
 
-    async function renderBalancesView() {
+    async function renderBalancesView(options = {}) {
       const container = document.getElementById('mainContainer');
       const renderSeq = state.viewRenderSeq;
       if (!state.balanceFilters) state.balanceFilters = { search: '', stockState: 'ALL' };
@@ -15074,10 +15272,15 @@
       `;
 
       const balCacheKey = `balances::${state.branchId || ''}::${bf.search || ''}::${bf.stockState || 'ALL'}`;
-      const cachedBalances = getViewCache('balances');
-      const activeCachedBalances = (bf.search || (bf.stockState && bf.stockState !== 'ALL')) ? getViewCache(balCacheKey) : cachedBalances;
+      const isUnfilteredBal = !bf.search && (!bf.stockState || bf.stockState === 'ALL');
+      const cachedBalances = getViewCache('balances', 60000);
+      const activeCachedBalances = isUnfilteredBal ? (getViewCache(balCacheKey, 60000) || cachedBalances) : getViewCache(balCacheKey, 60000);
       if (activeCachedBalances && Array.isArray(activeCachedBalances.data)) {
         container.innerHTML = buildBalancesHtml(activeCachedBalances.data);
+        if (activeCachedBalances.isFresh && !options?.forceRefresh && !options?.backgroundRefresh) {
+          if (isUnfilteredBal) saveRenderedViewHtml('balances', container);
+          return;
+        }
       }
 
       try {
@@ -15109,11 +15312,12 @@
           const res = await apiFetch(`/v1/inventory/balances?${scopeParam}${searchParam}${stateParam}limit=100`).catch(() => ({ data: [] }));
           if (!isCurrentViewRender('balances', renderSeq)) return;
           balances = res?.data || (Array.isArray(res) ? res : []);
-          if (!bf.search && (!bf.stockState || bf.stockState === 'ALL')) setViewCache('balances', balances);
+          if (isUnfilteredBal) setViewCache('balances', balances);
           setViewCache(balCacheKey, balances);
         }
         if (!isCurrentViewRender('balances', renderSeq)) return;
         container.innerHTML = buildBalancesHtml(balances);
+        if (isUnfilteredBal) saveRenderedViewHtml('balances', container);
       } catch (err) {
         if (!isCurrentViewRender('balances', renderSeq)) return;
         if (window.NexStockOfflineClient && state.tenantId && state.branchId) {
@@ -15753,13 +15957,14 @@
       try {
         // Ensure active branch & warehouse context before POS operations
         let posBranches = (state.cachedBranches || []).filter(b => b.isActive !== false);
-        if (posBranches.length === 0 || !state.branchId || !state.warehouseId) {
+        if (!state.branchId || !state.warehouseId) {
           const bRes = await apiFetch('/v1/org/branches?status=ACTIVE', { silent: true }).catch(() => ({ items: [] }));
           if (!isCurrentViewRender('pos-checkout', renderSeq)) return;
           const loaded = (Array.isArray(bRes?.items) ? bRes.items : (Array.isArray(bRes) ? bRes : [])).filter(b => b.isActive !== false);
           if (loaded.length > 0) {
             posBranches = loaded;
             state.cachedBranches = loaded;
+            setViewCache('branches:active', loaded);
           }
           if (!state.branchId && posBranches.length > 0) {
             const preferred = posBranches.find(b => b.isMainBranch) || posBranches[0];
@@ -15781,6 +15986,11 @@
 
         // Parallel register, shift, product, and category retrieval (BUG-066 Waterfall Optimization)
         let registers = state.cachedRegisters || [];
+        const cachedRegsEntry = getViewCache(`pos-registers::${state.branchId || ''}`, 90000);
+        if ((!registers || registers.length === 0) && cachedRegsEntry && Array.isArray(cachedRegsEntry.data)) {
+          registers = cachedRegsEntry.data;
+          state.cachedRegisters = registers;
+        }
         const regPromise = ((!registers || registers.length === 0) && state.branchId)
           ? apiFetch(`/v1/pos/registers?branchId=${encodeURIComponent(state.branchId)}`, { silent: true }).catch(() => [])
           : Promise.resolve(registers);
@@ -15801,8 +16011,10 @@
           return null;
         });
 
+        const posCatCacheEntry = getViewCache(`pos-checkout::${state.warehouseId || ''}`, 60000);
         const canReuseBranchCatalog =
-          isRegisterSwitch &&
+          !options?.forceRefresh &&
+          (isRegisterSwitch || (posCatCacheEntry && posCatCacheEntry.isFresh)) &&
           Array.isArray(state.posCachedProducts) &&
           state.posCachedProducts.length > 0 &&
           state.posCatalogWarehouseId === state.warehouseId;
@@ -16166,10 +16378,19 @@
         `;
 
         // Render product sections immediately
+        if (state.warehouseId) {
+          setViewCache(`pos-checkout::${state.warehouseId || ''}`, true);
+        }
         renderPosProductSections();
         updatePosOfflineFreshnessBadge();
-        if (!isDeviceOffline() && !isRegisterSwitch) {
-          syncOfflineSnapshotForActiveBranch(false);
+        if (!isDeviceOffline() && !isRegisterSwitch && state.tenantId && state.branchId) {
+          if (!state._lastSnapshotSyncMap) state._lastSnapshotSyncMap = {};
+          const snapKey = `${state.tenantId}:${state.branchId}`;
+          const lastSnapMs = state._lastSnapshotSyncMap[snapKey] || 0;
+          if (Date.now() - lastSnapMs > 300000) {
+            state._lastSnapshotSyncMap[snapKey] = Date.now();
+            syncOfflineSnapshotForActiveBranch(false);
+          }
         }
 
         // Barcode Scanner & Live Instant Catalog Search Listener
@@ -21675,15 +21896,13 @@
     // =========================================================================
     // 7. POS REGISTERS & SHIFTS
     // =========================================================================
-    async function renderPosRegistersView() {
+    async function renderPosRegistersView(options = {}) {
       const container = document.getElementById('mainContainer');
-      try {
-        const regParam = state.branchId ? `?branchId=${encodeURIComponent(state.branchId)}` : '';
-        const res = await apiFetch(`/v1/pos/registers${regParam}`).catch(() => []);
-        const registers = Array.isArray(res) ? res : (res?.data || []);
+      const renderSeq = state.viewRenderSeq;
+      const cacheKey = `pos-registers::${state.branchId || ''}`;
+      const renderRegistersHtml = (registers) => {
         state.cachedRegisters = registers;
-
-        container.innerHTML = `
+        return `
           <div class="view-header">
             <div>
               <h1 class="view-title">Point of Sale Registers</h1>
@@ -21791,8 +22010,29 @@
             `}
           </div>
         `;
+      };
+
+      const cached = getViewCache(cacheKey, 90000) || getViewCache('pos-registers', 90000);
+      if (cached && Array.isArray(cached.data) && container) {
+        container.innerHTML = renderRegistersHtml(cached.data);
+        if (cached.isFresh && !options?.forceRefresh && !options?.backgroundRefresh) {
+          saveRenderedViewHtml('pos-registers', container);
+          return;
+        }
+      }
+
+      try {
+        const regParam = state.branchId ? `?branchId=${encodeURIComponent(state.branchId)}` : '';
+        const res = await apiFetch(`/v1/pos/registers${regParam}`).catch(() => []);
+        if (!isCurrentViewRender('pos-registers', renderSeq)) return;
+        const registers = Array.isArray(res) ? res : (res?.data || []);
+        setViewCache('pos-registers', registers);
+        setViewCache(cacheKey, registers);
+        container.innerHTML = renderRegistersHtml(registers);
+        saveRenderedViewHtml('pos-registers', container);
       } catch (err) {
-        container.innerHTML = `<div class="card" style="color: var(--status-danger);">Failed to load registers: ${escapeHtml(err.message)}</div>`;
+        if (!isCurrentViewRender('pos-registers', renderSeq)) return;
+        handleViewLoadFailure('registers', 'pos-registers', err, 'renderPosRegistersView');
       }
     }
 
@@ -22961,17 +23201,13 @@
     // =========================================================================
     // PHASE 8: MULTI-BRANCH MANAGEMENT & AUTOMATIC DEFAULT WAREHOUSE VIEW
     // =========================================================================
-    async function renderBranchesView() {
+    async function renderBranchesView(options = {}) {
       const container = document.getElementById('mainContainer');
       const renderSeq = state.viewRenderSeq;
       const statusFilter = state.branchesStatusFilter || 'ACTIVE';
       const searchQuery = (state.branchesSearchFilter || '').trim().toLowerCase();
 
-      try {
-        const res = await apiFetch('/v1/org/branches?status=ALL', { silent: true });
-        if (!isCurrentViewRender('branches', renderSeq)) return;
-
-        const allBranches = res?.items || res?.data || (Array.isArray(res) ? res : []);
+      const paintBranchesHtml = (allBranches) => {
         state.cachedBranches = allBranches;
 
         const activeCount = allBranches.filter(b => b.isActive !== false).length;
@@ -23156,12 +23392,44 @@
         const searchEl = document.getElementById('branchSearchInput');
         if (searchEl) {
           searchEl.oninput = (e) => {
-            state.branchesSearchFilter = e.target.value;
-            renderBranchesView();
+            const val = e.target.value;
+            const pos = e.target.selectionStart ?? val.length;
+            state.branchesSearchFilter = val;
+            const curCached = getViewCache('branches:all', 90000);
+            if (curCached && Array.isArray(curCached.data)) {
+              paintBranchesHtml(curCached.data);
+              const nextInput = document.getElementById('branchSearchInput');
+              if (nextInput) {
+                nextInput.focus();
+                try { nextInput.setSelectionRange(pos, pos); } catch {}
+              }
+            } else {
+              renderBranchesView();
+            }
           };
         }
+      };
+
+      const cachedBranches = getViewCache('branches:all', 90000) || getViewCache('branches', 90000);
+      if (cachedBranches && Array.isArray(cachedBranches.data)) {
+        paintBranchesHtml(cachedBranches.data);
+        if (cachedBranches.isFresh && !options?.forceRefresh && !options?.backgroundRefresh) {
+          saveRenderedViewHtml('branches', container);
+          return;
+        }
+      }
+
+      try {
+        const res = await apiFetch('/v1/org/branches?status=ALL', { silent: true });
+        if (!isCurrentViewRender('branches', renderSeq)) return;
+        const allBranches = res?.items || res?.data || (Array.isArray(res) ? res : []);
+        setViewCache('branches', allBranches);
+        setViewCache('branches:all', allBranches);
+        paintBranchesHtml(allBranches);
+        saveRenderedViewHtml('branches', container);
       } catch (err) {
-        container.innerHTML = `<div class="card" style="color: var(--status-danger);">Failed to load branches: ${escapeHtml(err.message)}</div>`;
+        if (!isCurrentViewRender('branches', renderSeq)) return;
+        handleViewLoadFailure('branches', 'branches', err, 'renderBranchesView');
       }
     }
 
@@ -24311,7 +24579,7 @@
       if (!state.token || !state.tenantId || state.activeView === 'platform-admin') return getUnifiedNotificationItems();
       if (state._notifFetchPromise) return state._notifFetchPromise;
       const now = Date.now();
-      if (!force && state._lastSubNotifFetchAt && now - state._lastSubNotifFetchAt < 20000 && Array.isArray(state.notificationsCache?.items)) {
+      if (!force && state._lastSubNotifFetchAt && now - state._lastSubNotifFetchAt < 45000 && Array.isArray(state.notificationsCache?.items)) {
         syncTopbarSubNotifBadge(state.notificationsCache.items);
         return state.notificationsCache.items;
       }
@@ -35840,7 +36108,7 @@
               cats.filter(c => c.isActive || (existing && existing.categoryId === c.id)).map(c =>
                 `<option value="${c.id}" ${curVal === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`
               ).join('');
-            if (typeof refreshNexSelect === 'function') refreshNexSelect(catEl);
+            if (typeof syncNexSelectUI === 'function') syncNexSelectUI(catEl, true);
           }
         }).catch(() => {});
       }
@@ -35853,7 +36121,7 @@
             const curVal = brEl.value || existing?.branchId || '';
             brEl.innerHTML = `<option value="">All Branches / HQ</option>` +
               list.map(b => `<option value="${b.id}" ${curVal === b.id ? 'selected' : ''}>${escapeHtml(b.name)}</option>`).join('');
-            if (typeof refreshNexSelect === 'function') refreshNexSelect(brEl);
+            if (typeof syncNexSelectUI === 'function') syncNexSelectUI(brEl, true);
           }
         }).catch(() => {});
       }
@@ -41075,6 +41343,7 @@
             handleSignOut();
           } else if (event.newValue && event.newValue !== state.token) {
             state.token = event.newValue;
+            state.tokenExpiresAt = getTokenExpiry(event.newValue) || 0;
           }
         }
       });
@@ -41169,6 +41438,7 @@
 
       try {
         let activeToken = storedToken;
+        let refreshTransientFailed = false;
 
         // Proactive token check (BUG-066): If stored token is expired or within 30s of expiry, refresh before calling /v1/auth/me
         if (storedRefreshToken || hasDesktopRefresh) {
@@ -41182,14 +41452,16 @@
               if (coldBootTimer) clearTimeout(coldBootTimer);
               await clearExpiredSessionAndShowLogin(getRouteFromLocation());
               return;
+            } else if (!activeToken || (exp && Date.now() >= exp)) {
+              refreshTransientFailed = true;
             }
           }
         }
 
         let res = null;
-        if (activeToken) {
+        if (activeToken && !refreshTransientFailed) {
           const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 12000); // 12s timeout for cold starts
+          const timeoutId = setTimeout(() => controller.abort(), 35000); // 35s timeout for Render cold starts
 
           try {
             res = await fetch(`${state.apiBaseUrl}/v1/auth/me`, {
@@ -41201,7 +41473,7 @@
             });
           } catch (fetchErr) {
             if (fetchErr.name === 'AbortError') {
-              console.warn('GET /v1/auth/me timed out after 12s (server cold start)');
+              console.warn('GET /v1/auth/me timed out after 35s (server cold start)');
             } else {
               throw fetchErr;
             }
@@ -41235,6 +41507,7 @@
           window._appPerf.mark('session_verified');
           setAppInitPhase(APP_INIT_STATES.LOADING_TENANT_CONTEXT, 'Loading tenant context...');
           state.token = activeToken;
+          state.tokenExpiresAt = getTokenExpiry(activeToken) || state.tokenExpiresAt || 0;
           state.user = data.user;
           state.fullName = data.user.fullName || data.user.email;
           state.userEmail = data.user.email;
@@ -41247,11 +41520,7 @@
           const userNameEl = document.getElementById('topbarUserName');
           if (userNameEl) userNameEl.innerText = state.fullName;
 
-          const syncStatusEl = document.getElementById('topbarSyncStatus');
-          if (syncStatusEl) {
-            syncStatusEl.innerText = '● Connected';
-            syncStatusEl.className = 'badge-pill badge-green';
-          }
+          setTopbarSyncIndicator(realtimeEventSource && realtimeEventSource.readyState === 1 ? 'live' : 'connected');
 
           state.isInitializing = false;
           state._isInitRunning = false;
@@ -41297,8 +41566,10 @@
           const locRoute = getRouteFromLocation() || bootRequestedRoute;
           const candidateRoute = state.pendingTargetView || locRoute;
           const needAdminRoute = candidateRoute === 'platform-admin' && state.user?.isPlatformAdmin === true && state.activeView !== 'platform-admin';
-          // Re-render if initial fast-path was skipped, landing on a guest auth view, admin route changed, or saved branch context shifted after boot sync
-          if (!hasCachedMembership || GUEST_ONLY_AUTH_VIEWS.includes(state.activeView) || needAdminRoute || branchContextShifted) {
+          const mainEl = document.getElementById('mainContainer');
+          const fastPathHadError = Boolean(mainEl && (mainEl.querySelector('[data-view-error], #viewRefreshErrorBanner') || (mainEl.innerHTML || '').includes('Failed to load ')));
+          // Re-render if initial fast-path was skipped, failed before refresh finished, landing on a guest auth view, admin route changed, or saved branch context shifted after boot sync
+          if (!hasCachedMembership || fastPathHadError || GUEST_ONLY_AUTH_VIEWS.includes(state.activeView) || needAdminRoute || branchContextShifted) {
             const targetRoute = resolveAuthenticatedTargetRoute(candidateRoute);
             state.pendingTargetView = null;
             if (!AUTH_VIEWS.includes(targetRoute)) {
@@ -41325,11 +41596,7 @@
         state.isInitializing = false;
         state._isInitRunning = false;
         state.token = activeToken || storedToken;
-        const statusEl = document.getElementById('topbarSyncStatus');
-        if (statusEl) {
-          statusEl.innerText = '● Server Reconnecting...';
-          statusEl.className = 'badge-pill badge-yellow';
-        }
+        setTopbarSyncIndicator(isDeviceOffline() ? 'offline' : 'reconnecting', isDeviceOffline() ? null : '● Server Reconnecting...');
         showToast('Connecting to server... Your session is preserved.', 'warning');
 
         if (!hasCachedMembership) {
@@ -41363,12 +41630,8 @@
         // Network offline / connection failed: PRESERVE SESSION!
         state.isInitializing = false;
         state._isInitRunning = false;
-        state.token = storedToken;
-        const statusEl = document.getElementById('topbarSyncStatus');
-        if (statusEl) {
-          statusEl.innerText = '● Offline / Disconnected';
-          statusEl.className = 'badge-pill badge-red';
-        }
+        state.token = state.token || storedToken;
+        setTopbarSyncIndicator('offline', '● Offline / Disconnected');
         showToast('Network offline. Your session is preserved.', 'info');
 
         if (!hasCachedMembership) {
@@ -46070,6 +46333,31 @@
     let lastAppActivityAt = Date.now();
     let resumeRecoveryPromise = null;
 
+    function markUserActivity() {
+      const now = Date.now();
+      if (now - lastAppActivityAt > 1000) {
+        lastAppActivityAt = now;
+      }
+    }
+
+    if (typeof document !== 'undefined') {
+      ['pointerdown', 'keydown', 'input', 'change'].forEach((evt) => {
+        document.addEventListener(evt, markUserActivity, { passive: true, capture: true });
+      });
+    }
+
+    function hasActiveInteractiveOverlayOrEdit() {
+      if (document.getElementById('modalContainer')?.classList.contains('active')) return true;
+      if (document.getElementById('reportDrilldownModalOverlay')?.classList.contains('active')) return true;
+      if (document.getElementById('nexDialogOverlay')?.style.display === 'flex') return true;
+      if (document.querySelector('.nex-select-menu, .async-picker-results[style*="block"]')) return true;
+      const ae = document.activeElement;
+      if (ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName) && document.getElementById('mainContainer')?.contains(ae)) {
+        return true;
+      }
+      return false;
+    }
+
     async function resumeFromInactivityIfNeeded(triggerSource = 'visibility') {
       const now = Date.now();
       const idleMs = now - lastAppActivityAt;
@@ -46080,6 +46368,10 @@
         : (typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('nexstock_refresh_token')));
       if (!state.token && !hasRefreshToken) return;
       if (state.isInitializing || state._isInitRunning) return;
+      if (isDeviceOffline()) {
+        if (state.tenantId) setTopbarSyncIndicator('offline');
+        return;
+      }
 
       const exp = state.tokenExpiresAt || (state.token ? getTokenExpiry(state.token) : null);
       const isExpiringSoon = !state.token || (exp && now + 60000 >= exp);
@@ -46096,48 +46388,36 @@
 
       resumeRecoveryPromise = (async () => {
         try {
-          const rawBase = (state.apiBaseUrl && typeof state.apiBaseUrl === 'string' && state.apiBaseUrl.trim() !== '')
-            ? state.apiBaseUrl.trim()
-            : resolveApiBaseUrl();
-          const baseUrl = rawBase.replace(/\/+$/, '');
-
-          // Warm cloud backend silently before protected calls
-          const healthCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          const healthTimer = healthCtrl ? setTimeout(() => healthCtrl.abort(), 5000) : null;
-          try {
-            await fetch(`${baseUrl}/v1/health/live`, {
-              method: 'GET',
-              cache: 'no-store',
-              ...(healthCtrl ? { signal: healthCtrl.signal } : {})
-            });
-          } catch {} finally {
-            if (healthTimer) clearTimeout(healthTimer);
-          }
-
+          let refreshOutcome = null;
           if (isExpiringSoon && hasRefreshToken) {
-            const refreshed = await refreshAccessToken();
-            if (refreshed === false && state.currentView !== 'signin' && typeof handleSignOut === 'function') {
+            setTopbarSyncIndicator('reconnecting');
+            refreshOutcome = await refreshAccessToken();
+            if (refreshOutcome === false && !isAuthScreenActive() && typeof handleSignOut === 'function') {
               handleSignOut();
               return;
             }
           }
 
-          if (state.tenantId && state.token && typeof initRealtimeSync === 'function') {
+          if (state.tenantId && state.token && refreshOutcome !== null && typeof initRealtimeSync === 'function') {
             initRealtimeSync();
           }
 
-          const modalOpen = Boolean(document.getElementById('modalContainer')?.classList.contains('active'));
-          if (
-            isLongIdle &&
+          const mainEl = document.getElementById('mainContainer');
+          const viewCurrentlyFailed = Boolean(mainEl && (mainEl.querySelector('[data-view-error], #viewRefreshErrorBanner') || (mainEl.innerHTML || '').includes('Failed to load ')));
+          const canBackgroundRefresh =
+            (isLongIdle || viewCurrentlyFailed) &&
+            refreshOutcome !== false &&
+            !(isExpiringSoon && refreshOutcome === null) &&
             state.tenantId &&
             state.token &&
             state.activeView &&
             !AUTH_VIEWS.includes(state.activeView) &&
             !state.isSubmittingCheckout &&
-            !modalOpen &&
-            typeof renderView === 'function'
-          ) {
-            renderView(state.activeView, { backgroundRefresh: true });
+            (!hasActiveInteractiveOverlayOrEdit() || viewCurrentlyFailed) &&
+            typeof renderView === 'function';
+
+          if (canBackgroundRefresh) {
+            renderView(state.activeView, { backgroundRefresh: !viewCurrentlyFailed, forceRefresh: viewCurrentlyFailed });
           }
         } finally {
           resumeRecoveryPromise = null;
