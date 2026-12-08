@@ -1761,19 +1761,21 @@ export async function resolveHybridBarcode(
   trx: TenantTransactionContext,
   input: ResolveBarcodeRequest,
 ): Promise<ResolveBarcodeResponse> {
-  await assertAuthorized(trx, {
-    permission: 'cat:product:read',
-    ...(input.warehouseId ? { warehouseId: input.warehouseId } : {}),
-  });
+  const [, baseCurrency, pricingSettingsRow] = await Promise.all([
+    assertAuthorized(trx, {
+      permission: 'cat:product:read',
+      ...(input.warehouseId ? { warehouseId: input.warehouseId } : {}),
+    }),
+    getTenantBaseCurrency(trx),
+    trx.db
+      .selectFrom('pricing_settings')
+      .select(['batch_pricing_fallback_policy', 'default_batch_allocation_policy'])
+      .where('tenant_id', '=', trx.tenantId)
+      .executeTakeFirst(),
+  ]);
 
-  const baseCurrency = await getTenantBaseCurrency(trx);
   const gs1 = parseGs1Barcode(input.rawBarcode);
   const normalizedBarcode = input.rawBarcode.trim();
-  const pricingSettingsRow = await trx.db
-    .selectFrom('pricing_settings')
-    .select(['batch_pricing_fallback_policy', 'default_batch_allocation_policy'])
-    .where('tenant_id', '=', trx.tenantId)
-    .executeTakeFirst();
 
   const tenantFallbackPolicy =
     (pricingSettingsRow?.batch_pricing_fallback_policy as
@@ -1906,6 +1908,8 @@ export async function resolveHybridBarcode(
       sku: string;
       name: string;
       base_uom: string;
+      purchase_uom?: string | null;
+      purchase_cost?: string | null;
       tracking_mode: string;
       track_inventory?: boolean;
       product_qty_mode?: string | null;
@@ -1921,6 +1925,15 @@ export async function resolveHybridBarcode(
       sku: prod.sku,
       name: prod.name,
       baseUom: prod.base_uom,
+      ...(prod.purchase_uom ? { purchaseUom: prod.purchase_uom } : {}),
+      ...(prod.purchase_cost != null
+        ? {
+            purchaseCost: Money.fromDecimalString(
+              String(prod.purchase_cost),
+              baseCurrency,
+            ).toDecimalString(),
+          }
+        : {}),
       trackingMode: prod.tracking_mode as 'NONE' | 'BATCH' | 'BATCH_EXPIRY' | 'SERIAL',
       trackInventory: prod.track_inventory !== false,
       productQtyMode: (prod.product_qty_mode ?? 'STANDARD') as 'STANDARD' | 'VARIABLE',

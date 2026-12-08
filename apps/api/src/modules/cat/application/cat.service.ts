@@ -1803,6 +1803,19 @@ export async function createProduct(
     payload: { productId, sku, name, originBranchId: targetBranchId },
   });
 
+  realtimeEventHub.publish({
+    tenantId: trx.tenantId,
+    branchId: targetBranchId,
+    eventType: 'PRODUCT_CHANGED',
+    data: {
+      productId,
+      action: 'CREATED',
+      sku,
+      name,
+      status: 'ACTIVE',
+    },
+  });
+
   const inserted = await trx.db
     .selectFrom('products')
     .selectAll()
@@ -2789,6 +2802,19 @@ export async function updateProduct(
     .where('id', '=', productId)
     .executeTakeFirstOrThrow();
 
+  realtimeEventHub.publish({
+    tenantId: trx.tenantId,
+    branchId: targetBranchId,
+    eventType: 'PRODUCT_CHANGED',
+    data: {
+      productId,
+      action: 'UPDATED',
+      sku: updated.sku,
+      name: updated.name,
+      status: updated.status,
+    },
+  });
+
   return hydrateProductDetails(trx, updated, targetBranchId);
 }
 
@@ -2917,6 +2943,20 @@ export async function archiveProduct(
     .where('id', '=', productId)
     .executeTakeFirstOrThrow();
 
+  realtimeEventHub.publish({
+    tenantId: trx.tenantId,
+    branchId: targetBranchId,
+    eventType: 'PRODUCT_CHANGED',
+    data: {
+      productId,
+      action: 'ARCHIVED',
+      sku: updated.sku,
+      name: updated.name,
+      status: shouldArchiveBranchOnly ? 'ARCHIVED' : updated.status,
+      branchScopedOnly: shouldArchiveBranchOnly,
+    },
+  });
+
   return hydrateProductDetails(trx, updated, targetBranchId);
 }
 
@@ -3022,6 +3062,19 @@ export async function restoreProduct(
     .where('tenant_id', '=', trx.tenantId)
     .where('id', '=', productId)
     .executeTakeFirstOrThrow();
+
+  realtimeEventHub.publish({
+    tenantId: trx.tenantId,
+    branchId: targetBranchId,
+    eventType: 'PRODUCT_CHANGED',
+    data: {
+      productId,
+      action: 'RESTORED',
+      sku: updated.sku,
+      name: updated.name,
+      status: updated.status,
+    },
+  });
 
   return hydrateProductDetails(trx, updated, targetBranchId);
 }

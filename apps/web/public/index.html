@@ -1425,9 +1425,16 @@
     }
     .barcode-add-grid {
       display: grid;
-      grid-template-columns: minmax(150px, 1.4fr) 120px 110px minmax(160px, 1.5fr) 140px auto;
-      gap: 8px;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
       align-items: end;
+    }
+    .barcode-add-grid > * {
+      min-width: 0;
+    }
+    .barcode-add-grid #btnAddBarcodeConfirm {
+      width: 100%;
+      justify-content: center;
     }
     .barcode-mapping-card {
       display: flex;
@@ -5784,7 +5791,10 @@
       const isAuthBypass = normalizedEndpoint.startsWith('/v1/auth/login') ||
         normalizedEndpoint.startsWith('/v1/auth/signup') ||
         normalizedEndpoint.startsWith('/v1/auth/recover') ||
-        normalizedEndpoint.startsWith('/v1/auth/refresh');
+        normalizedEndpoint.startsWith('/v1/auth/refresh') ||
+        normalizedEndpoint.startsWith('/v1/auth/invitations/validate') ||
+        normalizedEndpoint.startsWith('/v1/auth/invitations/accept') ||
+        normalizedEndpoint.startsWith('/v1/legal/');
 
       // Deduplicate identical concurrent GET requests within the same session, tenant, and active branch scope
       const dedupeKey = (method === 'GET' && !options._retried)
@@ -5990,6 +6000,7 @@
           }
           if (err && err.name === 'AbortError') {
             const timeoutErr = new Error('Request timed out. The server is taking longer than expected to respond.');
+            timeoutErr.isTimeout = true;
             if (!options.silent) {
               showToast(timeoutErr.message, 'error');
               timeoutErr._toastShown = true;
@@ -7528,7 +7539,7 @@
             }
           };
 
-          ['STOCK_CHANGED', 'PRICE_CHANGED', 'CREDIT_ACCOUNT_CHANGED', 'NOTIFICATION_CREATED'].forEach(evType => {
+          ['STOCK_CHANGED', 'PRICE_CHANGED', 'PRODUCT_CHANGED', 'CREDIT_ACCOUNT_CHANGED', 'NOTIFICATION_CREATED'].forEach(evType => {
             realtimeEventSource.addEventListener(evType, (e) => {
               try {
                 const eventPayload = JSON.parse(e.data);
@@ -7617,6 +7628,97 @@
       processedRealtimeEventIds.clear();
     }
 
+    function getSelectableCatalogProducts(includeProductId = null) {
+      const source = (Array.isArray(window._productsCache) && window._productsCache.length > 0)
+        ? window._productsCache
+        : (state.cachedProducts || []);
+      return source.filter(p =>
+        p && ((p.isActive !== false && p.status !== 'ARCHIVED') || (includeProductId && p.id === includeProductId))
+      );
+    }
+
+    async function refreshPosProductCatalog() {
+      if (!state.warehouseId) return;
+      try {
+        const productsRes = await apiFetch(`/v1/pos/products/search?warehouseId=${encodeURIComponent(state.warehouseId)}&limit=100`, { silent: true }).catch(() => null);
+        if (!productsRes) return;
+        const products = Array.isArray(productsRes) ? productsRes : (productsRes?.data || productsRes?.items || []);
+        state.posCachedProducts = products;
+        state.posCatalogWarehouseId = state.warehouseId;
+        state.posProductsMap = new Map();
+        for (const p of products) {
+          if (p.id) state.posProductsMap.set(p.id, p);
+          if (p.sku) state.posProductsMap.set(p.sku.toLowerCase(), p);
+          if (p.primaryBarcode) state.posProductsMap.set(p.primaryBarcode.toLowerCase(), p);
+          if (Array.isArray(p.barcodes)) {
+            for (const b of p.barcodes) {
+              const bcStr = typeof b === 'string' ? b : b?.barcode;
+              if (bcStr) state.posProductsMap.set(String(bcStr).toLowerCase(), p);
+            }
+          }
+        }
+        if ((state.activeView === 'pos-checkout' || state.activeView === 'pos') && typeof renderPosProductSections === 'function') {
+          renderPosProductSections();
+        }
+      } catch {}
+    }
+
+    function invalidateProductCatalogCaches(action = 'updated', productData = null, shouldBroadcast = true) {
+      const normAction = String(action || 'updated').toLowerCase();
+      window._productsCache = null;
+      state.posCachedProducts = null;
+      state.posCatalogWarehouseId = null;
+      if (state.posProductsMap instanceof Map) {
+        state.posProductsMap.clear();
+      }
+      if (Array.isArray(state.cachedProducts) && productData && productData.id) {
+        if (normAction === 'archived') {
+          const existing = state.cachedProducts.find(x => x.id === productData.id);
+          if (existing) {
+            existing.status = 'ARCHIVED';
+            existing.isActive = false;
+          }
+        } else if (normAction === 'restored') {
+          const existing = state.cachedProducts.find(x => x.id === productData.id);
+          if (existing) {
+            existing.status = 'ACTIVE';
+            existing.isActive = true;
+            existing.archivedAt = null;
+          }
+        } else {
+          const idx = state.cachedProducts.findIndex(x => x.id === productData.id);
+          if (idx >= 0) {
+            state.cachedProducts[idx] = { ...state.cachedProducts[idx], ...productData };
+          } else {
+            state.cachedProducts = [productData, ...state.cachedProducts];
+          }
+        }
+      }
+      invalidateTenantViewCacheKeys([
+        'dashboard',
+        'products',
+        'pos-checkout',
+        'pos',
+        'purchasing',
+        'inventory',
+        'transfers',
+        'batches',
+        'pricing',
+        'smart-pricing',
+        'expiry-alerts'
+      ]);
+      if (shouldBroadcast && realtimeBroadcastChannel) {
+        try {
+          realtimeBroadcastChannel.postMessage({
+            type: 'REALTIME_EVENT',
+            eventType: 'PRODUCT_CHANGED',
+            data: { action, productId: productData?.id || null, product: productData || null, status: productData?.status || null },
+            id: `local-prod-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+          });
+        } catch {}
+      }
+    }
+
     function handleRealtimeEvent(type, data, eventId = null) {
       if (!data) return;
       if (eventId && processedRealtimeEventIds.has(eventId)) return;
@@ -7644,17 +7746,44 @@
 
           for (const line of eventLines) {
             const prod = state.posCachedProducts.find(p => p.id === line.productId);
-            if (!prod) continue;
-            if (line.balanceAfter != null && line.balanceAfter !== '') {
-              // Authoritative absolute balance — strictly idempotent across self-tab & multi-tab
-              prod.availableQuantity = String(Math.max(0, parseFloat(line.balanceAfter)));
-              hasUpdated = true;
-            } else if (!isSelfSale && line.qtyDelta != null && line.qtyDelta !== '' && prod.availableQuantity != null) {
-              // Signed delta in base UOM when only delta is available from another session
-              const signedDelta = parseFloat(line.qtyDelta);
-              if (Number.isFinite(signedDelta)) {
-                prod.availableQuantity = String(Math.max(0, parseFloat(prod.availableQuantity) + signedDelta));
+            if (prod) {
+              if (line.balanceAfter != null && line.balanceAfter !== '') {
+                prod.availableQuantity = String(Math.max(0, parseFloat(line.balanceAfter)));
                 hasUpdated = true;
+              } else if (!isSelfSale && line.qtyDelta != null && line.qtyDelta !== '' && prod.availableQuantity != null) {
+                const signedDelta = parseFloat(line.qtyDelta);
+                if (Number.isFinite(signedDelta)) {
+                  prod.availableQuantity = String(Math.max(0, parseFloat(prod.availableQuantity) + signedDelta));
+                  hasUpdated = true;
+                }
+              }
+            }
+            if (line.batchId && state.posBatchesByProductId instanceof Map) {
+              const bList = state.posBatchesByProductId.get(line.productId);
+              if (Array.isArray(bList)) {
+                const bIdx = bList.findIndex(b => b.batchId === line.batchId);
+                if (bIdx >= 0) {
+                  let newAvail = null;
+                  if (line.batchAvailableAfter != null && line.batchAvailableAfter !== '') {
+                    newAvail = Math.max(0, parseFloat(line.batchAvailableAfter));
+                  } else if (!isSelfSale && line.qtyDelta != null) {
+                    const signedDelta = parseFloat(line.qtyDelta);
+                    if (Number.isFinite(signedDelta)) {
+                      newAvail = Math.max(0, (parseFloat(bList[bIdx].availableQty || '0') || 0) + signedDelta);
+                    }
+                  }
+                  if (newAvail !== null) {
+                    if (newAvail <= 1e-9) {
+                      const removed = bList.splice(bIdx, 1)[0];
+                      if (removed?.internalBarcode && state.posBatchBarcodeMap instanceof Map) {
+                        state.posBatchBarcodeMap.delete(String(removed.internalBarcode).toLowerCase());
+                      }
+                    } else {
+                      bList[bIdx].availableQty = String(newAvail);
+                    }
+                    hasUpdated = true;
+                  }
+                }
               }
             }
           }
@@ -7692,6 +7821,15 @@
         }
         if (state.activeView === 'pricing' && typeof renderSmartPricingView === 'function') {
           renderSmartPricingView();
+        }
+      } else if (type === 'PRODUCT_CHANGED') {
+        invalidateProductCatalogCaches(data?.action || 'updated', data, false);
+        if (state.activeView === 'products' && typeof renderProductsView === 'function') {
+          renderProductsView();
+        } else if ((state.activeView === 'pos-checkout' || state.activeView === 'pos') && typeof refreshPosProductCatalog === 'function') {
+          refreshPosProductCatalog();
+        } else if (state.activeView === 'purchasing' && typeof ensurePurchasingLookups === 'function') {
+          ensurePurchasingLookups(true);
         }
       } else if (type === 'CREDIT_ACCOUNT_CHANGED') {
         if (state.activeView === 'credit-accounts' && typeof renderCreditAccountsView === 'function') {
@@ -11542,7 +11680,7 @@
       const idempotencyKey = crypto.randomUUID();
 
       try {
-        await apiFetch('/v1/products', {
+        const created = await apiFetch('/v1/products', {
           method: 'POST',
           headers: {
             'idempotency-key': idempotencyKey
@@ -11561,9 +11699,9 @@
           })
         });
 
+        invalidateProductCatalogCaches('created', created);
         showToast(`Product ${sku} created successfully`, 'success');
         closeModal();
-        state.posCachedProducts = null;
         await renderProductsView();
       } catch (err) {
         // error toast already shown
@@ -11603,6 +11741,7 @@
         if (Array.isArray(state.posCachedProducts)) {
           state.posCachedProducts = state.posCachedProducts.filter(x => x.id !== id);
         }
+        invalidateProductCatalogCaches('archived', updated || { id });
         setViewCache('products', { products: state.cachedProducts, categories: state.cachedCategories });
 
         const container = document.getElementById('mainContainer');
@@ -11651,6 +11790,7 @@
         } else if (updated && updated.id) {
           state.cachedProducts = [updated, ...(state.cachedProducts || [])];
         }
+        invalidateProductCatalogCaches('restored', updated || { id });
         setViewCache('products', { products: state.cachedProducts, categories: state.cachedCategories });
 
         const container = document.getElementById('mainContainer');
@@ -11879,6 +12019,7 @@
           posP.categoryName = matchedCat ? matchedCat.name : null;
         }
 
+        invalidateProductCatalogCaches('updated', updatedProd || { id: productId, name, sku, categoryId, ...uomPayload });
         showToast(`Product "${name}" updated successfully`, 'success');
         closeModal();
         await renderProductsView();
@@ -12004,9 +12145,9 @@
             reason
           })
         });
+        invalidateProductCatalogCaches('updated', res.product);
         showToast(`Product rebased to ${res.product.baseUom} (${res.rebasedBatchesCount} batches updated)`, 'success');
         closeModal();
-        state.posCatalogWarehouseId = null;
         renderProductsView();
       } catch (err) {
       } finally {
@@ -12618,20 +12759,34 @@
     // =========================================================================
     // 4B. PURCHASING (PO / GRN / SUPPLIER RETURNS) VIEW (UOM-04)
     // =========================================================================
-    async function ensurePurchasingLookups() {
-      const [prodsRes, suppsRes] = await Promise.all([
-        (window._productsCache && window._productsCache.length > 0)
-          ? Promise.resolve({ data: window._productsCache })
-          : apiFetch('/v1/products?limit=100', { silent: true }).catch(() => ({ data: [] })),
-        (state.cachedSuppliers && state.cachedSuppliers.length > 0)
+    async function fetchAllCatalogProductsForLookup() {
+      const collected = [];
+      let cursor = null;
+      for (let page = 0; page < 5; page += 1) {
+        const qs = `limit=200&sortBy=createdAt&sortDir=desc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+        const res = await apiFetch(`/v1/products?${qs}`, { silent: true }).catch(() => null);
+        if (!res) break;
+        const batch = Array.isArray(res) ? res : (res?.data || []);
+        collected.push(...batch);
+        cursor = res?.nextCursor || null;
+        if (!res?.hasMore || !cursor) break;
+      }
+      return collected;
+    }
+
+    async function ensurePurchasingLookups(forceRefresh = false) {
+      const hasCachedProds = !forceRefresh && Array.isArray(window._productsCache) && window._productsCache.length > 0;
+      const hasCachedSupps = !forceRefresh && Array.isArray(state.cachedSuppliers) && state.cachedSuppliers.length > 0;
+      const [products, suppsRes] = await Promise.all([
+        hasCachedProds ? Promise.resolve(window._productsCache) : fetchAllCatalogProductsForLookup(),
+        hasCachedSupps
           ? Promise.resolve({ data: state.cachedSuppliers })
           : apiFetch('/v1/suppliers?limit=100', { silent: true }).catch(() => ({ data: [] }))
       ]);
-      const products = prodsRes?.data || (Array.isArray(prodsRes) ? prodsRes : []);
       const suppliers = suppsRes?.data || (Array.isArray(suppsRes) ? suppsRes : []);
-      if (products.length) window._productsCache = products;
+      if (Array.isArray(products) && products.length > 0) window._productsCache = products;
       if (suppliers.length) state.cachedSuppliers = suppliers;
-      return { products, suppliers };
+      return { products: getSelectableCatalogProducts(), suppliers };
     }
 
     async function renderPurchasingView(tabOverride) {
@@ -12918,7 +13073,7 @@
 
     function addPoLineRow() {
       const box = document.getElementById('poLinesContainer');
-      const prods = window._productsCache || [];
+      const prods = getSelectableCatalogProducts();
       if (!box || !prods.length) return;
       const itemIdx = box.querySelectorAll('.po-line-row').length + 1;
       const row = document.createElement('div');
@@ -12957,6 +13112,7 @@
     }
 
     async function openCreatePoModal() {
+      window._pendingGrnSubmission = null;
       const { products, suppliers } = await ensurePurchasingLookups();
       if (!suppliers.length) return showToast('Create at least one Supplier first', 'warning');
       if (!products.length) return showToast('Create at least one Product first', 'warning');
@@ -13103,7 +13259,7 @@
 
     function addGrnLineRow(prefill = null) {
       const box = document.getElementById('grnLinesContainer');
-      const prods = window._productsCache || [];
+      const prods = getSelectableCatalogProducts(prefill?.productId);
       if (!box || !prods.length) return;
       const row = document.createElement('div');
       row.className = 'grn-line-row';
@@ -13164,48 +13320,116 @@
       updateGrnRowPreview(row);
     }
 
+    let grnBarcodeScanInFlight = false;
     async function handleGrnBarcodeScan() {
+      if (grnBarcodeScanInFlight) return;
       const inp = document.getElementById('grnBarcodeScannerInput');
+      const scanBtn = document.getElementById('btnGrnScanAdd');
       const code = (inp?.value || '').trim();
-      if (!code) return;
+      if (!code) {
+        showToast('Enter or scan a product/GS1 barcode first', 'warning');
+        if (inp) inp.focus();
+        return;
+      }
+      grnBarcodeScanInFlight = true;
+      if (scanBtn) {
+        scanBtn.disabled = true;
+        scanBtn.textContent = 'Scanning...';
+      }
       try {
-        const res = await apiFetch('/v1/barcodes/resolve', {
-          method: 'POST',
-          silent: true,
-          body: JSON.stringify({
-            rawBarcode: code,
-            branchId: state.branchId || undefined,
-            warehouseId: state.warehouseId || undefined
-          })
-        });
+        let res = null;
+        if (!isDeviceOffline()) {
+          res = await apiFetch('/v1/barcodes/resolve', {
+            method: 'POST',
+            silent: true,
+            body: JSON.stringify({
+              rawBarcode: code,
+              branchId: state.branchId || undefined,
+              warehouseId: state.warehouseId || undefined
+            })
+          }).catch((err) => {
+            if (err && err.status && err.status !== 404) throw err;
+            return null;
+          });
+        }
+        if (!res || !res.product) {
+          const cleanLower = code.toLowerCase();
+          const localMatch = (state.posProductsMap && state.posProductsMap.get(cleanLower))
+            || (window._productsCache || []).find(p =>
+              String(p.primaryBarcode || '').toLowerCase() === cleanLower ||
+              String(p.sku || '').toLowerCase() === cleanLower ||
+              (Array.isArray(p.barcodes) && p.barcodes.some(b => String(typeof b === 'string' ? b : b?.barcode || '').toLowerCase() === cleanLower))
+            );
+          if (localMatch) {
+            res = { product: localMatch, gs1Parsed: { isGs1: false, batchNumber: null, expiryDate: null }, exactBatch: null };
+          }
+        }
         if (!res || !res.product) {
           showToast(`No product matched barcode "${code}"`, 'warning');
           return;
         }
-        const gs1 = res.gs1 || {};
-        addGrnLineRow({
-          productId: res.product.id,
-          receivedUom: res.product.purchaseUom || res.product.baseUom || 'PCS',
-          receivedQty: '1',
-          unitCost: parseFloat(res.product.purchaseCost || '0').toFixed(2),
-          batchNumber: gs1.batchNumber || '',
-          expiryDate: gs1.expiryDate || '',
-          sellingPrice: res.effectiveUnitPrice ? parseFloat(res.effectiveUnitPrice).toFixed(2) : '',
-          fromGs1: Boolean(gs1.batchNumber)
-        });
-        if (inp) inp.value = '';
+        window._productsCache = window._productsCache || [];
+        const existingIdx = window._productsCache.findIndex(p => p.id === res.product.id);
+        if (existingIdx >= 0) {
+          window._productsCache[existingIdx] = { ...window._productsCache[existingIdx], ...res.product };
+        } else {
+          window._productsCache.unshift(res.product);
+        }
+        const gs1 = res.gs1Parsed || res.gs1 || {};
+        const resolvedBatch = gs1.batchNumber || res.exactBatch?.batchNumber || '';
+        const resolvedExpiry = gs1.expiryDate || (res.exactBatch?.expiryDate ? String(res.exactBatch.expiryDate).slice(0, 10) : '');
+        const resolvedSell = res.effectiveUnitPrice
+          ? parseFloat(res.effectiveUnitPrice).toFixed(2)
+          : (res.product.sellingPrice ? parseFloat(res.product.sellingPrice).toFixed(2) : '');
+        const resolvedCost = parseFloat(res.product.purchaseCost || '0').toFixed(2);
+        const box = document.getElementById('grnLinesContainer');
+        const rows = box ? Array.from(box.querySelectorAll('.grn-line-row')) : [];
+        const matchingEmptyBatchRow = rows.find(r =>
+          !r.dataset.poLineId &&
+          r.querySelector('.grn-line-prod')?.value === res.product.id &&
+          (r.querySelector('.grn-line-batch')?.value || '').trim() === resolvedBatch
+        );
+        if (matchingEmptyBatchRow) {
+          const qtyEl = matchingEmptyBatchRow.querySelector('.grn-line-qty');
+          if (qtyEl) {
+            qtyEl.value = formatQty((parseFloat(qtyEl.value || '0') || 0) + 1);
+            updateGrnRowPreview(matchingEmptyBatchRow);
+          }
+        } else {
+          addGrnLineRow({
+            productId: res.product.id,
+            receivedUom: res.product.purchaseUom || res.product.baseUom || 'PCS',
+            receivedQty: '1',
+            unitCost: resolvedCost,
+            batchNumber: resolvedBatch,
+            expiryDate: resolvedExpiry,
+            sellingPrice: resolvedSell,
+            fromGs1: Boolean(gs1.batchNumber)
+          });
+        }
+        if (inp) {
+          inp.value = '';
+          inp.focus();
+        }
         showToast(
-          gs1.batchNumber
-            ? `Added ${res.product.name} (GS1 Lot: ${gs1.batchNumber})`
+          resolvedBatch
+            ? `Added ${res.product.name} (Lot: ${resolvedBatch}${resolvedExpiry ? `, Exp: ${resolvedExpiry}` : ''})`
             : `Added ${res.product.name} — enter Batch # & Selling Price`,
           'success'
         );
       } catch (err) {
         showToast(err?.message || 'Barcode lookup failed', 'error');
+      } finally {
+        grnBarcodeScanInFlight = false;
+        if (scanBtn) {
+          scanBtn.disabled = false;
+          scanBtn.textContent = 'Scan Add';
+        }
       }
     }
 
     async function openReceiveGrnModal(poId = null) {
+      window._pendingGrnSubmission = null;
       const { products, suppliers } = await ensurePurchasingLookups();
       if (!suppliers.length || !products.length) return showToast('Create Supplier and Product first', 'warning');
       const pos = state.cachedPurchaseOrders || [];
@@ -13217,8 +13441,8 @@
         bodyHtml: `
           <input type="hidden" id="grnPoId" value="${linkedPo ? escapeHtml(linkedPo.id) : ''}">
           <div style="display: flex; gap: 8px; margin-bottom: 12px; align-items: center;">
-            <input type="text" class="form-input" id="grnBarcodeScannerInput" placeholder="Scan Manufacturer EAN-13 / GS1-128 Lot+Exp barcode + Enter..." onkeydown="if(event.key==='Enter'){event.preventDefault();handleGrnBarcodeScan();}" style="flex: 1;">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="handleGrnBarcodeScan()">Scan Add</button>
+            <input type="text" class="form-input" id="grnBarcodeScannerInput" placeholder="Scan Manufacturer EAN-13 / GS1-128 Lot+Exp barcode + Enter..." onkeydown="if(event.key==='Enter'){event.preventDefault();event.stopPropagation();handleGrnBarcodeScan();}" style="flex: 1;">
+            <button type="button" id="btnGrnScanAdd" class="btn btn-secondary btn-sm" onclick="handleGrnBarcodeScan()">Scan Add</button>
           </div>
           <div class="modal-grid-2">
             <div class="form-group">
@@ -13451,29 +13675,36 @@
         });
       }
       const btn = document.getElementById('btnSubmitGrn');
-      if (btn) { btn.disabled = true; btn.textContent = 'Posting...'; }
+      if (btn && btn.disabled) return;
+      if (btn) { btn.disabled = true; btn.textContent = 'Posting & Updating Stock...'; }
       const poId = document.getElementById('grnPoId')?.value || null;
       const supplierId = document.getElementById('grnSupplierId')?.value;
       const notes = document.getElementById('grnNotes')?.value.trim() || null;
 
-      window._pendingGrnSubmission = { poId, supplierId, notes, lines };
+      const requestBody = {
+        ...(poId ? { purchaseOrderId: poId } : {}),
+        supplierId,
+        branchId: state.branchId,
+        warehouseId: state.warehouseId,
+        notes,
+        lotConflictPolicy,
+        ...(overrideReason ? { conflictOverrideReason: overrideReason } : {}),
+        lines
+      };
+      const payloadSig = JSON.stringify(requestBody);
+      const idempotencyKey = (window._pendingGrnSubmission && window._pendingGrnSubmission.payloadSig === payloadSig && window._pendingGrnSubmission.idempotencyKey)
+        ? window._pendingGrnSubmission.idempotencyKey
+        : crypto.randomUUID();
+      window._pendingGrnSubmission = { poId, supplierId, notes, lines, idempotencyKey, payloadSig };
 
-      try {
-        const grn = await apiFetch('/v1/goods-receipts', {
-          method: 'POST',
-          headers: { 'idempotency-key': crypto.randomUUID() },
-          body: JSON.stringify({
-            ...(poId ? { purchaseOrderId: poId } : {}),
-            supplierId,
-            branchId: state.branchId,
-            warehouseId: state.warehouseId,
-            notes,
-            lotConflictPolicy,
-            ...(overrideReason ? { conflictOverrideReason: overrideReason } : {}),
-            lines
-          })
-        });
-        showToast('Goods Receipt posted & warehouse inventory updated', 'success');
+      const finishGrnSuccess = async (grn, customToast = null) => {
+        window._pendingGrnSubmission = null;
+        window._productsCache = null;
+        state.posCachedProducts = null;
+        state.posBatchesByProductId = new Map();
+        state.cachedBatches = null;
+        invalidateTenantViewCacheKeys(['purchasing', 'batches', 'balances', 'movements', 'pos-checkout', 'dashboard']);
+        showToast(customToast || 'Goods Receipt posted & warehouse inventory updated', 'success');
         closeModal();
         const batchLine = (grn?.lines || []).find(l => l.batchId);
         if ((grn?.pricingRecommendations || []).length > 0) {
@@ -13482,8 +13713,20 @@
           openBatchLabelPrintModal(batchLine.batchId);
         }
         await renderPurchasingView('grn');
+      };
+
+      try {
+        const grn = await apiFetch('/v1/goods-receipts', {
+          method: 'POST',
+          timeoutMs: 45000,
+          silent: true,
+          headers: { 'idempotency-key': idempotencyKey },
+          body: JSON.stringify(requestBody)
+        });
+        await finishGrnSuccess(grn);
       } catch (err) {
-        if (err && (err.errorCode === 'INV_BATCH_LOT_CONFLICT' || String(err.message || '').includes('INV_BATCH_LOT_CONFLICT') || err.status === 409)) {
+        if (err && (err.errorCode === 'INV_BATCH_LOT_CONFLICT' || String(err.message || '').includes('INV_BATCH_LOT_CONFLICT'))) {
+          window._pendingGrnSubmission.idempotencyKey = null;
           openModal({
             title: 'Batch Lot Conflict Detected',
             maxWidth: '520px',
@@ -13505,7 +13748,63 @@
             `,
             footerHtml: `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>`
           });
+          return;
         }
+        if (err && (err.errorCode === 'PUR_ORDER_NOT_RECEIVABLE' || String(err.message || '').toUpperCase().includes('RECEIVED'))) {
+          window._pendingGrnSubmission = null;
+          invalidateTenantViewCacheKeys(['purchasing']);
+          showToast(err.message || 'Purchase Order is already RECEIVED — refreshing status.', 'info');
+          closeModal();
+          await renderPurchasingView('grn');
+          return;
+        }
+        if (err && (err.isTimeout || err.status === 0 || err.status >= 500 || err.errorCode === 'ERR_IDEMPOTENCY_IN_PROGRESS')) {
+          if (btn) btn.textContent = 'Verifying status...';
+          for (let check = 0; check < 2; check += 1) {
+            await new Promise(r => setTimeout(r, check === 0 ? 1200 : 2500));
+            try {
+              const replayGrn = await apiFetch('/v1/goods-receipts', {
+                method: 'POST',
+                timeoutMs: 12000,
+                silent: true,
+                headers: { 'idempotency-key': idempotencyKey },
+                body: JSON.stringify(requestBody)
+              });
+              if (replayGrn) {
+                await finishGrnSuccess(replayGrn, 'Goods Receipt confirmed on server — inventory updated');
+                return;
+              }
+            } catch (verifyErr) {
+              if (verifyErr && (verifyErr.errorCode === 'PUR_ORDER_NOT_RECEIVABLE' || String(verifyErr.message || '').toUpperCase().includes('RECEIVED'))) {
+                window._pendingGrnSubmission = null;
+                showToast('Purchase Order was already received on server — refreshing view.', 'success');
+                closeModal();
+                await renderPurchasingView('grn');
+                return;
+              }
+              if (verifyErr && verifyErr.errorCode !== 'ERR_IDEMPOTENCY_IN_PROGRESS' && !verifyErr.isTimeout && verifyErr.status > 0 && verifyErr.status < 500) {
+                showToast(verifyErr.message || 'GRN posting failed', 'error');
+                return;
+              }
+            }
+          }
+          if (poId) {
+            try {
+              const poCheck = await apiFetch('/v1/purchase-orders?limit=50', { silent: true });
+              const matchedPo = (poCheck?.data || []).find(p => p.id === poId);
+              if (matchedPo && matchedPo.status === 'RECEIVED') {
+                window._pendingGrnSubmission = null;
+                showToast(`Purchase Order ${matchedPo.poNumber || ''} confirmed RECEIVED on server`, 'success');
+                closeModal();
+                await renderPurchasingView('grn');
+                return;
+              }
+            } catch {}
+          }
+          showToast('Server is taking longer than expected. Click Post GRN again to safely verify or finish (duplicate entries are prevented).', 'warning');
+          return;
+        }
+        showToast(err?.message || 'Failed to post Goods Receipt', 'error');
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Post GRN to Stock'; }
       }
@@ -13540,6 +13839,12 @@
             lines: patchedLines
           })
         });
+        window._pendingGrnSubmission = null;
+        window._productsCache = null;
+        state.posCachedProducts = null;
+        state.posBatchesByProductId = new Map();
+        state.cachedBatches = null;
+        invalidateTenantViewCacheKeys(['purchasing', 'batches', 'balances', 'movements', 'pos-checkout', 'dashboard']);
         showToast('Goods Receipt posted after conflict resolution', 'success');
         closeModal();
         const batchLine = (grn?.lines || []).find(l => l.batchId);
@@ -13553,6 +13858,7 @@
     }
 
     async function openSupplierReturnModal() {
+      window._pendingGrnSubmission = null;
       const { products, suppliers } = await ensurePurchasingLookups();
       if (!suppliers.length || !products.length) return showToast('Create Supplier and Product first', 'warning');
       const firstProd = products[0];
@@ -15904,7 +16210,7 @@
           lineTotal: l.lineTotal || '0.0000',
         })),
         payments: found.payments || [{ paymentMethod: 'CASH', amount: found.totalPaid }],
-        notes: found.serverConfirmed ? 'Thank you for your business!' : 'SAVED LOCALLY — PENDING SERVER SYNC'
+        notes: found.serverConfirmed ? 'Thank you for your business!' : 'OFFLINE SALE'
       };
       cachedReceipts.set(invoiceId, receiptData);
       closeModal();
@@ -16069,7 +16375,16 @@
           }
         }
 
-        let activeShift = shiftRes;
+        let activeShift = null;
+        if (shiftStatusError || shiftRes === undefined) {
+          // Transient error or aborted fetch: preserve existing OPEN shift for the same branch/register instead of flipping to CLOSED
+          if (state.activeShift && state.activeShift.status === 'OPEN' && (!state.branchId || state.activeShift.branchId === state.branchId)) {
+            activeShift = state.activeShift;
+          }
+          if (shiftRes === undefined) shiftStatusError = true;
+        } else {
+          activeShift = shiftRes;
+        }
         const categories = Array.isArray(catRes) ? catRes : (catRes?.data || []);
         state.cachedCategories = categories;
 
@@ -16103,19 +16418,20 @@
           } catch {}
         }
 
-        // BUG-089: Only check generic /v1/pos/shifts/active fallback on initial auto-entry when NO register was explicitly selected.
-        // Never overwrite an explicitly selected idle register back to another register!
-        if (!activeShift && !shiftStatusError && !requestedRegisterId && !isRegisterSwitch && state.branchId && !isDeviceOffline()) {
+        if (!activeShift && !requestedRegisterId && !isRegisterSwitch && state.branchId && !isDeviceOffline()) {
           try {
             const userActiveShift = await apiFetch(`/v1/pos/shifts/active?branchId=${encodeURIComponent(state.branchId)}`, { silent: true });
             if (userActiveShift && userActiveShift.id) {
               activeShift = userActiveShift;
+              shiftStatusError = false;
               state.registerId = userActiveShift.registerId;
               const matchedReg = registers.find(r => r.id === userActiveShift.registerId);
               if (matchedReg) state.registerCode = matchedReg.code;
             }
-          } catch {
-            // No active user shift
+          } catch (fbErr) {
+            if (fbErr && fbErr.status !== 404 && fbErr.errorCode !== 'POS_NO_ACTIVE_SHIFT') {
+              shiftStatusError = true;
+            }
           }
         }
 
@@ -16142,7 +16458,7 @@
         }
 
         state.activeShift = activeShift;
-        state.shiftStatusError = isDeviceOffline() ? false : shiftStatusError;
+        state.shiftStatusError = isDeviceOffline() ? false : (shiftStatusError && !activeShift);
 
         state.posCachedProducts = products;
         state.posCatalogWarehouseId = state.warehouseId;
@@ -16167,6 +16483,7 @@
             : (Array.isArray(batchesRes) ? batchesRes : (batchesRes?.data || []));
           const todayIso = new Date().toISOString().slice(0, 10);
           const byProd = new Map();
+          const byBatchBarcode = new Map();
           for (const b of rawBatches) {
             if (!b || b.status !== 'ACTIVE' || b.expiryStatus === 'EXPIRED') continue;
             if (b.expiryDate && String(b.expiryDate).slice(0, 10) < todayIso) continue;
@@ -16174,18 +16491,25 @@
             const res = parseFloat(b.reservedQuantity || '0') || 0;
             const avail = Math.max(0, cur - res);
             if (avail <= 1e-9) continue;
-            const list = byProd.get(b.productId) || [];
-            list.push({
+            const batchEntry = {
               batchId: b.id,
+              productId: b.productId,
               batchNumber: b.batchNumber,
               internalBarcode: b.internalBarcode || null,
               expiryDate: b.expiryDate ? String(b.expiryDate).slice(0, 10) : null,
               receivedDate: b.receivedDate ? String(b.receivedDate).slice(0, 10) : '',
               availableQty: String(avail),
               sellingPrice: b.sellingPrice,
+              minSellingPrice: b.minSellingPrice || null,
+              maxDiscountPct: b.maxDiscountPct || null,
               priceSource: b.sellingPrice != null ? 'BATCH_EXPLICIT' : 'PRODUCT_FALLBACK'
-            });
+            };
+            const list = byProd.get(b.productId) || [];
+            list.push(batchEntry);
             byProd.set(b.productId, list);
+            if (b.internalBarcode) {
+              byBatchBarcode.set(String(b.internalBarcode).toLowerCase(), batchEntry);
+            }
           }
           for (const [prodId, list] of byProd.entries()) {
             const prod = state.posProductsMap.get(prodId);
@@ -16201,8 +16525,10 @@
             });
           }
           state.posBatchesByProductId = byProd;
-        } else if (!(state.posBatchesByProductId instanceof Map)) {
-          state.posBatchesByProductId = new Map();
+          state.posBatchBarcodeMap = byBatchBarcode;
+        } else {
+          if (!(state.posBatchesByProductId instanceof Map)) state.posBatchesByProductId = new Map();
+          if (!(state.posBatchBarcodeMap instanceof Map)) state.posBatchBarcodeMap = new Map();
         }
 
         const selectedCatId = state.posSelectedCategoryId || null;
@@ -16401,8 +16727,11 @@
             renderPosProductSections();
           });
           scannerInput.addEventListener('keydown', async (e) => {
+            if (e.repeat) return;
             if (e.key === 'Enter') {
               e.preventDefault();
+              e.stopPropagation();
+              if (typeof hardwareBarcodeBuffer !== 'undefined') hardwareBarcodeBuffer = '';
               const query = scannerInput.value.trim();
               if (query) {
                 scannerInput.value = '';
@@ -16485,8 +16814,30 @@
         })
       }).then((resolved) => {
         if (!resolved || !resolved.product) return;
-        if (Array.isArray(resolved.fefoPreview) && resolved.fefoPreview.length > 0 && state.posBatchesByProductId instanceof Map) {
+        if (resolved.availableQuantityTotal != null && Array.isArray(state.posCachedProducts)) {
+          const cachedProd = state.posCachedProducts.find(p => p.id === product.id);
+          if (cachedProd) {
+            cachedProd.availableQuantity = resolved.availableQuantityTotal;
+          }
+        }
+        if (Array.isArray(resolved.fefoPreview) && state.posBatchesByProductId instanceof Map) {
           state.posBatchesByProductId.set(product.id, resolved.fefoPreview);
+          if (state.posBatchBarcodeMap instanceof Map) {
+            for (const [bcKey, bEntry] of state.posBatchBarcodeMap.entries()) {
+              if (bEntry.productId === product.id) {
+                const refreshed = resolved.fefoPreview.find(fb => fb.batchId === bEntry.batchId);
+                if (!refreshed || (parseFloat(refreshed.availableQty || '0') || 0) <= 1e-9) {
+                  state.posBatchBarcodeMap.delete(bcKey);
+                } else {
+                  bEntry.availableQty = refreshed.availableQty;
+                  bEntry.sellingPrice = refreshed.sellingPrice;
+                }
+              }
+            }
+          }
+        }
+        if ((state.activeView === 'pos-checkout' || state.activeView === 'pos') && typeof renderPosProductSections === 'function') {
+          renderPosProductSections();
         }
         if (resolved.blockedReason && allocatedBatchId) {
           const idx = state.cart.findIndex(c => c.productId === product.id && c.batchId === allocatedBatchId);
@@ -17078,36 +17429,100 @@
       return addedAny;
     }
 
+    let lastExecutedScanCode = '';
+    let lastExecutedScanTime = 0;
+
     async function executeBarcodeScan(barcodeOrSku) {
       const scanOpts = arguments[1] || {};
       if (!barcodeOrSku || !barcodeOrSku.trim()) return;
       const cleanCode = barcodeOrSku.trim();
       const lowerCode = cleanCode.toLowerCase();
+      const nowScanMs = Date.now();
+      if (!scanOpts.fromTileProduct && lowerCode === lastExecutedScanCode && (nowScanMs - lastExecutedScanTime) < 120) {
+        return;
+      }
+      lastExecutedScanCode = lowerCode;
+      lastExecutedScanTime = nowScanMs;
 
       if (!state.warehouseId) {
         showToast('Please select a branch and warehouse before searching products', 'warning');
         return;
       }
 
-      // 0. FAST-PATH: Instant in-memory index lookup (<5ms for cached STANDARD NONE-tracking items)
-      const looksLikeSpecialCode = cleanCode.startsWith('(01)') || /^nb-[bs]/i.test(cleanCode) || cleanCode.length > 20;
+      // 0a. FAST-PATH for cached internal batch barcodes (NB-B...)
+      if (/^nb-b/i.test(cleanCode) && state.posBatchBarcodeMap instanceof Map && state.posBatchBarcodeMap.has(lowerCode)) {
+        const cachedBatch = state.posBatchBarcodeMap.get(lowerCode);
+        const fastProd = state.posProductsMap ? state.posProductsMap.get(cachedBatch.productId) : null;
+        const batchAvail = parseFloat(cachedBatch.availableQty || '0') || 0;
+        const inCart = getTotalCartBaseQtyForBatch(cachedBatch.batchId);
+        const unitPrice = cachedBatch.sellingPrice != null ? cachedBatch.sellingPrice : (fastProd?.retailPrice || fastProd?.sellingPrice);
+        if (fastProd && fastProd.productQtyMode !== 'VARIABLE' && (!Array.isArray(fastProd.unitConversions) || fastProd.unitConversions.length === 0) && (batchAvail - inCart) >= 1 - 1e-9 && unitPrice != null && unitPrice !== '') {
+          playScanChime(true);
+          addToCart(
+            fastProd.id,
+            fastProd.sku,
+            fastProd.name,
+            unitPrice,
+            fastProd.baseUom || 'PCS',
+            fastProd.trackInventory !== false,
+            batchAvail,
+            {
+              qty: 1,
+              baseUom: fastProd.baseUom || 'PCS',
+              batchId: cachedBatch.batchId,
+              batchNumber: cachedBatch.batchNumber,
+              internalBarcode: cachedBatch.internalBarcode || cleanCode,
+              expiryDate: cachedBatch.expiryDate || null,
+              isExactBatchLocked: true,
+              isPricePerSellingUom: true,
+              scannedBarcode: cleanCode,
+              priceSource: cachedBatch.priceSource || 'BATCH_EXPLICIT',
+              entrySource: 'BARCODE_SCAN'
+            }
+          );
+          showToast(`Locked Batch ${cachedBatch.batchNumber} (${formatTenantMoney(unitPrice)})`, 'success');
+          verifyPosBatchStockInBackground(fastProd, cachedBatch.batchId);
+          return;
+        }
+      }
+
+      // 0b. FAST-PATH: Instant in-memory index lookup (<5ms for cached STANDARD NONE & FEFO BATCH items)
+      const looksLikeSpecialCode = cleanCode.startsWith('(01)') || /^nb-[bs]/i.test(cleanCode) || cleanCode.length > 24;
       if (!looksLikeSpecialCode && state.posProductsMap && state.posProductsMap.has(lowerCode)) {
         const fastProd = state.posProductsMap.get(lowerCode);
-        const isStandardFastEligible =
-          fastProd &&
-          fastProd.trackingMode === 'NONE' &&
-          fastProd.productQtyMode !== 'VARIABLE';
-        if (isStandardFastEligible && (!Array.isArray(fastProd.unitConversions) || fastProd.unitConversions.length === 0)) {
-          const fastPrice = fastProd.retailPrice || fastProd.sellingPrice || '0.0000';
-          playScanChime(true);
-          addToCart(fastProd.id, fastProd.sku, fastProd.name, fastPrice, fastProd.baseUom || 'PCS', fastProd.trackInventory !== false, fastProd.availableQuantity, {
-            baseUom: fastProd.baseUom || 'PCS',
-            scannedBarcode: scanOpts.fromTileProduct ? null : cleanCode,
-            priceSource: fastProd.priceSource || 'GLOBAL',
-            entrySource: scanOpts.fromTileProduct ? 'MANUAL' : 'BARCODE_SCAN'
-          });
-          showToast(`${fastProd.name} — ${formatTenantMoney(fastPrice)}`, 'success');
-          return;
+        const hasCustomConversions = Array.isArray(fastProd?.unitConversions) && fastProd.unitConversions.length > 0;
+        if (fastProd && fastProd.productQtyMode !== 'VARIABLE' && !hasCustomConversions) {
+          if (fastProd.trackingMode === 'NONE') {
+            const fastPrice = fastProd.retailPrice || fastProd.sellingPrice || '0.0000';
+            playScanChime(true);
+            addToCart(fastProd.id, fastProd.sku, fastProd.name, fastPrice, fastProd.baseUom || 'PCS', fastProd.trackInventory !== false, fastProd.availableQuantity, {
+              baseUom: fastProd.baseUom || 'PCS',
+              scannedBarcode: scanOpts.fromTileProduct ? null : cleanCode,
+              priceSource: fastProd.priceSource || 'GLOBAL',
+              entrySource: scanOpts.fromTileProduct ? 'MANUAL' : 'BARCODE_SCAN'
+            });
+            showToast(`${fastProd.name} — ${formatTenantMoney(fastPrice)}`, 'success');
+            return;
+          }
+          if ((fastProd.trackingMode === 'BATCH' || fastProd.trackingMode === 'BATCH_EXPIRY') && fastProd.allocationPolicy !== 'MANUAL' && state.posBatchesByProductId instanceof Map) {
+            const candidates = state.posBatchesByProductId.get(fastProd.id) || [];
+            const hasRemainingBatch = candidates.some(b => {
+              const av = parseFloat(b.availableQty || '0') || 0;
+              return (av - getTotalCartBaseQtyForBatch(b.batchId)) >= 1 - 1e-9;
+            });
+            if (hasRemainingBatch) {
+              const addedBatch = addNextFefoBatchLineSync(fastProd, candidates, scanOpts.fromTileProduct ? null : cleanCode, 1, fastProd.baseUom || 'PCS');
+              if (addedBatch) {
+                if (!addedBatch.promptedOverride) {
+                  playScanChime(true);
+                  const displayPrice = addedBatch.sellingPrice ?? fastProd.retailPrice ?? fastProd.sellingPrice ?? '0.0000';
+                  showToast(`Added ${fastProd.name} — Batch ${addedBatch.batchNumber} (${formatTenantMoney(displayPrice)})`, 'success');
+                  verifyPosBatchStockInBackground(fastProd, addedBatch.batchId);
+                }
+                return;
+              }
+            }
+          }
         }
       }
 
@@ -17398,8 +17813,10 @@
       }
     }
 
-    function openUnknownBarcodeModal(scannedCode) {
-      const activeProducts = state.cachedProducts || [];
+    async function openUnknownBarcodeModal(scannedCode) {
+      const activeProducts = getSelectableCatalogProducts().length > 0
+        ? getSelectableCatalogProducts()
+        : (state.posCachedProducts || []).filter(p => p && p.isActive !== false && p.status !== 'ARCHIVED');
       openModal({
         title: 'Unrecognized Barcode',
         bodyHtml: `
@@ -17721,52 +18138,144 @@
       '114131','311141','411131','211412','211214','211232','2331112'
     ];
 
-    function renderBarcodeSvg(code, symbology = 'CODE128', options = {}) {
-      if (!code) return '<div style="color:var(--text-secondary); font-size:12px;">(No barcode)</div>';
-      const height = options.height || 54;
-      const barWidth = options.barWidth || 2;
-      const quietZone = options.quietZone !== undefined ? options.quietZone : 10;
-      const fontSize = options.fontSize || 11;
-      const textPadding = options.textPadding !== undefined ? options.textPadding : Math.max(12, fontSize + 4);
+    const EAN13_LEFT_A = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+    const EAN13_LEFT_B = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+    const EAN13_RIGHT_C = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+    const EAN13_PARITY = ['AAAAAA','AABABB','AABBAB','AABBBA','ABAABB','ABBAAB','ABBBAA','ABABAB','ABABBA','ABBABA'];
 
-      let check = 104; // Code 128 Set B Start
-      const indices = [104];
-      for (let i = 0; i < code.length; i++) {
-        const c = code.charCodeAt(i) - 32;
-        if (c >= 0 && c <= 95) {
-          indices.push(c);
-          check += c * (i + 1);
+    function encodeEan13Bits(rawCode) {
+      const digits = String(rawCode || '').replace(/\D/g, '');
+      if (digits.length !== 12 && digits.length !== 13) return null;
+      const body12 = digits.slice(0, 12);
+      let sum = 0;
+      for (let i = 0; i < 12; i++) {
+        sum += parseInt(body12[i], 10) * (i % 2 === 0 ? 1 : 3);
+      }
+      const expectedCheck = (10 - (sum % 10)) % 10;
+      if (digits.length === 13 && parseInt(digits[12], 10) !== expectedCheck) {
+        return null;
+      }
+      const ean13 = `${body12}${expectedCheck}`;
+      const parity = EAN13_PARITY[parseInt(ean13[0], 10)];
+      let bits = '101';
+      for (let i = 1; i <= 6; i++) {
+        const d = parseInt(ean13[i], 10);
+        bits += parity[i - 1] === 'B' ? EAN13_LEFT_B[d] : EAN13_LEFT_A[d];
+      }
+      bits += '01010';
+      for (let i = 7; i <= 12; i++) {
+        bits += EAN13_RIGHT_C[parseInt(ean13[i], 10)];
+      }
+      bits += '101';
+      return { bits, displayCode: ean13 };
+    }
+
+    function encodeCode128AutoIndices(rawCode) {
+      const code = String(rawCode || '');
+      if (!code.length) return [104, 104 % 103, 106];
+      const countDigits = (pos) => {
+        let n = 0;
+        while (pos + n < code.length && code.charCodeAt(pos + n) >= 48 && code.charCodeAt(pos + n) <= 57) {
+          n++;
+        }
+        return n;
+      };
+      const indices = [];
+      let i = 0;
+      const initialDigits = countDigits(0);
+      let mode = (initialDigits >= 4 || (initialDigits >= 2 && initialDigits === code.length)) ? 'C' : 'B';
+      indices.push(mode === 'C' ? 105 : 104);
+
+      while (i < code.length) {
+        const remDigits = countDigits(i);
+        if (mode === 'C') {
+          if (remDigits >= 2) {
+            indices.push(parseInt(code.slice(i, i + 2), 10));
+            i += 2;
+          } else {
+            indices.push(100);
+            mode = 'B';
+          }
+        } else {
+          const canCompactEvenTail = remDigits >= 2 && i + remDigits === code.length && remDigits % 2 === 0;
+          const canCompactRun = remDigits >= 4;
+          if (canCompactRun || canCompactEvenTail) {
+            indices.push(99);
+            mode = 'C';
+          } else {
+            const c = code.charCodeAt(i) - 32;
+            if (c >= 0 && c <= 95) {
+              indices.push(c);
+            } else {
+              indices.push(0);
+            }
+            i += 1;
+          }
         }
       }
+
+      let check = indices[0];
+      for (let pos = 1; pos < indices.length; pos++) {
+        check += indices[pos] * pos;
+      }
       indices.push(check % 103);
-      indices.push(106); // Stop
+      indices.push(106);
+      return indices;
+    }
+
+    function renderBarcodeSvg(code, symbology = 'CODE128', options = {}) {
+      if (!code) return '<div style="color:var(--text-secondary); font-size:12px;">(No barcode)</div>';
+      const height = Math.max(24, Math.round(options.height || 64));
+      const barWidth = Math.max(2, Math.round(options.barWidth || 2));
+      const minQuietPx = barWidth * 12;
+      const requestedQuiet = options.quietZoneModules !== undefined
+        ? Math.max(10, Math.round(options.quietZoneModules)) * barWidth
+        : (options.quietZone !== undefined ? Math.max(barWidth * 10, Math.round(options.quietZone)) : minQuietPx);
+      const quietZone = Math.max(barWidth * 10, requestedQuiet);
+      const fontSize = Math.max(8, Math.round(options.fontSize || 13));
+      const textPadding = options.textPadding !== undefined ? Math.round(options.textPadding) : (fontSize + 6);
 
       let bits = '';
-      for (const idx of indices) {
-        const pat = CODE128_PATTERNS[idx] || CODE128_PATTERNS[0];
-        let isBar = true;
-        for (let j = 0; j < pat.length; j++) {
-          const w = parseInt(pat[j], 10);
-          bits += (isBar ? '1' : '0').repeat(w);
-          isBar = !isBar;
+      let displayCode = String(code);
+      const normSym = String(symbology || 'CODE128').toUpperCase();
+      const eanResult = (normSym === 'EAN13' || normSym === 'EAN-13') ? encodeEan13Bits(code) : null;
+      if (eanResult) {
+        bits = eanResult.bits;
+        displayCode = eanResult.displayCode;
+      } else {
+        const indices = encodeCode128AutoIndices(code);
+        for (const idx of indices) {
+          const pat = CODE128_PATTERNS[idx] || CODE128_PATTERNS[0];
+          let isBar = true;
+          for (let j = 0; j < pat.length; j++) {
+            const w = parseInt(pat[j], 10);
+            bits += (isBar ? '1' : '0').repeat(w);
+            isBar = !isBar;
+          }
         }
       }
 
       const totalWidth = bits.length * barWidth + (quietZone * 2);
       const totalHeight = height + textPadding;
 
-      let rects = '';
-      for (let i = 0; i < bits.length; i++) {
-        if (bits[i] === '1') {
-          const x = quietZone + i * barWidth;
-          rects += `<rect x="${x}" y="0" width="${barWidth}" height="${height}" fill="#000000" />`;
+      // Merge contiguous 1-bits into single solid rectangles + crisp white background for high PCS contrast
+      let rects = `<rect x="0" y="0" width="${totalWidth}" height="${totalHeight}" fill="#FFFFFF" />`;
+      let runStart = -1;
+      for (let i = 0; i <= bits.length; i++) {
+        if (i < bits.length && bits[i] === '1') {
+          if (runStart < 0) runStart = i;
+        } else if (runStart >= 0) {
+          const x = quietZone + runStart * barWidth;
+          const runW = (i - runStart) * barWidth;
+          rects += `<rect x="${x}" y="0" width="${runW}" height="${height}" fill="#000000" />`;
+          runStart = -1;
         }
       }
 
       const textX = totalWidth / 2;
-      const textY = height + fontSize;
+      const textY = height + fontSize + 2;
       const svgStyle = options.svgStyle || 'background:#FFFFFF; max-width:100%; height:auto; display:block; margin:0 auto;';
-      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} ${totalHeight}" preserveAspectRatio="xMidYMid meet" width="${totalWidth}" height="${totalHeight}" style="${svgStyle}">${rects}<text x="${textX}" y="${textY}" text-anchor="middle" font-family="monospace" font-size="${fontSize}" font-weight="bold" fill="#000000">${escapeHtml(code)}</text></svg>`;
+      return `<svg xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" viewBox="0 0 ${totalWidth} ${totalHeight}" preserveAspectRatio="xMidYMid meet" width="${totalWidth}" height="${totalHeight}" style="${svgStyle}">${rects}<text x="${textX}" y="${textY}" text-anchor="middle" font-family="'Courier New', monospace" font-size="${fontSize}" font-weight="bold" fill="#000000">${escapeHtml(displayCode)}</text></svg>`;
     }
 
     // In-flight operation guards for barcode mutations (BUG-024)
@@ -18124,16 +18633,26 @@
 
     function getLabelFormatSpec(format) {
       const specs = {
-        THERMAL_40X30: { w: '40mm', h: '30mm', pad: '0.8mm 1.2mm', headerPt: '6pt', prodPt: '7pt', metaPt: '5.8pt', pricePt: '8pt', svgH: '11.5mm', svgMaxW: '37.4mm', bcHeight: 22, bcBarW: 1.15, bcFont: 8, logoH: '9px' },
-        THERMAL_40X28: { w: '40mm', h: '28mm', pad: '0.7mm 1.1mm', headerPt: '5.8pt', prodPt: '6.8pt', metaPt: '5.5pt', pricePt: '7.8pt', svgH: '10.5mm', svgMaxW: '37.4mm', bcHeight: 20, bcBarW: 1.15, bcFont: 8, logoH: '8px' },
-        THERMAL_50X30: { w: '50mm', h: '30mm', pad: '1mm 1.5mm', headerPt: '6.5pt', prodPt: '7.5pt', metaPt: '6pt', pricePt: '8.5pt', svgH: '12mm', svgMaxW: '46.8mm', bcHeight: 24, bcBarW: 1.25, bcFont: 9, logoH: '10px' },
-        THERMAL_50X40: { w: '50mm', h: '40mm', pad: '1.4mm 1.8mm', headerPt: '7pt', prodPt: '8.5pt', metaPt: '6.8pt', pricePt: '9.5pt', svgH: '16.5mm', svgMaxW: '46.2mm', bcHeight: 32, bcBarW: 1.35, bcFont: 9, logoH: '12px' },
-        THERMAL_58:    { w: '58mm', h: '38mm', pad: '1.4mm 2mm', headerPt: '7pt', prodPt: '8.5pt', metaPt: '6.8pt', pricePt: '9.5pt', svgH: '15.5mm', svgMaxW: '53.8mm', bcHeight: 30, bcBarW: 1.4, bcFont: 9, logoH: '12px' },
-        THERMAL_80:    { w: '80mm', h: '45mm', pad: '1.8mm 2.5mm', headerPt: '8pt', prodPt: '9.5pt', metaPt: '7.5pt', pricePt: '10.5pt', svgH: '18.5mm', svgMaxW: '74.5mm', bcHeight: 36, bcBarW: 1.55, bcFont: 10, logoH: '14px' },
-        A4_SHEET:      { w: '63.5mm', h: '38.1mm', pad: '1.4mm 2mm', headerPt: '6.8pt', prodPt: '8pt', metaPt: '6.2pt', pricePt: '9pt', svgH: '15mm', svgMaxW: '59mm', bcHeight: 28, bcBarW: 1.3, bcFont: 9, logoH: '11px', isA4Grid: true }
+        THERMAL_40X30: { w: '40mm', h: '30mm', pad: '0.8mm 1.0mm', headerPt: '6pt', prodPt: '7pt', metaPt: '5.5pt', pricePt: '8pt', svgH: '12.5mm', svgMaxW: '37.6mm', bcHeight: 72, bcBarW: 2, bcFont: 14, logoH: '9px' },
+        THERMAL_40X28: { w: '40mm', h: '28mm', pad: '0.7mm 1.0mm', headerPt: '5.8pt', prodPt: '6.8pt', metaPt: '5.4pt', pricePt: '7.8pt', svgH: '11.5mm', svgMaxW: '37.6mm', bcHeight: 68, bcBarW: 2, bcFont: 13, logoH: '8px' },
+        THERMAL_50X30: { w: '50mm', h: '30mm', pad: '0.9mm 1.2mm', headerPt: '6.5pt', prodPt: '7.5pt', metaPt: '5.8pt', pricePt: '8.5pt', svgH: '13mm', svgMaxW: '47.2mm', bcHeight: 76, bcBarW: 2, bcFont: 15, logoH: '10px' },
+        THERMAL_50X40: { w: '50mm', h: '40mm', pad: '1.2mm 1.5mm', headerPt: '7pt', prodPt: '8.5pt', metaPt: '6.5pt', pricePt: '9.5pt', svgH: '17mm', svgMaxW: '46.6mm', bcHeight: 84, bcBarW: 2, bcFont: 16, logoH: '12px' },
+        THERMAL_58:    { w: '58mm', h: '38mm', pad: '1.2mm 1.5mm', headerPt: '7pt', prodPt: '8.5pt', metaPt: '6.5pt', pricePt: '9.5pt', svgH: '16.5mm', svgMaxW: '54.4mm', bcHeight: 84, bcBarW: 2, bcFont: 16, logoH: '12px' },
+        THERMAL_80:    { w: '80mm', h: '45mm', pad: '1.6mm 2.0mm', headerPt: '8pt', prodPt: '9.5pt', metaPt: '7.5pt', pricePt: '10.5pt', svgH: '20mm', svgMaxW: '75.5mm', bcHeight: 88, bcBarW: 2, bcFont: 16, logoH: '14px' },
+        A4_SHEET:      { w: '63.5mm', h: '38.1mm', pad: '1.2mm 1.5mm', headerPt: '6.8pt', prodPt: '8pt', metaPt: '6pt', pricePt: '9pt', svgH: '16mm', svgMaxW: '60mm', bcHeight: 80, bcBarW: 2, bcFont: 15, logoH: '11px', isA4Grid: true }
       };
       return specs[format] || specs.THERMAL_50X30;
     }
+
+    const BATCH_PRINT_LOG_FORMAT_MAP = {
+      THERMAL_40X30: '40x30',
+      THERMAL_40X28: '40x30',
+      THERMAL_50X30: '50x30',
+      THERMAL_50X40: '50x40',
+      THERMAL_58: '58mm',
+      THERMAL_80: '80mm',
+      A4_SHEET: 'A4'
+    };
 
     // Barcode Labels Printing (BUG-022 & BUG-097)
     function printBarcodeLabels(productId) {
@@ -18150,13 +18669,14 @@
       const format = formatSelect ? formatSelect.value : 'THERMAL_50X30';
       const qty = Math.max(1, Math.min(500, qtySelect ? parseInt(qtySelect.value, 10) || 1 : 1));
       const spec = getLabelFormatSpec(format);
+      const sym = /^\d{12,13}$/.test(primaryBarcode.trim()) ? 'EAN13' : 'CODE128';
 
       const priceFormatted = formatTenantMoney(p.sellingPrice);
-      const svg = renderBarcodeSvg(primaryBarcode, 'CODE128', {
+      const svg = renderBarcodeSvg(primaryBarcode, sym, {
         height: spec.bcHeight,
         barWidth: spec.bcBarW,
         fontSize: spec.bcFont,
-        quietZone: 8,
+        quietZoneModules: 12,
         svgStyle: `width:100%; max-width:${spec.svgMaxW}; height:${spec.svgH}; max-height:${spec.svgH}; display:block; margin:0 auto;`
       });
 
@@ -18873,8 +19393,7 @@
                       setTimeout(() => { if (reticle) reticle.classList.remove('scan-success'); }, 600);
                     }
 
-                    // Audio feedback
-                    playScanChime(true);
+                    // Audio feedback is played once inside executeBarcodeScan to prevent duplicate chimes
 
                     // Update UI status pill and item counter
                     const badge = document.getElementById('cameraScanCountBadge');
@@ -19017,13 +19536,19 @@
     let lastDispatchedHardwareTime = 0;
 
     window.addEventListener('keydown', (e) => {
+      if (e.repeat) return;
       const now = Date.now();
       const targetTag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
       const isInput = targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select';
       const isPosScannerInput = e.target && e.target.id === 'posBarcodeScannerInput';
       const isTestConsoleInput = e.target && e.target.id === 'hardwareScannerTestInput';
 
-      if (isInput && !isPosScannerInput && !isTestConsoleInput) {
+      if (isPosScannerInput) {
+        hardwareBarcodeBuffer = '';
+        return;
+      }
+
+      if (isInput && !isTestConsoleInput) {
         return;
       }
 
@@ -19803,9 +20328,20 @@
       renderPosCartPanel();
     }
 
+    function resetPosCustomerSelection() {
+      state.selectedCheckoutCustomerId = null;
+      state.selectedCheckoutCustomerName = null;
+      state.selectedCustomerCreditAccount = null;
+      const custSel = document.getElementById('posCartCustomerSelect');
+      if (custSel) custSel.value = '';
+      const payCust = document.getElementById('payCustomerName');
+      if (payCust) payCust.value = '';
+    }
+
     function clearCart() {
       state.cart = [];
       state.activeCheckoutKey = null;
+      resetPosCustomerSelection();
       renderPosCartPanel();
     }
 
@@ -20600,21 +21136,56 @@
           idempotencyKey,
         });
 
-        showToast(`Offline Cash Sale Saved Locally (${offSale.invoiceNumber}) — Pending Sync`, 'warning');
+        const decrementLocalSaleInventory = (soldLines) => {
+          for (const l of (soldLines || [])) {
+            const baseDelta = parseFloat(l.normalizedBaseQty ?? l.quantity ?? '0');
+            if (!Number.isFinite(baseDelta) || baseDelta <= 0) continue;
+            const prod = (state.posCachedProducts || []).find(p => p.id === l.productId);
+            if (prod && prod.availableQuantity != null) {
+              prod.availableQuantity = Math.max(0, parseFloat(prod.availableQuantity) - baseDelta).toString();
+            }
+            if (l.batchId) {
+              if (state.posBatchesByProductId instanceof Map) {
+                const list = state.posBatchesByProductId.get(l.productId);
+                if (Array.isArray(list)) {
+                  const bIdx = list.findIndex(b => b.batchId === l.batchId);
+                  if (bIdx >= 0) {
+                    const nextAvail = Math.max(0, (parseFloat(list[bIdx].availableQty || '0') || 0) - baseDelta);
+                    if (nextAvail <= 1e-9) {
+                      const removed = list.splice(bIdx, 1)[0];
+                      if (removed?.internalBarcode && state.posBatchBarcodeMap instanceof Map) {
+                        state.posBatchBarcodeMap.delete(String(removed.internalBarcode).toLowerCase());
+                      }
+                    } else {
+                      list[bIdx].availableQty = String(nextAvail);
+                    }
+                  }
+                }
+              }
+              if (Array.isArray(state.cachedBatches)) {
+                const cb = state.cachedBatches.find(b => b.id === l.batchId);
+                if (cb) {
+                  const nextCur = Math.max(0, (parseFloat(cb.currentQuantity || '0') || 0) - baseDelta);
+                  cb.currentQuantity = String(nextCur);
+                  const nextAv = Math.max(0, nextCur - (parseFloat(cb.reservedQuantity || '0') || 0));
+                  cb.availableQuantity = String(nextAv);
+                  if (nextAv <= 1e-9) cb.status = 'DEPLETED';
+                }
+              }
+            }
+          }
+          if (typeof renderPosProductSections === 'function') {
+            renderPosProductSections();
+          }
+        };
+
+        showToast(`Offline sale recorded (${offSale.invoiceNumber})`, 'warning');
         state.activeCheckoutKey = null;
+        resetPosCustomerSelection();
         state.cart = [];
         renderPosCartPanel();
 
-        for (const l of enrichedLines) {
-          const prod = (state.posCachedProducts || []).find(p => p.id === l.productId);
-          if (prod && prod.availableQuantity != null) {
-            const delta = parseFloat(l.normalizedBaseQty || l.quantity || '0');
-            if (Number.isFinite(delta) && delta > 0) {
-              prod.availableQuantity = Math.max(0, parseFloat(prod.availableQuantity) - delta).toString();
-            }
-          }
-        }
-        if (typeof renderPosProductSections === 'function') renderPosProductSections();
+        decrementLocalSaleInventory(enrichedLines);
         await updatePosOfflineFreshnessBadge();
 
         const activeOfflineBranch = (state.cachedBranches || []).find(b => b.id === (offSale.branchId || state.branchId)) || {};
@@ -20655,7 +21226,7 @@
             lineTotal: l.lineTotal,
           })),
           payments: offSale.payments,
-          notes: 'SAVED LOCALLY — PENDING SERVER SYNC (Option A)'
+          notes: 'OFFLINE SALE'
         };
         cachedReceipts.set(offSale.invoiceId, offReceiptData);
         closeModal();
@@ -20682,25 +21253,22 @@
         return;
       }
 
-      try {
-        const sale = await apiFetch('/v1/pos/sales', {
-          method: 'POST',
-          headers: {
-            'idempotency-key': idempotencyKey
-          },
-          body: JSON.stringify({
-            registerId: state.registerId,
-            shiftId: state.activeShift?.id || null,
-            customerId: state.selectedCheckoutCustomerId || null,
-            customerName,
-            lines,
-            payments
-          })
-        });
+      const checkoutPayload = {
+        registerId: state.registerId,
+        shiftId: state.activeShift?.id || null,
+        customerId: state.selectedCheckoutCustomerId || null,
+        customerName,
+        lines,
+        payments
+      };
+
+      const completeOnlineSale = (sale) => {
+        const completedCustId = state.selectedCheckoutCustomerId || null;
+        const completedCustName = sale.customerName || state.selectedCheckoutCustomerName || (completedCustId ? (state.cachedCustomers?.find(c => c.id === completedCustId)?.name || null) : null);
 
         showToast(`Sale completed! Invoice: ${sale.invoiceNumber}`, 'success');
-        // Consume checkout key upon verified completion
         state.activeCheckoutKey = null;
+        resetPosCustomerSelection();
         state.cart = [];
         renderPosCartPanel();
 
@@ -20711,23 +21279,10 @@
           }
         }
 
-        // Optimistically decrement local product stock using normalized base-UOM quantity (BUG-094 / BUG-095)
         if (Array.isArray(sale.lines)) {
-          for (const line of sale.lines) {
-            const prod = (state.posCachedProducts || []).find(p => p.id === line.productId);
-            if (prod && prod.availableQuantity != null) {
-              const baseDelta = parseFloat(line.normalizedBaseQty ?? line.quantity ?? '0');
-              if (Number.isFinite(baseDelta) && baseDelta > 0) {
-                prod.availableQuantity = Math.max(0, parseFloat(prod.availableQuantity) - baseDelta).toString();
-              }
-            }
-          }
-          if (typeof renderPosProductSections === 'function') {
-            renderPosProductSections();
-          }
+          decrementLocalSaleInventory(sale.lines);
         }
 
-        // Broadcast real-time stock and credit changes to other tabs with warehouseId & base-UOM signed delta
         if (typeof BroadcastChannel !== 'undefined') {
           try {
             const bc = new BroadcastChannel('nexstock_sync');
@@ -20751,19 +21306,18 @@
                 };
               })
             });
-            if (state.selectedCheckoutCustomerId) {
+            if (completedCustId) {
               bc.postMessage({
                 type: 'CREDIT_ACCOUNT_CHANGED',
                 tenantId: state.tenantId,
                 branchId: state.branchId,
-                customerId: state.selectedCheckoutCustomerId
+                customerId: completedCustId
               });
             }
             bc.close();
           } catch {}
         }
 
-        // Construct receipt data immediately from checkout response (eliminates network delay & limbo state)
         const onlineSaleBranch = (state.cachedBranches || []).find(b => b.id === (sale.branchId || state.branchId)) || {};
         const receiptData = {
           invoiceNumber: sale.invoiceNumber,
@@ -20778,7 +21332,7 @@
           registerCode: state.registerCode || 'REG-01',
           cashierName: state.fullName || 'Cashier',
           formattedTimestamp: new Date(sale.createdAt || Date.now()).toLocaleString(),
-          customerName: sale.customerName || (state.selectedCheckoutCustomerId ? (state.cachedCustomers?.find(c => c.id === state.selectedCheckoutCustomerId)?.name || null) : null),
+          customerName: completedCustName,
           currencyCode: sale.currencyCode || getTenantCurrency(),
           currency: sale.currencyCode || getTenantCurrency(),
           subtotalAmount: sale.subtotalAmount,
@@ -20812,7 +21366,44 @@
         cachedReceipts.set(sale.id, receiptData);
         closeModal();
         openReceiptModal(sale.id, receiptData);
+      };
+
+      try {
+        const sale = await apiFetch('/v1/pos/sales', {
+          method: 'POST',
+          timeoutMs: 35000,
+          silent: true,
+          headers: {
+            'idempotency-key': idempotencyKey
+          },
+          body: JSON.stringify(checkoutPayload)
+        });
+        completeOnlineSale(sale);
       } catch (err) {
+        if (err && (err.isTimeout || err.errorCode === 'ERR_IDEMPOTENCY_IN_PROGRESS' || err.status >= 500)) {
+          if (submitBtn) submitBtn.innerText = 'Verifying Payment...';
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            await new Promise(r => setTimeout(r, attempt === 0 ? 1000 : 2000));
+            try {
+              const replaySale = await apiFetch('/v1/pos/sales', {
+                method: 'POST',
+                timeoutMs: 12000,
+                silent: true,
+                headers: { 'idempotency-key': idempotencyKey },
+                body: JSON.stringify(checkoutPayload)
+              });
+              if (replaySale && replaySale.invoiceNumber) {
+                completeOnlineSale(replaySale);
+                return;
+              }
+            } catch (verifyErr) {
+              if (verifyErr && verifyErr.errorCode !== 'ERR_IDEMPOTENCY_IN_PROGRESS' && !verifyErr.isTimeout && verifyErr.status > 0 && verifyErr.status < 500) {
+                err = verifyErr;
+                break;
+              }
+            }
+          }
+        }
         const isNetErr = !navigator.onLine || err?.name === 'TypeError' || /failed to fetch|network|offline/i.test(String(err?.message || ''));
         if (isNetErr && method === 'CASH' && window.NexStockOfflineClient) {
           try {
@@ -21158,7 +21749,7 @@
           <div class="receipt-container" id="printableReceipt">
             ${(receipt.isOfflinePending || receipt.serverConfirmed === false) ? `
               <div style="margin-bottom:8px;padding:6px 10px;border-radius:6px;background:rgba(245, 158, 11, 0.14);border:1px solid var(--status-warning);text-align:center;font-size:11px;font-weight:700;">
-                ⏳ PENDING SYNC — Saved Locally (Unconfirmed by Server)
+                OFFLINE SALE
               </div>
             ` : ''}
             <div class="receipt-center">
@@ -22255,24 +22846,46 @@
         }
 
         let activeShift = null;
+        let shiftStatusError = false;
         const shiftBranchQs = state.branchId ? `?branchId=${encodeURIComponent(state.branchId)}` : '';
         if (state.registerId) {
           try {
-            activeShift = await apiFetch(`/v1/pos/shifts/active?registerId=${encodeURIComponent(state.registerId)}`, { silent: true });
-          } catch (e) {}
+            const res = await apiFetch(`/v1/pos/shifts/active?registerId=${encodeURIComponent(state.registerId)}`, { silent: true });
+            if (res === undefined) shiftStatusError = true;
+            else activeShift = res;
+          } catch (e) {
+            if (e?.status !== 404 && e?.statusCode !== 404 && e?.errorCode !== 'POS_NO_ACTIVE_SHIFT') {
+              shiftStatusError = true;
+            }
+          }
         }
-        if (!activeShift && state.branchId) {
+        if (!activeShift && state.branchId && !isDeviceOffline()) {
           try {
             const userActiveShift = await apiFetch(`/v1/pos/shifts/active${shiftBranchQs}`, { silent: true });
             if (userActiveShift && userActiveShift.id) {
               activeShift = userActiveShift;
+              shiftStatusError = false;
               state.registerId = userActiveShift.registerId;
               const matchedReg = registers.find(r => r.id === userActiveShift.registerId);
               if (matchedReg) state.registerCode = matchedReg.code;
             }
-          } catch (e) {}
+          } catch (e) {
+            if (e?.status !== 404 && e?.statusCode !== 404 && e?.errorCode !== 'POS_NO_ACTIVE_SHIFT') {
+              shiftStatusError = true;
+            }
+          }
+        }
+        if (!activeShift && isDeviceOffline() && window.NexStockOfflineClient && state.tenantId && state.branchId) {
+          try {
+            const savedShift = await window.NexStockOfflineClient.loadCachedShift(state.tenantId, state.branchId);
+            if (savedShift) activeShift = savedShift;
+          } catch {}
+        }
+        if (!activeShift && shiftStatusError && state.activeShift && state.activeShift.status === 'OPEN' && (!state.branchId || state.activeShift.branchId === state.branchId)) {
+          activeShift = state.activeShift;
         }
         state.activeShift = activeShift;
+        state.shiftStatusError = isDeviceOffline() ? false : (shiftStatusError && !activeShift);
 
         // Fetch shift history scoped to branch when active
         let shiftsHistory = [];
@@ -22301,7 +22914,10 @@
                   </select>
                 </div>
               ` : ''}
-              ${activeShift ? `
+              ${state.shiftStatusError ? `
+                <div class="badge-pill badge-yellow">⚠️ Unable to verify shift status</div>
+                <button class="btn btn-secondary btn-sm" onclick="renderPosShiftsView()">Retry Verification</button>
+              ` : activeShift ? `
                 ${isOccupiedByOther ? `
                   ${isManagerOrAdmin ? `
                     <button class="btn btn-danger" onclick="openCloseShiftModal('${activeShift.id}')">Manager Override: Close Shift</button>
@@ -29203,8 +29819,8 @@
         showToast(`Internal batch barcode generated: ${updated?.internalBarcode || 'OK'}`, 'success');
         if (typeof callbackAfter === 'function') {
           callbackAfter(updated);
-        } else if (state.currentView === 'batches') {
-          renderBatchesView();
+        } else if (state.activeView === 'batches') {
+          await renderBatchesView();
         }
         return updated;
       } catch (err) {
@@ -29258,15 +29874,20 @@
         `
       });
 
-      document.getElementById('btnSaveBatchPrice').onclick = async () => {
+      const saveBtn = document.getElementById('btnSaveBatchPrice');
+      saveBtn.onclick = async () => {
+        if (saveBtn.disabled) return;
         const sellingVal = document.getElementById('batchEditSellPrice')?.value?.trim();
         const minVal = document.getElementById('batchEditMinPrice')?.value?.trim();
         const maxDiscVal = document.getElementById('batchEditMaxDisc')?.value?.trim();
         const reason = document.getElementById('batchEditPriceReason')?.value?.trim() || 'Batch price update';
-        if (!sellingVal || isNaN(parseFloat(sellingVal))) {
+        if (!sellingVal || isNaN(parseFloat(sellingVal)) || parseFloat(sellingVal) <= 0) {
           showToast('Please enter a valid selling price', 'warning');
           return;
         }
+        const origText = saveBtn.textContent;
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving...';
         try {
           const updated = await apiFetch(`/v1/inventory/batches/${batchId}/pricing`, {
             method: 'PATCH',
@@ -29277,16 +29898,33 @@
               reason
             })
           });
+          const mergedBatch = { ...batch, ...(updated || {}), sellingPrice: updated?.sellingPrice ?? sellingVal, priceMissing: false };
           if (Array.isArray(state.cachedBatches)) {
             const idx = state.cachedBatches.findIndex(b => b.id === batchId);
-            if (idx >= 0 && updated) {
-              state.cachedBatches[idx] = { ...state.cachedBatches[idx], ...updated };
+            if (idx >= 0) {
+              state.cachedBatches[idx] = { ...state.cachedBatches[idx], ...mergedBatch };
+            }
+          }
+          if (state.posBatchesByProductId && batch.productId && Array.isArray(state.posBatchesByProductId[batch.productId])) {
+            const pIdx = state.posBatchesByProductId[batch.productId].findIndex(b => b.id === batchId);
+            if (pIdx >= 0) {
+              state.posBatchesByProductId[batch.productId][pIdx] = {
+                ...state.posBatchesByProductId[batch.productId][pIdx],
+                sellingPrice: mergedBatch.sellingPrice,
+                minSellingPrice: mergedBatch.minSellingPrice,
+                maxDiscountPct: mergedBatch.maxDiscountPct,
+                priceMissing: false
+              };
             }
           }
           showToast(`Updated price for batch ${batch.batchNumber}`, 'success');
           closeModal();
-          if (state.currentView === 'batches') renderBatchesView();
+          if (state.activeView === 'batches') {
+            await renderBatchesView();
+          }
         } catch (err) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = origText;
           showToast(`Failed to update batch price: ${err.message}`, 'error');
         }
       };
@@ -29406,15 +30044,16 @@
       const buildPreviewCardHtml = (opts = { showPrice: true, showExpiry: true, showBatch: true, format: 'THERMAL_50X30', forPrint: false }) => {
         const fmt = opts.format || 'THERMAL_50X30';
         const spec = getLabelFormatSpec(fmt);
-        const code = batch.internalBarcode || batch.batchNumber;
-        const svg = renderBarcodeSvg(code, 'CODE128', {
+        const code = String(batch.internalBarcode || batch.batchNumber || '').trim();
+        const sym = /^\d{12,13}$/.test(code) ? 'EAN13' : 'CODE128';
+        const svg = renderBarcodeSvg(code, sym, {
           height: spec.bcHeight,
           barWidth: spec.bcBarW,
           fontSize: spec.bcFont,
-          quietZone: 8,
+          quietZoneModules: 12,
           svgStyle: opts.forPrint
             ? `width:100%; max-width:${spec.svgMaxW}; height:${spec.svgH}; max-height:${spec.svgH}; display:block; margin:0 auto;`
-            : `width:100%; max-width:220px; height:42px; display:block; margin:0 auto;`
+            : `width:100%; max-width:240px; height:58px; display:block; margin:0 auto;`
         });
         const metaParts = [];
         if (opts.showBatch) metaParts.push(`Batch: <strong>${escapeHtml(batch.batchNumber)}</strong>`);
@@ -29559,9 +30198,8 @@
           method: 'POST',
           silent: true,
           body: JSON.stringify({
-            format,
-            quantity: qty,
-            internalBarcode: batch.internalBarcode || batch.batchNumber
+            labelFormat: BATCH_PRINT_LOG_FORMAT_MAP[format] || '50x30',
+            copies: qty
           })
         }).catch(() => null);
         showToast(`Printed ${qty} ${format} batch label(s)`, 'success');
@@ -36983,15 +37621,18 @@
         const totalOutstanding = dashRes?.totalOutstanding || '0.00';
         const totalAvailable = dashRes?.totalAvailableCredit || '0.00';
         const totalOverdue = dashRes?.totalOverdue || '0.00';
-        const activeAccounts = dashRes?.activeAccountsCount || 0;
-        const totalCollections = dashRes?.totalCollectionsMonth || '0.00';
+        const activeAccounts = dashRes?.activeCreditCustomers ?? dashRes?.activeAccountsCount ?? 0;
+        const totalCollections = dashRes?.monthCollections ?? dashRes?.totalCollectionsMonth ?? dashRes?.todayCollections ?? '0.00';
 
-        const aging = agingRes?.buckets || {
-          current: '0.00',
-          days31To60: '0.00',
-          days61To90: '0.00',
-          days90Plus: '0.00',
-          total: '0.00'
+        const rawAging = agingRes?.summary || agingRes?.buckets || {};
+        const aging = {
+          current: agingRes?.summary
+            ? ((parseFloat(rawAging.current || '0') || 0) + (parseFloat(rawAging.days1To30 || '0') || 0)).toFixed(2)
+            : (rawAging.current || '0.00'),
+          days31To60: rawAging.days31To60 || '0.00',
+          days61To90: rawAging.days61To90 || '0.00',
+          days90Plus: rawAging.days90Plus || '0.00',
+          total: rawAging.totalOutstanding ?? rawAging.total ?? '0.00'
         };
 
         container.innerHTML = `
@@ -37861,6 +38502,18 @@
       }
     }
 
+    function refreshActiveCreditViews() {
+      invalidateTenantViewCacheForMutation('/v1/credit/accounts');
+      state.cachedCustomers = null;
+      if (state.activeView === 'credit-dashboard' && typeof renderCreditDashboardView === 'function') {
+        renderCreditDashboardView();
+      } else if (state.activeView === 'credit-accounts' && typeof renderCreditAccountsView === 'function') {
+        renderCreditAccountsView();
+      } else if (state.activeView === 'customers' && typeof renderCustomersView === 'function') {
+        renderCustomersView();
+      }
+    }
+
     async function submitCreateCreditAccount(preselectedCustomerId) {
       const customerId = preselectedCustomerId || document.getElementById('newAccCustomerId')?.value;
       if (!customerId) {
@@ -37895,7 +38548,7 @@
         });
         showToast('Customer credit account successfully opened', 'success');
         closeModal();
-        renderCreditAccountsView();
+        refreshActiveCreditViews();
       } catch (err) {
         showToast(err.message, 'error');
         if (btn) { btn.disabled = false; btn.innerText = 'Approve & Open Account'; }
@@ -38752,6 +39405,7 @@
         });
         state.activeCreditPaymentKey = null;
         showToast(`Payment recorded successfully! Ref: ${payRes.paymentReference}`, 'success');
+        refreshActiveCreditViews();
         openCreditAccountDetailsModal(accountId, 'payments');
       } catch (err) {
         showToast(err.message, 'error');
@@ -38774,6 +39428,7 @@
           body: JSON.stringify({ reason: reason.trim() })
         });
         showToast('Payment reversed successfully and ledger reconciled', 'success');
+        refreshActiveCreditViews();
         openCreditAccountDetailsModal(accountId, 'payments');
       } catch (err) {
         showToast(err.message, 'error');
@@ -38939,6 +39594,7 @@
           })
         });
         showToast('Bad debt write-off posted successfully', 'success');
+        refreshActiveCreditViews();
         openCreditAccountDetailsModal(accountId, 'overview');
       } catch (err) {
         showToast(err.message, 'error');
@@ -39294,7 +39950,18 @@
 
       try {
         const aging = await apiFetch('/v1/credit/reports/aging');
-        const buckets = aging?.buckets || { current: '0.00', days31To60: '0.00', days61To90: '0.00', days90Plus: '0.00', total: '0.00' };
+        const raw = aging?.summary || aging?.buckets || {};
+        const buckets = {
+          current: aging?.summary
+            ? ((parseFloat(raw.current || '0') || 0) + (parseFloat(raw.days1To30 || '0') || 0)).toFixed(2)
+            : (raw.current || '0.00'),
+          notDue: raw.current || '0.00',
+          days1To30: raw.days1To30 || '0.00',
+          days31To60: raw.days31To60 || '0.00',
+          days61To90: raw.days61To90 || '0.00',
+          days90Plus: raw.days90Plus || '0.00',
+          total: raw.totalOutstanding ?? raw.total ?? '0.00'
+        };
         state.lastCreditAgingReport = buckets;
 
         const bodyHtml = `

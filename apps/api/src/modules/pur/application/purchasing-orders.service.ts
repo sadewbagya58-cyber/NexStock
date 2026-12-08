@@ -529,21 +529,21 @@ export async function postGoodsReceipt(
   idempotencyKey: string,
   input: CreateGoodsReceiptRequest,
 ): Promise<GoodsReceiptResponse> {
-  await assertAuthorized(trx, {
-    permission: 'pur:grn:post',
-    branchId: input.branchId,
-    warehouseId: input.warehouseId,
-  });
-  await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
-
-  await verifySupplierBranchWarehouse(
-    trx,
-    input.supplierId,
-    input.branchId,
-    input.warehouseId,
-  );
-
-  const currencyCode = await getTenantBaseCurrency(trx);
+  const [, , , currencyCode] = await Promise.all([
+    assertAuthorized(trx, {
+      permission: 'pur:grn:post',
+      branchId: input.branchId,
+      warehouseId: input.warehouseId,
+    }),
+    assertSubscriptionEntitlement(trx, { requireWriteAccess: true }),
+    verifySupplierBranchWarehouse(
+      trx,
+      input.supplierId,
+      input.branchId,
+      input.warehouseId,
+    ),
+    getTenantBaseCurrency(trx),
+  ]);
   const grnId = generateUuidV7();
   const grnNumber = generateDocumentNumber('GRN');
   const receivedAt = input.receivedAt ? new Date(input.receivedAt) : new Date();
@@ -769,7 +769,14 @@ export async function postGoodsReceipt(
         reason: `Goods Receipt ${grnNumber}`,
         occurredAt: receivedAt.toISOString(),
       },
-      { skipPermissionCheck: true },
+      {
+        skipPermissionCheck: true,
+        preloadedContext: {
+          subscriptionVerified: true,
+          baseCurrency: currencyCode,
+          product,
+        },
+      },
     );
 
     const isolateBatchCostOnBatch =
@@ -965,15 +972,6 @@ export async function postGoodsReceipt(
     });
   }
 
-  await trx.db
-    .updateTable('goods_receipts')
-    .set({
-      total_cost: grandTotalCost.toDecimalString(),
-    })
-    .where('tenant_id', '=', trx.tenantId)
-    .where('id', '=', grnId)
-    .execute();
-
   if (linkedPo) {
     const poLinesAfter = await trx.db
       .selectFrom('purchase_order_lines')
@@ -999,29 +997,38 @@ export async function postGoodsReceipt(
       .execute();
   }
 
-  await appendAuditLog(trx, {
-    action: 'PUR_GOODS_RECEIPT_POSTED',
-    resourceType: 'GOODS_RECEIPT',
-    resourceId: grnId,
-    metadata: {
-      grnNumber,
-      purchaseOrderId: input.purchaseOrderId ?? null,
-      totalCost: grandTotalCost.toDecimalString(),
-      lineCount: lineResponses.length,
-    },
-  });
-
-  await enqueueOutboxEvent(trx, {
-    aggregateType: 'GOODS_RECEIPT',
-    aggregateId: grnId,
-    eventType: 'GOODS_RECEIPT_POSTED',
-    payload: {
-      grnId,
-      grnNumber,
-      branchId: input.branchId,
-      warehouseId: input.warehouseId,
-    },
-  });
+  await Promise.all([
+    trx.db
+      .updateTable('goods_receipts')
+      .set({
+        total_cost: grandTotalCost.toDecimalString(),
+      })
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', '=', grnId)
+      .execute(),
+    appendAuditLog(trx, {
+      action: 'PUR_GOODS_RECEIPT_POSTED',
+      resourceType: 'GOODS_RECEIPT',
+      resourceId: grnId,
+      metadata: {
+        grnNumber,
+        purchaseOrderId: input.purchaseOrderId ?? null,
+        totalCost: grandTotalCost.toDecimalString(),
+        lineCount: lineResponses.length,
+      },
+    }),
+    enqueueOutboxEvent(trx, {
+      aggregateType: 'GOODS_RECEIPT',
+      aggregateId: grnId,
+      eventType: 'GOODS_RECEIPT_POSTED',
+      payload: {
+        grnId,
+        grnNumber,
+        branchId: input.branchId,
+        warehouseId: input.warehouseId,
+      },
+    }),
+  ]);
 
   return {
     id: grnId,

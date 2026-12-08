@@ -31,54 +31,62 @@ export async function getCreditDashboardKpis(
   await assertAuthorized(trx, { permission: 'crm:report:read' });
   const ccy = await resolveTenantBaseCurrency(trx);
 
-  // 1. Account balances aggregate
-  const accAgg = await trx.db
-    .selectFrom('customer_credit_accounts')
-    .select([
-      sql<string>`coalesce(sum(current_balance), 0)::text`.as('total_outstanding'),
-      sql<string>`coalesce(sum(available_credit), 0)::text`.as('total_available_credit'),
-      sql<string>`coalesce(sum(unallocated_payment_balance), 0)::text`.as('total_unallocated'),
-      sql<number>`count(*) filter (where status = 'ACTIVE')::int`.as('active_count'),
-      sql<number>`count(*) filter (where status = 'ON_HOLD')::int`.as('on_hold_count'),
-    ])
-    .where('tenant_id', '=', trx.tenantId)
-    .executeTakeFirst();
-
-  // 2. Pending approvals count
-  const pendingApprovalsRow = await trx.db
-    .selectFrom('customer_credit_approvals')
-    .select(sql<number>`count(*)::int`.as('count'))
-    .where('tenant_id', '=', trx.tenantId)
-    .where('status', '=', 'PENDING')
-    .executeTakeFirst();
-
-  // 3. Today's collections
-  const todayCollRow = await trx.db
-    .selectFrom('customer_credit_payments')
-    .select(sql<string>`coalesce(sum(amount), 0)::text`.as('total'))
-    .where('tenant_id', '=', trx.tenantId)
-    .where('status', '=', 'COMPLETED')
-    .where('payment_date', '=', sql<string>`CURRENT_DATE`)
-    .executeTakeFirst();
-
-  // 4. Month's credit sales
-  const monthSalesRow = await trx.db
-    .selectFrom('customer_credit_transactions')
-    .select(sql<string>`coalesce(sum(amount), 0)::text`.as('total'))
-    .where('tenant_id', '=', trx.tenantId)
-    .where('transaction_type', '=', 'CREDIT_SALE')
-    .where('transaction_date', '>=', sql<string>`date_trunc('month', CURRENT_DATE)::date`)
-    .executeTakeFirst();
-
-  // 5. Total overdue amount
-  const overdueRow = await trx.db
-    .selectFrom('customer_credit_transactions')
-    .select(sql<string>`coalesce(sum(unpaid_amount), 0)::text`.as('total'))
-    .where('tenant_id', '=', trx.tenantId)
-    .where('entry_direction', '=', 'DEBIT')
-    .where(sql`unpaid_amount::numeric`, '>', 0)
-    .where('due_date', '<', sql<string>`CURRENT_DATE`)
-    .executeTakeFirst();
+  // Execute independent KPI aggregations concurrently to minimize dashboard latency
+  const [
+    accAgg,
+    pendingApprovalsRow,
+    todayCollRow,
+    monthCollRow,
+    monthSalesRow,
+    overdueRow,
+  ] = await Promise.all([
+    trx.db
+      .selectFrom('customer_credit_accounts')
+      .select([
+        sql<string>`coalesce(sum(current_balance), 0)::text`.as('total_outstanding'),
+        sql<string>`coalesce(sum(available_credit), 0)::text`.as('total_available_credit'),
+        sql<string>`coalesce(sum(unallocated_payment_balance), 0)::text`.as('total_unallocated'),
+        sql<number>`count(*) filter (where status = 'ACTIVE')::int`.as('active_count'),
+        sql<number>`count(*) filter (where status = 'ON_HOLD')::int`.as('on_hold_count'),
+      ])
+      .where('tenant_id', '=', trx.tenantId)
+      .executeTakeFirst(),
+    trx.db
+      .selectFrom('customer_credit_approvals')
+      .select(sql<number>`count(*)::int`.as('count'))
+      .where('tenant_id', '=', trx.tenantId)
+      .where('status', '=', 'PENDING')
+      .executeTakeFirst(),
+    trx.db
+      .selectFrom('customer_credit_payments')
+      .select(sql<string>`coalesce(sum(amount), 0)::text`.as('total'))
+      .where('tenant_id', '=', trx.tenantId)
+      .where('status', '=', 'COMPLETED')
+      .where('payment_date', '=', sql<string>`CURRENT_DATE`)
+      .executeTakeFirst(),
+    trx.db
+      .selectFrom('customer_credit_payments')
+      .select(sql<string>`coalesce(sum(amount), 0)::text`.as('total'))
+      .where('tenant_id', '=', trx.tenantId)
+      .where('status', '=', 'COMPLETED')
+      .where('payment_date', '>=', sql<string>`date_trunc('month', CURRENT_DATE)::date`)
+      .executeTakeFirst(),
+    trx.db
+      .selectFrom('customer_credit_transactions')
+      .select(sql<string>`coalesce(sum(amount), 0)::text`.as('total'))
+      .where('tenant_id', '=', trx.tenantId)
+      .where('transaction_type', '=', 'CREDIT_SALE')
+      .where('transaction_date', '>=', sql<string>`date_trunc('month', CURRENT_DATE)::date`)
+      .executeTakeFirst(),
+    trx.db
+      .selectFrom('customer_credit_transactions')
+      .select(sql<string>`coalesce(sum(unpaid_amount), 0)::text`.as('total'))
+      .where('tenant_id', '=', trx.tenantId)
+      .where('entry_direction', '=', 'DEBIT')
+      .where(sql`unpaid_amount::numeric`, '>', 0)
+      .where('due_date', '<', sql<string>`CURRENT_DATE`)
+      .executeTakeFirst(),
+  ]);
 
   return {
     totalOutstanding: Money.fromDecimalString(accAgg?.total_outstanding ?? '0', ccy).toDecimalString(),
@@ -88,6 +96,7 @@ export async function getCreditDashboardKpis(
     customersOnHold: accAgg?.on_hold_count ?? 0,
     pendingApprovals: pendingApprovalsRow?.count ?? 0,
     todayCollections: Money.fromDecimalString(todayCollRow?.total ?? '0', ccy).toDecimalString(),
+    monthCollections: Money.fromDecimalString(monthCollRow?.total ?? '0', ccy).toDecimalString(),
     monthCreditSales: Money.fromDecimalString(monthSalesRow?.total ?? '0', ccy).toDecimalString(),
     totalUnallocatedPayments: Money.fromDecimalString(accAgg?.total_unallocated ?? '0', ccy).toDecimalString(),
   };

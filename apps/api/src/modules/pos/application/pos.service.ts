@@ -1775,15 +1775,25 @@ export async function checkoutSale(
   idempotencyKey: string,
   input: CreatePosSaleRequest,
 ): Promise<SalesInvoiceResponse> {
-  await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
+  if (input.lines.length === 0) {
+    throw new AppError({
+      statusCode: 422,
+      errorCode: 'POS_CART_EMPTY',
+      title: 'Cart Is Empty',
+      detail: 'Cannot complete checkout with an empty cart.',
+    });
+  }
 
-  const register = await trx.db
-    .selectFrom('pos_registers')
-    .selectAll()
-    .where('tenant_id', '=', trx.tenantId)
-    .where('id', '=', input.registerId)
-    .forUpdate()
-    .executeTakeFirst();
+  const [, register] = await Promise.all([
+    assertSubscriptionEntitlement(trx, { requireWriteAccess: true }),
+    trx.db
+      .selectFrom('pos_registers')
+      .selectAll()
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', '=', input.registerId)
+      .forUpdate()
+      .executeTakeFirst(),
+  ]);
 
   if (!register) {
     throw new AppError({
@@ -1808,15 +1818,6 @@ export async function checkoutSale(
     branchId: register.branch_id,
     warehouseId: register.warehouse_id,
   });
-
-  if (input.lines.length === 0) {
-    throw new AppError({
-      statusCode: 422,
-      errorCode: 'POS_CART_EMPTY',
-      title: 'Cart Is Empty',
-      detail: 'Cannot complete checkout with an empty cart.',
-    });
-  }
 
   // Validate active shift if provided
   if (input.shiftId) {
@@ -3989,29 +3990,31 @@ export async function checkoutSale(
     });
   }
 
-  // 9. AUDIT LOG & OUTBOX EVENT
-  await appendAuditLog(trx, {
-    action: 'pos:sale:create',
-    resourceType: 'sales_invoices',
-    resourceId: saleId,
-    metadata: {
-      invoiceNumber,
-      grandTotal: grandTotalMoney.toDecimalString(),
-      lineCount: processedLines.length,
-    },
-  });
-
-  await enqueueOutboxEvent(trx, {
-    eventType: 'PosSaleCompletedEvent',
-    aggregateType: 'sales_invoices',
-    aggregateId: saleId,
-    payload: {
-      invoiceId: saleId,
-      invoiceNumber,
-      grandTotal: grandTotalMoney.toDecimalString(),
-      cashierUserId: trx.userId,
-    },
-  });
+  // 9. AUDIT LOG, OUTBOX EVENT & BRANCH METADATA (concurrently)
+  const [, , branchContactMap] = await Promise.all([
+    appendAuditLog(trx, {
+      action: 'pos:sale:create',
+      resourceType: 'sales_invoices',
+      resourceId: saleId,
+      metadata: {
+        invoiceNumber,
+        grandTotal: grandTotalMoney.toDecimalString(),
+        lineCount: processedLines.length,
+      },
+    }),
+    enqueueOutboxEvent(trx, {
+      eventType: 'PosSaleCompletedEvent',
+      aggregateType: 'sales_invoices',
+      aggregateId: saleId,
+      payload: {
+        invoiceId: saleId,
+        invoiceNumber,
+        grandTotal: grandTotalMoney.toDecimalString(),
+        cashierUserId: trx.userId,
+      },
+    }),
+    loadBranchesReceiptContactMap(trx, [invoiceRow.branch_id]),
+  ]);
 
   realtimeEventHub.publish({
     tenantId: trx.tenantId,
@@ -4049,9 +4052,7 @@ export async function checkoutSale(
     });
   }
 
-  const branchContactMeta = (
-    await loadBranchesReceiptContactMap(trx, [invoiceRow.branch_id])
-  ).get(invoiceRow.branch_id);
+  const branchContactMeta = branchContactMap.get(invoiceRow.branch_id);
 
   return {
     id: invoiceRow.id,

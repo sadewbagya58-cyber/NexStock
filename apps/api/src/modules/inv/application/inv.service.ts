@@ -197,11 +197,26 @@ export async function verifyBranchAndWarehouseRelationship(
   readonly branchId: string;
   readonly allowNegativeStock: boolean;
 }> {
-  const branch = await trx.db
-    .selectFrom('branches')
-    .select(['id', 'is_active'])
-    .where('id', '=', branchId)
-    .executeTakeFirst();
+  const cacheKey = `branchWhMeta:${branchId}:${warehouseId}`;
+  const cached = trx._trxCache?.get(cacheKey) as
+    | { readonly warehouseId: string; readonly branchId: string; readonly allowNegativeStock: boolean }
+    | undefined;
+  if (cached) {
+    return cached;
+  }
+
+  const [branch, warehouse] = await Promise.all([
+    trx.db
+      .selectFrom('branches')
+      .select(['id', 'is_active'])
+      .where('id', '=', branchId)
+      .executeTakeFirst(),
+    trx.db
+      .selectFrom('warehouses')
+      .select(['id', 'branch_id', 'allow_negative_stock', 'is_active'])
+      .where('id', '=', warehouseId)
+      .executeTakeFirst(),
+  ]);
 
   if (!branch || !branch.is_active) {
     throw new AppError({
@@ -211,12 +226,6 @@ export async function verifyBranchAndWarehouseRelationship(
       detail: `Active branch "${branchId}" was not found in tenant "${trx.tenantId}".`,
     });
   }
-
-  const warehouse = await trx.db
-    .selectFrom('warehouses')
-    .select(['id', 'branch_id', 'allow_negative_stock', 'is_active'])
-    .where('id', '=', warehouseId)
-    .executeTakeFirst();
 
   if (!warehouse || !warehouse.is_active) {
     throw new AppError({
@@ -248,11 +257,13 @@ export async function verifyBranchAndWarehouseRelationship(
     });
   }
 
-  return {
+  const result = {
     warehouseId: warehouse.id,
     branchId: branch.id,
     allowNegativeStock: warehouse.allow_negative_stock,
   };
+  trx._trxCache?.set(cacheKey, result);
+  return result;
 }
 
 /**
@@ -883,7 +894,7 @@ export async function postStockMovement(
   }
 
   // 1. Insert immutable ledger entry FIRST so `inventory_balances_ledger_integrity_trg` succeeds
-  await trx.db
+  const inserted = await trx.db
     .insertInto('stock_ledger_entries')
     .values({
       id: movementId,
@@ -923,83 +934,94 @@ export async function postStockMovement(
         ...(consumedIntakeSlices.length > 0 ? { consumedIntakeLots: consumedIntakeSlices } : {}),
       },
     })
-    .execute();
+    .returningAll()
+    .executeTakeFirstOrThrow();
 
-  // 2. Atomically maintain `inventory_balances` row
+  // 2-5 + Audit/Outbox: run independent post-ledger writes concurrently
+  const postLedgerWrites: Promise<unknown>[] = [];
+
   if (existingBalance) {
     const nextSyncVersion = Number(existingBalance.sync_version) + 1;
-    await trx.db
-      .updateTable('inventory_balances')
-      .set({
-        qty_on_hand: balanceAfter.toDecimalString(),
-        moving_avg_cost: nextMovingAvgCost.toDecimalString(),
-        total_inventory_value: nextTotalInventoryValue.toDecimalString(),
-        last_ledger_entry_id: movementId,
-        last_movement_at: occurredAt,
-        sync_version: nextSyncVersion,
-        updated_at: now,
-      })
-      .where('tenant_id', '=', trx.tenantId)
-      .where('id', '=', existingBalance.id)
-      .execute();
+    postLedgerWrites.push(
+      trx.db
+        .updateTable('inventory_balances')
+        .set({
+          qty_on_hand: balanceAfter.toDecimalString(),
+          moving_avg_cost: nextMovingAvgCost.toDecimalString(),
+          total_inventory_value: nextTotalInventoryValue.toDecimalString(),
+          last_ledger_entry_id: movementId,
+          last_movement_at: occurredAt,
+          sync_version: nextSyncVersion,
+          updated_at: now,
+        })
+        .where('tenant_id', '=', trx.tenantId)
+        .where('id', '=', existingBalance.id)
+        .execute(),
+    );
   } else {
-    await trx.db
-      .insertInto('inventory_balances')
-      .values({
-        id: generateUuidV7(),
-        tenant_id: trx.tenantId,
-        branch_id: input.branchId,
-        warehouse_id: input.warehouseId,
-        product_id: input.productId,
-        uom_code: product.baseUom,
-        qty_on_hand: balanceAfter.toDecimalString(),
-        qty_reserved: Quantity.zero().toDecimalString(),
-        qty_in_transit: Quantity.zero().toDecimalString(),
-        qty_damaged: Quantity.zero().toDecimalString(),
-        moving_avg_cost: nextMovingAvgCost.toDecimalString(),
-        total_inventory_value: nextTotalInventoryValue.toDecimalString(),
-        last_ledger_entry_id: movementId,
-        last_movement_at: occurredAt,
-        sync_version: 1,
-        updated_at: now,
-      })
-      .execute();
+    postLedgerWrites.push(
+      trx.db
+        .insertInto('inventory_balances')
+        .values({
+          id: generateUuidV7(),
+          tenant_id: trx.tenantId,
+          branch_id: input.branchId,
+          warehouse_id: input.warehouseId,
+          product_id: input.productId,
+          uom_code: product.baseUom,
+          qty_on_hand: balanceAfter.toDecimalString(),
+          qty_reserved: Quantity.zero().toDecimalString(),
+          qty_in_transit: Quantity.zero().toDecimalString(),
+          qty_damaged: Quantity.zero().toDecimalString(),
+          moving_avg_cost: nextMovingAvgCost.toDecimalString(),
+          total_inventory_value: nextTotalInventoryValue.toDecimalString(),
+          last_ledger_entry_id: movementId,
+          last_movement_at: occurredAt,
+          sync_version: 1,
+          updated_at: now,
+        })
+        .execute(),
+    );
   }
 
   // 3. Update FIFO cost layers
   if (product.valuationMethod === 'FIFO') {
     if (qtyDelta.isPositive()) {
-      await trx.db
-        .insertInto('inventory_cost_layers')
-        .values({
-          id: generateUuidV7(),
-          tenant_id: trx.tenantId,
-          warehouse_id: input.warehouseId,
-          product_id: input.productId,
-          batch_id: input.batchId ?? null,
-          ledger_entry_id: movementId,
-          layer_date: occurredAt,
-          received_qty: qtyDelta.toDecimalString(),
-          remaining_qty: qtyDelta.toDecimalString(),
-          unit_cost: unitCostMoney.toDecimalString(),
-          currency_code: baseCurrency,
-          status: 'OPEN',
-          created_at: now,
-          updated_at: now,
-        })
-        .execute();
-    } else {
-      for (const layer of updatedFifoLayers) {
-        await trx.db
-          .updateTable('inventory_cost_layers')
-          .set({
-            remaining_qty: layer.remainingQty.toDecimalString(),
-            status: layer.remainingQty.isZero() ? 'DEPLETED' : 'OPEN',
+      postLedgerWrites.push(
+        trx.db
+          .insertInto('inventory_cost_layers')
+          .values({
+            id: generateUuidV7(),
+            tenant_id: trx.tenantId,
+            warehouse_id: input.warehouseId,
+            product_id: input.productId,
+            batch_id: input.batchId ?? null,
+            ledger_entry_id: movementId,
+            layer_date: occurredAt,
+            received_qty: qtyDelta.toDecimalString(),
+            remaining_qty: qtyDelta.toDecimalString(),
+            unit_cost: unitCostMoney.toDecimalString(),
+            currency_code: baseCurrency,
+            status: 'OPEN',
+            created_at: now,
             updated_at: now,
           })
-          .where('tenant_id', '=', trx.tenantId)
-          .where('id', '=', layer.layerId)
-          .execute();
+          .execute(),
+      );
+    } else {
+      for (const layer of updatedFifoLayers) {
+        postLedgerWrites.push(
+          trx.db
+            .updateTable('inventory_cost_layers')
+            .set({
+              remaining_qty: layer.remainingQty.toDecimalString(),
+              status: layer.remainingQty.isZero() ? 'DEPLETED' : 'OPEN',
+              updated_at: now,
+            })
+            .where('tenant_id', '=', trx.tenantId)
+            .where('id', '=', layer.layerId)
+            .execute(),
+        );
       }
     }
   }
@@ -1023,16 +1045,18 @@ export async function postStockMovement(
           : batchRow.status === 'DAMAGED' || batchRow.status === 'INACTIVE'
             ? batchRow.status
             : 'ACTIVE';
-      await trx.db
-        .updateTable('inventory_batches')
-        .set({
-          current_quantity: batchQtyAfter,
-          status: preservedStatus,
-          updated_at: now,
-        })
-        .where('tenant_id', '=', trx.tenantId)
-        .where('id', '=', batchRow.id)
-        .execute();
+      postLedgerWrites.push(
+        trx.db
+          .updateTable('inventory_batches')
+          .set({
+            current_quantity: batchQtyAfter,
+            status: preservedStatus,
+            updated_at: now,
+          })
+          .where('tenant_id', '=', trx.tenantId)
+          .where('id', '=', batchRow.id)
+          .execute(),
+      );
     } else {
       const currentBatchQty = Quantity.fromDecimalString(
         String(batchRow.current_quantity),
@@ -1054,16 +1078,18 @@ export async function postStockMovement(
                 batchRow.status === 'INACTIVE'
               ? batchRow.status
               : 'ACTIVE';
-      await trx.db
-        .updateTable('inventory_batches')
-        .set({
-          current_quantity: batchQtyAfter,
-          status: nextRemainingBatchStatus,
-          updated_at: now,
-        })
-        .where('tenant_id', '=', trx.tenantId)
-        .where('id', '=', batchRow.id)
-        .execute();
+      postLedgerWrites.push(
+        trx.db
+          .updateTable('inventory_batches')
+          .set({
+            current_quantity: batchQtyAfter,
+            status: nextRemainingBatchStatus,
+            updated_at: now,
+          })
+          .where('tenant_id', '=', trx.tenantId)
+          .where('id', '=', batchRow.id)
+          .execute(),
+      );
     }
   }
 
@@ -1076,125 +1102,134 @@ export async function postStockMovement(
           : input.movementType === 'TRANSFER_OUT'
             ? 'RESERVED'
             : 'WRITTEN_OFF';
-      await trx.db
-        .updateTable('inventory_serials')
-        .set({
-          status: nextStatus,
-          sold_at: nextStatus === 'SOLD' ? now : serialRow.sold_at,
-          last_movement_id: movementId,
-          updated_at: now,
-        })
-        .where('tenant_id', '=', trx.tenantId)
-        .where('id', '=', serialRow.id)
-        .execute();
-
-      await trx.db
-        .insertInto('inventory_serial_transitions')
-        .values({
-          id: generateUuidV7(),
-          tenant_id: trx.tenantId,
-          serial_id: serialRow.id,
-          from_status: serialRow.status,
-          to_status: nextStatus,
-          reference_type: 'STOCK_MOVEMENT',
-          reference_id: movementId,
-          actor_user_id: trx.userId,
-          notes: reason ?? `Movement ${input.movementType}`,
-          occurred_at: now,
-        })
-        .execute();
+      postLedgerWrites.push(
+        trx.db
+          .updateTable('inventory_serials')
+          .set({
+            status: nextStatus,
+            sold_at: nextStatus === 'SOLD' ? now : serialRow.sold_at,
+            last_movement_id: movementId,
+            updated_at: now,
+          })
+          .where('tenant_id', '=', trx.tenantId)
+          .where('id', '=', serialRow.id)
+          .execute(),
+        trx.db
+          .insertInto('inventory_serial_transitions')
+          .values({
+            id: generateUuidV7(),
+            tenant_id: trx.tenantId,
+            serial_id: serialRow.id,
+            from_status: serialRow.status,
+            to_status: nextStatus,
+            reference_type: 'STOCK_MOVEMENT',
+            reference_id: movementId,
+            actor_user_id: trx.userId,
+            notes: reason ?? `Movement ${input.movementType}`,
+            occurred_at: now,
+          })
+          .execute(),
+      );
 
       if (serialRow.serial_group_id && serialRow.status === 'IN_STOCK') {
-        await trx.db
-          .updateTable('serial_stock_groups')
-          .set({
-            remaining_quantity: sql`GREATEST(remaining_quantity - 1, 0)`,
-            updated_at: now,
-          })
-          .where('tenant_id', '=', trx.tenantId)
-          .where('id', '=', serialRow.serial_group_id)
-          .execute();
+        postLedgerWrites.push(
+          trx.db
+            .updateTable('serial_stock_groups')
+            .set({
+              remaining_quantity: sql`GREATEST(remaining_quantity - 1, 0)`,
+              updated_at: now,
+            })
+            .where('tenant_id', '=', trx.tenantId)
+            .where('id', '=', serialRow.serial_group_id)
+            .execute(),
+        );
       }
     } else {
-      await trx.db
-        .updateTable('inventory_serials')
-        .set({
-          status: 'IN_STOCK',
-          branch_id: input.branchId,
-          warehouse_id: input.warehouseId,
-          ...(input.batchId !== undefined ? { batch_id: input.batchId } : {}),
-          last_movement_id: movementId,
-          updated_at: now,
-        })
-        .where('tenant_id', '=', trx.tenantId)
-        .where('id', '=', serialRow.id)
-        .execute();
-
-      await trx.db
-        .insertInto('inventory_serial_transitions')
-        .values({
-          id: generateUuidV7(),
-          tenant_id: trx.tenantId,
-          serial_id: serialRow.id,
-          from_status: serialRow.status,
-          to_status: 'IN_STOCK',
-          reference_type: 'STOCK_MOVEMENT',
-          reference_id: movementId,
-          actor_user_id: trx.userId,
-          notes: reason ?? `Movement ${input.movementType}`,
-          occurred_at: now,
-        })
-        .execute();
-
-      if (serialRow.serial_group_id && serialRow.status !== 'IN_STOCK') {
-        await trx.db
-          .updateTable('serial_stock_groups')
+      postLedgerWrites.push(
+        trx.db
+          .updateTable('inventory_serials')
           .set({
-            remaining_quantity: sql`LEAST(remaining_quantity + 1, initial_quantity)`,
+            status: 'IN_STOCK',
+            branch_id: input.branchId,
+            warehouse_id: input.warehouseId,
+            ...(input.batchId !== undefined ? { batch_id: input.batchId } : {}),
+            last_movement_id: movementId,
             updated_at: now,
           })
           .where('tenant_id', '=', trx.tenantId)
-          .where('id', '=', serialRow.serial_group_id)
-          .execute();
+          .where('id', '=', serialRow.id)
+          .execute(),
+        trx.db
+          .insertInto('inventory_serial_transitions')
+          .values({
+            id: generateUuidV7(),
+            tenant_id: trx.tenantId,
+            serial_id: serialRow.id,
+            from_status: serialRow.status,
+            to_status: 'IN_STOCK',
+            reference_type: 'STOCK_MOVEMENT',
+            reference_id: movementId,
+            actor_user_id: trx.userId,
+            notes: reason ?? `Movement ${input.movementType}`,
+            occurred_at: now,
+          })
+          .execute(),
+      );
+
+      if (serialRow.serial_group_id && serialRow.status !== 'IN_STOCK') {
+        postLedgerWrites.push(
+          trx.db
+            .updateTable('serial_stock_groups')
+            .set({
+              remaining_quantity: sql`LEAST(remaining_quantity + 1, initial_quantity)`,
+              updated_at: now,
+            })
+            .where('tenant_id', '=', trx.tenantId)
+            .where('id', '=', serialRow.serial_group_id)
+            .execute(),
+        );
       }
     }
   }
 
-  await appendAuditLog(trx, {
-    action: negativeStockOverrideApplied
-      ? 'INV_NEGATIVE_STOCK_OVERRIDE_APPLIED'
-      : 'INV_STOCK_MOVEMENT_POSTED',
-    resourceType: 'STOCK_LEDGER_ENTRY',
-    resourceId: movementId,
-    metadata: {
-      branchId: input.branchId,
-      warehouseId: input.warehouseId,
-      productId: input.productId,
-      supplierId,
-      movementType: input.movementType,
-      uomCode,
-      inputQty: inputQty.toDecimalString(),
-      qtyDelta: qtyDelta.toDecimalString(),
-      balanceBefore: balanceBefore.toDecimalString(),
-      balanceAfter: balanceAfter.toDecimalString(),
-      reason,
-      negativeStockOverrideApplied,
-    },
-  });
+  postLedgerWrites.push(
+    appendAuditLog(trx, {
+      action: negativeStockOverrideApplied
+        ? 'INV_NEGATIVE_STOCK_OVERRIDE_APPLIED'
+        : 'INV_STOCK_MOVEMENT_POSTED',
+      resourceType: 'STOCK_LEDGER_ENTRY',
+      resourceId: movementId,
+      metadata: {
+        branchId: input.branchId,
+        warehouseId: input.warehouseId,
+        productId: input.productId,
+        supplierId,
+        movementType: input.movementType,
+        uomCode,
+        inputQty: inputQty.toDecimalString(),
+        qtyDelta: qtyDelta.toDecimalString(),
+        balanceBefore: balanceBefore.toDecimalString(),
+        balanceAfter: balanceAfter.toDecimalString(),
+        reason,
+        negativeStockOverrideApplied,
+      },
+    }),
+    enqueueOutboxEvent(trx, {
+      aggregateType: 'INVENTORY_BALANCE',
+      aggregateId: input.productId,
+      eventType: 'STOCK_BALANCE_CHANGED',
+      payload: {
+        movementId,
+        branchId: input.branchId,
+        warehouseId: input.warehouseId,
+        productId: input.productId,
+        qtyDelta: qtyDelta.toDecimalString(),
+        balanceAfter: balanceAfter.toDecimalString(),
+      },
+    }),
+  );
 
-  await enqueueOutboxEvent(trx, {
-    aggregateType: 'INVENTORY_BALANCE',
-    aggregateId: input.productId,
-    eventType: 'STOCK_BALANCE_CHANGED',
-    payload: {
-      movementId,
-      branchId: input.branchId,
-      warehouseId: input.warehouseId,
-      productId: input.productId,
-      qtyDelta: qtyDelta.toDecimalString(),
-      balanceAfter: balanceAfter.toDecimalString(),
-    },
-  });
+  await Promise.all(postLedgerWrites);
 
   if (!options?.skipRealtimePublish) {
     realtimeEventHub.publish({
@@ -1322,12 +1357,6 @@ export async function postStockMovement(
     createdIntakeCode = intakeRes.intakeLot.intakeCode;
     createdConfigAlertId = intakeRes.configAlert?.id ?? null;
   }
-
-  const inserted = await trx.db
-    .selectFrom('stock_ledger_entries')
-    .selectAll()
-    .where('id', '=', movementId)
-    .executeTakeFirstOrThrow();
 
   return mapStockMovementRow(
     {

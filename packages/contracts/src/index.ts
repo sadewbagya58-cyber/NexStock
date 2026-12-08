@@ -4851,6 +4851,7 @@ export const CreditDashboardKpisResponseSchema = Type.Object({
   customersOnHold: Type.Integer(),
   pendingApprovals: Type.Integer(),
   todayCollections: DecimalMoneyStringSchema,
+  monthCollections: Type.Optional(DecimalMoneyStringSchema),
   monthCreditSales: DecimalMoneyStringSchema,
   totalUnallocatedPayments: DecimalMoneyStringSchema,
 });
@@ -5957,6 +5958,8 @@ export const ResolveBarcodeResponseSchema = Type.Object({
       sku: Type.String(),
       name: Type.String(),
       baseUom: Type.String(),
+      purchaseUom: Type.Optional(Type.String()),
+      purchaseCost: Type.Optional(DecimalMoneyStringSchema),
       trackingMode: TrackingModeSchema,
       trackInventory: Type.Optional(Type.Boolean()),
       productQtyMode: Type.Optional(ProductQtyModeSchema),

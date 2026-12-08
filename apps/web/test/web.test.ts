@@ -3283,7 +3283,9 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('function openOfflineSyncQueueModal(');
       expect(html).toContain('function syncOfflineSnapshotForActiveBranch(');
       expect(html).toContain('function openOfflineLocalShiftSession(');
-      expect(html).toContain('PENDING SYNC — Saved Locally (Unconfirmed by Server)');
+      expect(html).toContain('OFFLINE SALE');
+      expect(html).not.toContain('SAVED LOCALLY — PENDING SERVER SYNC (Option A)');
+      expect(html).not.toContain('Unconfirmed by Server');
     });
 
     it('implements Phase 9.5-9.9 Offline Inventory, Sync Center, Conflict Resolution & Recovery UI/Client', () => {
@@ -4941,6 +4943,147 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain('table.data-table,\n    table.table {');
       expect(html).toContain('view-header-actions nowrap-desktop');
       expect(html).toContain('nexstockFrameCssLink');
+    });
+  });
+
+  // ============================================================================
+  // QA MASTER BUG FIX SUITE (ISSUES 01–17)
+  // ============================================================================
+  describe('37. QA Master Bug Fix Suite (Issues 01–17)', () => {
+    it('fixes desktop Barcode Management Add button clipping while preserving mobile breakpoints (Issue 01)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).toContain('grid-template-columns: repeat(3, minmax(0, 1fr));');
+      expect(html).toContain('.barcode-add-grid > * {\n      min-width: 0;\n    }');
+      expect(html).toContain('@media (max-width: 1024px)');
+      expect(html).toContain('grid-template-columns: 1fr 1fr;');
+      expect(html).toContain('@media (max-width: 768px)');
+      expect(html).toContain('id="btnAddBarcodeConfirm"');
+    });
+
+    it('uses state.activeView instead of state.currentView and refreshes batch price immediately (Issue 02)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).not.toContain("state.currentView === 'batches'");
+      expect(html).toContain("if (state.activeView === 'batches') {\n            await renderBatchesView();");
+      expect(html).toContain('priceMissing: false');
+    });
+
+    it('invalidates catalog caches, paginates purchasing lookups, and subscribes to PRODUCT_CHANGED SSE (Issue 03)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).toContain('function invalidateProductCatalogCaches(');
+      expect(html).toContain('async function fetchAllCatalogProductsForLookup()');
+      expect(html).toContain("['STOCK_CHANGED', 'PRICE_CHANGED', 'PRODUCT_CHANGED', 'CREDIT_ACCOUNT_CHANGED', 'NOTIFICATION_CREATED']");
+      expect(html).toContain("} else if (type === 'PRODUCT_CHANGED') {");
+    });
+
+    it('resolves GS1 gs1Parsed/exactBatch and caches product in handleGrnBarcodeScan (Issue 04)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).toContain('const gs1 = res.gs1Parsed || res.gs1 || {};');
+      expect(html).toContain('gs1.batchNumber || res.exactBatch?.batchNumber');
+      expect(html).toContain('event.preventDefault();event.stopPropagation();handleGrnBarcodeScan();');
+      expect(html).toContain('id="btnGrnScanAdd"');
+    });
+
+    it('protects GRN submission with idempotency verification and separates PUR_ORDER_NOT_RECEIVABLE from batch conflict (Issue 05)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).toContain("timeoutMs: 45000");
+      expect(html).toContain("err.errorCode === 'INV_BATCH_LOT_CONFLICT'");
+      expect(html).not.toContain("String(err.message || '').includes('INV_BATCH_LOT_CONFLICT') || err.status === 409");
+      expect(html).toContain("err.errorCode === 'PUR_ORDER_NOT_RECEIVABLE'");
+    });
+
+    it('fast-paths batch/NB-B scans in POS and eliminates duplicate scanner keydown/camera chimes (Issues 06 & 07)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).toContain('state.posBatchBarcodeMap');
+      expect(html).toContain('addNextFefoBatchLineSync(fastProd, candidates');
+      expect(html).toContain("if (isPosScannerInput) {\n        hardwareBarcodeBuffer = '';\n        return;\n      }");
+      expect(html).toContain('// Audio feedback is played once inside executeBarcodeScan to prevent duplicate chimes');
+    });
+
+    it('renders crisp integer-width Code 128B/C & EAN-13 SVGs with >=10X quiet zones for all 6 label formats (Issue 08)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const codeMatch = html.match(/const CODE128_PATTERNS = \[[\s\S]*?function renderBarcodeSvg\([\s\S]*?\n {4}\}/);
+      const specMatch = html.match(/function getLabelFormatSpec\(format\) \{[\s\S]*?\n {4}\}/);
+      expect(codeMatch).toBeTruthy();
+      expect(specMatch).toBeTruthy();
+
+      const sandbox: Record<string, unknown> = {
+        escapeHtml: (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      };
+      vm.createContext(sandbox);
+      vm.runInContext(`${codeMatch![0]}\n${specMatch![0]}`, sandbox);
+
+      const getLabelFormatSpec = sandbox['getLabelFormatSpec'] as (f: string) => { bcBarW: number; bcHeight: number; bcFont: number };
+      const renderBarcodeSvg = sandbox['renderBarcodeSvg'] as (code: string, sym: string, opts: { height: number; barWidth: number; fontSize: number }) => string;
+      const encodeCode128AutoIndices = sandbox['encodeCode128AutoIndices'] as (code: string) => number[];
+      const encodeEan13Bits = sandbox['encodeEan13Bits'] as (code: string) => { bits: string; displayCode: string } | null;
+
+      const formats = ['THERMAL_50X30', 'THERMAL_40X30', 'THERMAL_50X40', 'THERMAL_58', 'THERMAL_80', 'A4_SHEET'];
+      for (const fmt of formats) {
+        const spec = getLabelFormatSpec(fmt);
+        expect(Number.isInteger(spec.bcBarW)).toBe(true);
+        expect(spec.bcBarW).toBeGreaterThanOrEqual(2);
+        expect(spec.bcHeight).toBeGreaterThanOrEqual(68);
+
+        const svg = renderBarcodeSvg('NB-B202612080012', 'CODE128', {
+          height: spec.bcHeight,
+          barWidth: spec.bcBarW,
+          fontSize: spec.bcFont,
+        });
+        expect(svg).toContain('shape-rendering="crispEdges"');
+        expect(svg).toContain('fill="#FFFFFF"');
+        expect(svg).toContain('fill="#000000"');
+        expect(svg).toContain('NB-B202612080012');
+        const vbMatch = svg.match(/viewBox="0 0 (\d+) (\d+)"/);
+        expect(vbMatch).toBeTruthy();
+        const rectsX = Array.from(svg.matchAll(/<rect x="(\d+)" y="0" width="(\d+)" height="(\d+)" fill="#000000"/g))
+          .map((m) => Number(m[1]));
+        expect(rectsX.length).toBeGreaterThan(10);
+        // ISO/IEC 15417 minimum 10X quiet zone on left and right
+        expect(rectsX[0]).toBeGreaterThanOrEqual(10 * spec.bcBarW);
+      }
+
+      // Verify Code 128 Set C compaction saves modules vs uncompressed Set B
+      const compacted = encodeCode128AutoIndices('NB-B202612080012');
+      // 4 chars ("NB-B") + Switch C (99) + 6 pairs (12 digits) + Start B + Check + Stop = 14 symbols
+      expect(compacted.length).toBe(14);
+      expect(compacted[0]).toBe(104); // Start B
+      expect(compacted[5]).toBe(99);  // Code C switch
+      expect(compacted[compacted.length - 1]).toBe(106); // Stop
+
+      // Verify valid EAN-13 bit pattern (95 modules)
+      const ean = encodeEan13Bits('400638133393');
+      expect(ean).toBeTruthy();
+      expect(ean!.displayCode).toBe('4006381333931');
+      expect(ean!.bits.length).toBe(95);
+      expect(ean!.bits.startsWith('101')).toBe(true);
+      expect(ean!.bits.endsWith('101')).toBe(true);
+
+      // Verify print-log payload matches backend schema (labelFormat + copies)
+      expect(html).toContain("labelFormat: BATCH_PRINT_LOG_FORMAT_MAP[format] || '50x30'");
+      expect(html).toContain('copies: qty');
+    });
+
+    it('synchronizes batch depletion, preserves open shift on transient errors, resets customer, and prints OFFLINE SALE only (Issues 09–13)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).toContain('if (Array.isArray(resolved.fefoPreview) && state.posBatchesByProductId instanceof Map)');
+      expect(html).toContain('const decrementLocalSaleInventory = (soldLines) => {');
+      expect(html).toContain('function resetPosCustomerSelection()');
+      expect(html).toContain("if (shiftStatusError || shiftRes === undefined) {");
+      expect(html).toContain("if (!activeShift && shiftStatusError && state.activeShift && state.activeShift.status === 'OPEN'");
+      expect(html).toContain("timeoutMs: 35000");
+      expect(html).not.toContain('SAVED LOCALLY — PENDING SERVER SYNC');
+      expect(html).not.toContain('Unconfirmed by Server');
+    });
+
+    it('maps credit dashboard/aging fields properly, refreshes active credit views, and bypasses auth on staff invitation routes (Issues 14–17)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).toContain('dashRes?.activeCreditCustomers ?? dashRes?.activeAccountsCount ?? 0');
+      expect(html).toContain('dashRes?.monthCollections ?? dashRes?.totalCollectionsMonth ?? dashRes?.todayCollections');
+      expect(html).toContain('agingRes?.summary || agingRes?.buckets');
+      expect(html).toContain('aging?.summary || aging?.buckets');
+      expect(html).toContain('function refreshActiveCreditViews()');
+      expect(html).toContain("normalizedEndpoint.startsWith('/v1/auth/invitations/validate')");
+      expect(html).toContain("normalizedEndpoint.startsWith('/v1/auth/invitations/accept')");
     });
   });
 });
