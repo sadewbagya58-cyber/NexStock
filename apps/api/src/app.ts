@@ -85,6 +85,8 @@ import {
   ListStockConfigAlertsQuerySchema,
   StockConfigAlertResponseSchema,
   ResolveStockConfigAlertRequestSchema,
+  EnableDynamicBatchTrackingRequestSchema,
+  EnableDynamicBatchTrackingResponseSchema,
   MarketPriceLookupQuerySchema,
   MarketPriceLookupResponseSchema,
   ListStocktakeSessionsQuerySchema,
@@ -482,6 +484,7 @@ import {
   updateStockIntakeLot,
   listStockConfigAlerts,
   resolveStockConfigAlert,
+  enableDynamicBatchTracking,
   ensureDefaultWasteReasons,
   listWasteReasons,
   createWasteReason,
@@ -6049,6 +6052,40 @@ export async function buildApp(
             request.params.productId,
             request.headers['x-branch-id'] as string | undefined,
           ),
+      );
+    },
+  );
+
+  app.post(
+    '/v1/products/:productId/enable-batch-tracking',
+    {
+      schema: {
+        headers: AuthenticatedTenantHeadersSchema,
+        params: Type.Object({ productId: UuidSchema }),
+        body: Type.Optional(EnableDynamicBatchTrackingRequestSchema),
+        response: {
+          200: EnableDynamicBatchTrackingResponseSchema,
+          400: ProblemDetailsSchema,
+          401: ProblemDetailsSchema,
+          403: ProblemDetailsSchema,
+          404: ProblemDetailsSchema,
+          409: ProblemDetailsSchema,
+        },
+      },
+    },
+    async (request) => {
+      const principal = await verifySupabaseJwt(
+        request.headers.authorization,
+        jwksProvider,
+        jwtOptions,
+      );
+      const tenantId = request.headers['x-tenant-id'];
+      const traceId = String(request.id);
+
+      return withTenantTransaction(
+        options.db,
+        { tenantId, userId: principal.userId, traceId },
+        (trx) => enableDynamicBatchTracking(trx, request.params.productId, request.body),
       );
     },
   );

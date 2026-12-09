@@ -711,6 +711,13 @@ export function loadProfessionalTrialDefaultAndRepairMigrationSql(): string {
   return sqlText;
 }
 
+export function loadBatchTrackingAlertActionAndBarcodeTypeMigrationSql(): string {
+  const filename = '0041_batch_tracking_alert_action_and_barcode_type.sql';
+  const sqlText = readFileSync(resolve(migrationsDir, filename), 'utf-8');
+  assertPostgresMigrationSqlCompatible(sqlText, filename);
+  return sqlText;
+}
+
 export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[] {
   return [
     {
@@ -992,6 +999,13 @@ export function getOrderedPostgresMigrations(): readonly PostgresMigrationSpec[]
       name: '0040_professional_trial_default_and_repair',
       filename: '0040_professional_trial_default_and_repair.sql',
       sql: loadProfessionalTrialDefaultAndRepairMigrationSql(),
+    },
+    {
+      dialect: 'postgres',
+      version: 41,
+      name: '0041_batch_tracking_alert_action_and_barcode_type',
+      filename: '0041_batch_tracking_alert_action_and_barcode_type.sql',
+      sql: loadBatchTrackingAlertActionAndBarcodeTypeMigrationSql(),
     },
   ];
 }

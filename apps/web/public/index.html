@@ -1354,14 +1354,21 @@
       color: #000000;
       font-family: 'Courier New', Courier, monospace;
       padding: 16px;
-      max-width: 340px;
+      max-width: 360px;
       margin: 0 auto;
       border: 1px dashed #CCCCCC;
       font-size: 12px;
+      line-height: 1.38;
     }
     .receipt-center { text-align: center; }
     .receipt-divider { border-top: 1px dashed #000000; margin: 8px 0; }
-    .receipt-row { display: flex; justify-content: space-between; margin-bottom: 4px; }
+    .receipt-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+    .receipt-amt { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+    .receipt-item-block { margin-bottom: 6px; break-inside: avoid; page-break-inside: avoid; }
+    .receipt-item-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+    .receipt-item-name { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+    .receipt-item-detail { display: flex; justify-content: space-between; gap: 8px; font-size: 0.92em; color: #333333; padding-left: 6px; margin-top: 1px; }
+    .receipt-item-detail > span:first-child { white-space: nowrap; }
     .receipt-bold { font-weight: bold; }
 
     /* Barcode Labels & Print Layout */
@@ -4970,7 +4977,10 @@
     function formatTenantMoney(amount, currencyCode) {
       const curr = (currencyCode || getTenantCurrency()).toUpperCase();
       const decimals = getCurrencyMinorUnits(curr);
-      const numeric = typeof amount === 'number' ? amount : parseFloat(String(amount ?? '0'));
+      const raw = typeof amount === 'number'
+        ? amount
+        : String(amount ?? '0').trim().replace(/^[A-Z]{2,5}\s+/i, '').replace(/,/g, '');
+      const numeric = typeof raw === 'number' ? raw : parseFloat(raw);
       const safe = Number.isFinite(numeric) ? numeric : 0;
       return `${curr} ${safe.toFixed(decimals)}`;
     }
@@ -7652,6 +7662,9 @@
           if (p.primaryBarcode) state.posProductsMap.set(p.primaryBarcode.toLowerCase(), p);
           if (Array.isArray(p.barcodes)) {
             for (const b of p.barcodes) {
+              if (b && typeof b === 'object' && (b.batchId || b.stockIntakeLotId || b.sellingPriceOverride != null || b.isActive === false || (b.uomCode && b.uomCode !== (p.baseUom || 'PCS')))) {
+                continue;
+              }
               const bcStr = typeof b === 'string' ? b : b?.barcode;
               if (bcStr) state.posProductsMap.set(String(bcStr).toLowerCase(), p);
             }
@@ -12027,12 +12040,67 @@
         if (err && (err.errorCode === 'CAT_UOM_CHANGE_REQUIRES_WIZARD' || String(err.message || '').includes('Legacy UOM Correction Wizard'))) {
           closeModal();
           openLegacyUomWizardModal(productId, uomPayload.baseUom);
+        } else if (err && err.errorCode === 'CAT_INVALID_TRACKING_MODE_TRANSITION' && (trackingMode === 'BATCH' || trackingMode === 'BATCH_EXPIRY')) {
+          closeModal();
+          openDynamicBatchTrackingUpgradeModal(productId, trackingMode, name);
         }
       } finally {
         state.isSubmittingProduct = false;
         if (submitBtn) {
           submitBtn.disabled = false;
           submitBtn.textContent = 'Save Changes';
+        }
+      }
+    }
+
+    function openDynamicBatchTrackingUpgradeModal(productId, targetMode = 'BATCH', productName = '') {
+      const modeLabel = targetMode === 'BATCH_EXPIRY' ? 'BATCH + EXPIRY' : 'BATCH';
+      openModal({
+        title: `Enable Dynamic Batch Tracking`,
+        maxWidth: '520px',
+        bodyHtml: `
+          <div style="font-size: 13px; color: var(--text-secondary); margin-bottom: 12px;">
+            <strong>${escapeHtml(productName || 'This product')}</strong> currently has existing inventory balances with tracking disabled (<code>NONE</code>).
+          </div>
+          <div style="padding: 10px 12px; border-radius: 8px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.25); font-size: 12.5px; margin-bottom: 14px;">
+            Converting to <strong>${escapeHtml(modeLabel)}</strong> will safely promote existing unbatched stock lots and residual warehouse balances into traceable inventory batches with canonical batch barcodes — preserving all existing stock quantities, unit costs, selling prices, and historical ledger records.
+          </div>
+          <div class="form-group" style="margin-bottom: 0;">
+            <label class="form-label">Target Tracking Mode</label>
+            <select class="form-select" id="upgradeBatchTargetMode">
+              <option value="BATCH" ${targetMode === 'BATCH' ? 'selected' : ''}>BATCH — Batch / Lot Number Tracking</option>
+              <option value="BATCH_EXPIRY" ${targetMode === 'BATCH_EXPIRY' ? 'selected' : ''}>BATCH_EXPIRY — Batch &amp; Expiry Date Tracking (FEFO)</option>
+            </select>
+          </div>
+        `,
+        footerHtml: `
+          <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button class="btn btn-primary" id="btnConfirmEnableBatchTracking" onclick="confirmDynamicBatchTrackingUpgrade('${productId}')">Convert Existing Stock &amp; Enable</button>
+        `
+      });
+    }
+
+    async function confirmDynamicBatchTrackingUpgrade(productId) {
+      const mode = document.getElementById('upgradeBatchTargetMode')?.value || 'BATCH';
+      const btn = document.getElementById('btnConfirmEnableBatchTracking');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-sm" style="width:12px;height:12px;border-width:2px;"></span> Migrating...';
+      }
+      try {
+        const res = await apiFetch(`/v1/products/${encodeURIComponent(productId)}/enable-batch-tracking`, {
+          method: 'POST',
+          body: JSON.stringify({ trackingMode: mode })
+        });
+        invalidateProductCatalogCaches('updated', res?.product || { id: productId, trackingMode: mode });
+        state.cachedBatches = null;
+        showToast(`Batch tracking (${mode}) enabled (${res?.batchesCreated || 0} batch record(s) linked)`, 'success');
+        closeModal();
+        await renderProductsView();
+      } catch (err) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Convert Existing Stock & Enable';
         }
       }
     }
@@ -15286,7 +15354,10 @@
                 const sevClass = a.severity === 'CONFLICT' ? 'badge-red' : (a.severity === 'WARNING' ? 'badge-yellow' : 'badge-blue');
                 const prev = a.previousConfig || {};
                 const inc = a.incomingConfig || {};
-                const reasons = Array.isArray(a.changeTypes) ? a.changeTypes.join(', ') : (Array.isArray(a.changeReasons) ? a.changeReasons.join(', ') : '');
+                const changeList = Array.isArray(a.changeTypes) ? a.changeTypes : (Array.isArray(a.changeReasons) ? a.changeReasons : []);
+                const reasons = changeList.join(', ');
+                const prodRec = (state.cachedProducts || []).find(x => x.id === a.productId) || (state.posCachedProducts || []).find(x => x.id === a.productId);
+                const canOfferBatchUpgrade = (prodRec?.trackingMode === 'NONE' || changeList.includes('BATCH_TRACKING_RECOMMENDED'));
                 return `
                   <div class="stock-config-alert-card">
                     <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap;">
@@ -15318,6 +15389,9 @@
                     </div>
                     ${a.status === 'PENDING' ? `
                       <div style="display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end;">
+                        ${canOfferBatchUpgrade ? `
+                          <button class="btn btn-primary btn-sm" onclick="resolveStockConfigAlertAction('${a.id}', 'ENABLE_BATCH_TRACKING', '', this)">📦 Enable Batch Tracking</button>
+                        ` : ''}
                         <button class="btn btn-secondary btn-sm" onclick="resolveStockConfigAlertAction('${a.id}', 'KEEP_GLOBAL_PRICE')">Keep Current POS Price</button>
                         <button class="btn btn-secondary btn-sm" onclick="resolveStockConfigAlertAction('${a.id}', 'SET_INTAKE_SPECIFIC_PRICE', '${escapeHtml(inc.sellingPrice || inc.proposedSellingPrice || prev.sellingPrice || prev.globalSellingPrice || '')}')">Set Intake-Specific Price</button>
                         <button class="btn btn-primary btn-sm" onclick="resolveStockConfigAlertAction('${a.id}', 'CREATE_INTAKE_BARCODE', '${escapeHtml(inc.sellingPrice || inc.proposedSellingPrice || '')}')">🏷️ Create Intake Barcode</button>
@@ -15411,7 +15485,12 @@
           })
         });
         const genBc = res?.createdBarcode?.barcode || res?.barcode || barcode;
-        if (action === 'CREATE_INTAKE_BARCODE' && genBc) {
+        if (action === 'ENABLE_BATCH_TRACKING') {
+          invalidateProductCatalogCaches('updated', res?.product || null);
+          state.cachedBatches = null;
+          showToast('Dynamic Batch Tracking enabled & existing stock converted into traceable batches', 'success');
+        } else if (action === 'CREATE_INTAKE_BARCODE' && genBc) {
+          invalidateProductCatalogCaches('updated', null);
           showToast(`Generated & mapped intake barcode: ${genBc}`, 'success');
         } else {
           showToast(`Stock configuration alert resolved (${action})`, 'success');
@@ -16176,7 +16255,7 @@
       const cachedBr = (state.cachedBranches || []).find(b => b.id === (found.branchId || state.branchId)) || null;
       const receiptData = {
         invoiceNumber: found.invoiceNumber,
-        businessName: state.tenantName || 'NexStock Retail',
+        businessName: state.tenantName || 'Retail Store',
         shopDisplayName: found.shopDisplayName || state.tenantBranding?.shopDisplayName || null,
         branchName: found.branchName || cachedBr?.name || state.branchName || 'Main Store',
         branchCode: cachedBr?.code || null,
@@ -16471,6 +16550,9 @@
           if (p.primaryBarcode) state.posProductsMap.set(p.primaryBarcode.toLowerCase(), p);
           if (Array.isArray(p.barcodes)) {
             for (const b of p.barcodes) {
+              if (b && typeof b === 'object' && (b.batchId || b.stockIntakeLotId || b.sellingPriceOverride != null || b.isActive === false || (b.uomCode && b.uomCode !== (p.baseUom || 'PCS')))) {
+                continue;
+              }
               const bcStr = typeof b === 'string' ? b : b?.barcode;
               if (bcStr) state.posProductsMap.set(String(bcStr).toLowerCase(), p);
             }
@@ -17449,8 +17531,8 @@
         return;
       }
 
-      // 0a. FAST-PATH for cached internal batch barcodes (NB-B...)
-      if (/^nb-b/i.test(cleanCode) && state.posBatchBarcodeMap instanceof Map && state.posBatchBarcodeMap.has(lowerCode)) {
+      // 0a. FAST-PATH for any cached exact batch barcode (NB-B... or synced custom batch barcode)
+      if (state.posBatchBarcodeMap instanceof Map && state.posBatchBarcodeMap.has(lowerCode)) {
         const cachedBatch = state.posBatchBarcodeMap.get(lowerCode);
         const fastProd = state.posProductsMap ? state.posProductsMap.get(cachedBatch.productId) : null;
         const batchAvail = parseFloat(cachedBatch.availableQty || '0') || 0;
@@ -17486,8 +17568,8 @@
         }
       }
 
-      // 0b. FAST-PATH: Instant in-memory index lookup (<5ms for cached STANDARD NONE & FEFO BATCH items)
-      const looksLikeSpecialCode = cleanCode.startsWith('(01)') || /^nb-[bs]/i.test(cleanCode) || cleanCode.length > 24;
+      // 0b. FAST-PATH: Instant in-memory index lookup (<5ms for cached generic STANDARD NONE & FEFO BATCH items)
+      const looksLikeSpecialCode = cleanCode.startsWith('(01)') || /^nb-/i.test(cleanCode) || cleanCode.length > 24;
       if (!looksLikeSpecialCode && state.posProductsMap && state.posProductsMap.has(lowerCode)) {
         const fastProd = state.posProductsMap.get(lowerCode);
         const hasCustomConversions = Array.isArray(fastProd?.unitConversions) && fastProd.unitConversions.length > 0;
@@ -17899,11 +17981,19 @@
         btn.innerHTML = '<span class="spinner-sm" style="width:12px;height:12px;border-width:2px;"></span>';
       }
 
+      const stockRefEl = inputId === 'newAltBarcodeCode' ? document.getElementById('newAltBarcodeStockRef') : null;
+      const isBatchTarget = Boolean(stockRefEl && String(stockRefEl.value || '').startsWith('BATCH:'));
+
       try {
-        const res = await apiFetch(`/v1/products/generate-barcode?symbology=${encodeURIComponent(symbology)}`, {
-          method: 'POST',
-          body: JSON.stringify({ symbology })
-        });
+        const res = (isBatchTarget && symbology !== 'EAN13')
+          ? await apiFetch(`/v1/products/generate-barcode?symbology=${encodeURIComponent(symbology)}&prefix=NB-B`, {
+              method: 'POST',
+              body: JSON.stringify({ symbology, prefix: 'NB-B' })
+            })
+          : await apiFetch(`/v1/products/generate-barcode?symbology=${encodeURIComponent(symbology)}`, {
+              method: 'POST',
+              body: JSON.stringify({ symbology })
+            });
         if (res && res.barcode && input) {
           input.value = res.barcode;
           if (res.symbology && symbologySelect) {
@@ -18317,9 +18407,17 @@
       const atPageRules = atPageMatches ? atPageMatches.join('\n') : '';
       const scopedPrintRules = pageStyles.replace(/@page\s*\{[^}]*\}/g, '');
       const hasCustomNarrowWidth = Boolean(pageDims && pageDims.w && (String(pageDims.w).includes('58mm') || String(pageDims.w).includes('80mm')));
-      const mountWidthRule = hasCustomNarrowWidth
-        ? `width: ${String(pageDims.w).includes('58mm') ? '54mm' : '76mm'} !important; max-width: ${String(pageDims.w).includes('58mm') ? '54mm' : '76mm'} !important; margin: 0 auto !important;`
-        : 'width: 100%; max-width: none;';
+      const narrowMountW = String(pageDims?.w || '').includes('58mm') ? '54mm' : '76mm';
+      const responsiveMountCss = hasCustomNarrowWidth
+        ? `
+          @media print and (max-width: 119mm) {
+            #nexstockPrintMount { width: ${narrowMountW} !important; max-width: ${narrowMountW} !important; margin: 0 auto !important; }
+          }
+          @media print and (min-width: 120mm) {
+            #nexstockPrintMount { width: 100% !important; max-width: 175mm !important; margin: 0 auto !important; }
+          }
+        `
+        : '';
 
       return `
         ${atPageRules}
@@ -18327,10 +18425,11 @@
         @media print {
           html, body { display: block !important; position: static !important; width: auto; max-width: none; height: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: #ffffff !important; color: #111827 !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
           body > *:not(#nexstockPrintMount) { display: none !important; }
-          #nexstockPrintMount { display: block !important; position: static !important; ${mountWidthRule} padding: 0 !important; background: #ffffff !important; color: #111827 !important; --bg-primary: #ffffff; --bg-surface: #f8fafc; --bg-elevated: #f1f5f9; --text-primary: #111827; --text-secondary: #475569; --text-muted: #64748b; --border-color: #cbd5e1; --border-subtle: #cbd5e1; --accent-primary: #2563eb; --status-success: #059669; --status-warning: #d97706; --status-danger: #dc2626; }
+          #nexstockPrintMount { display: block !important; position: static !important; width: 100%; max-width: none; padding: 0 !important; background: #ffffff !important; color: #111827 !important; --bg-primary: #ffffff; --bg-surface: #f8fafc; --bg-elevated: #f1f5f9; --text-primary: #111827; --text-secondary: #475569; --text-muted: #64748b; --border-color: #cbd5e1; --border-subtle: #cbd5e1; --accent-primary: #2563eb; --status-success: #059669; --status-warning: #d97706; --status-danger: #dc2626; }
           ${NEXSTOCK_PRINT_BASE_CSS}
           ${scopedPrintRules}
         }
+        ${responsiveMountCss}
       `;
     }
 
@@ -18599,7 +18698,7 @@
 
     function getBarcodeLabelShopHeaderHtml(spec = null, forPrint = false) {
       const branding = state.tenantBranding || {};
-      const shopName = branding.shopDisplayName || state.tenantName || 'NexStock Store';
+      const shopName = branding.shopDisplayName || state.tenantName || 'Store Label';
       const logoUrl = branding.logoUrl ? resolveMediaUrl(branding.logoUrl) : '';
       const logoH = (spec && spec.logoH) ? spec.logoH : '14px';
       if (forPrint) {
@@ -18703,7 +18802,7 @@
           .shop-label-store { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
           .print-sku { font-size: ${spec.metaPt}; font-weight: 700; text-transform: uppercase; line-height: 1.05; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-name { font-size: ${spec.prodPt}; font-weight: 700; line-height: 1.1; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-          .print-barcode { width: 100%; display: flex; justify-content: center; align-items: center; overflow: hidden; }
+          .print-barcode { width: 100%; height: ${spec.svgH}; min-height: ${spec.svgH}; flex-shrink: 0; display: flex; justify-content: center; align-items: center; overflow: hidden; }
           .print-price { font-size: ${spec.pricePt}; font-weight: 800; line-height: 1.05; white-space: nowrap; }
         `;
         printableHtml = Array.from({ length: qty }, () => singleLabelCard).join('');
@@ -18718,7 +18817,7 @@
           .shop-label-store { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
           .print-sku { font-size: ${spec.metaPt}; font-weight: 700; text-transform: uppercase; line-height: 1.05; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-name { font-size: ${spec.prodPt}; font-weight: 700; line-height: 1.1; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-          .print-barcode { width: 100%; display: flex; justify-content: center; align-items: center; overflow: hidden; }
+          .print-barcode { width: 100%; height: ${spec.svgH}; min-height: ${spec.svgH}; flex-shrink: 0; display: flex; justify-content: center; align-items: center; overflow: hidden; }
           .print-price { font-size: ${spec.pricePt}; font-weight: 800; line-height: 1.05; white-space: nowrap; }
         `;
         printableHtml = `<div class="print-sheet-grid">${Array.from({ length: qty }, () => singleLabelCard).join('')}</div>`;
@@ -18791,6 +18890,7 @@
         if (p && primaryBarcodeObj?.barcode) {
           p.primaryBarcode = primaryBarcodeObj.barcode;
         }
+        const primarySym = /^\d{12,13}$/.test(String(primaryBarcode).trim()) ? 'EAN13' : (primaryBarcodeObj?.barcodeType || primaryBarcodeObj?.symbology || 'CODE128');
         const priceFormatted = formatTenantMoney(primaryBarcodeObj?.effectiveSellingPrice || p.sellingPrice);
         const sellableUoms = getPosProductSellableUoms(p);
         const allProductUoms = Array.from(new Set([
@@ -18809,10 +18909,10 @@
                   <span id="previewLabelFormatBadge">50mm &times; 30mm</span>
                 </div>
                 ${getBarcodeLabelShopHeaderHtml(null, false)}
-                <div class="barcode-label-sku" id="previewLabelMeta">${escapeHtml(p.sku)} &bull; ${escapeHtml(primaryBarcodeObj?.uomCode || p.baseUom || 'PCS')}${primaryBarcodeObj?.intakeCode ? ` &bull; ${escapeHtml(primaryBarcodeObj.intakeCode)}` : ''}</div>
+                <div class="barcode-label-sku" id="previewLabelMeta">${escapeHtml(p.sku)} &bull; ${escapeHtml(primaryBarcodeObj?.uomCode || p.baseUom || 'PCS')}${primaryBarcodeObj?.intakeCode ? ` &bull; ${escapeHtml(primaryBarcodeObj.intakeCode)}` : ''}${primaryBarcodeObj?.batchNumber ? ` &bull; Batch ${escapeHtml(primaryBarcodeObj.batchNumber)}` : ''}</div>
                 <div class="barcode-label-title" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
                 <div class="barcode-svg-container" id="previewLabelSvg">
-                  ${primaryBarcode ? renderBarcodeSvg(primaryBarcode, 'CODE128', { height: 44, barWidth: 1.8 }) : '<div style="padding:16px; color:#64748B;">No primary barcode assigned</div>'}
+                  ${primaryBarcode ? renderBarcodeSvg(primaryBarcode, primarySym, { height: 60, barWidth: 2, quietZoneModules: 12 }) : '<div style="padding:16px; color:#64748B;">No primary barcode assigned</div>'}
                 </div>
                 <div class="barcode-label-price" id="previewLabelPrice">${priceFormatted}</div>
               </div>
@@ -19040,11 +19140,12 @@
         const refTag = b.serialNumber
           ? ` • SN ${b.serialNumber}`
           : (b.intakeCode ? ` • ${b.intakeCode}` : (b.batchNumber ? ` • ${b.batchNumber}` : ''));
-        const svg = renderBarcodeSvg(b.barcode, b.barcodeType || 'CODE128', {
+        const sym = /^\d{12,13}$/.test(String(b.barcode || '').trim()) ? 'EAN13' : (b.barcodeType || b.symbology || 'CODE128');
+        const svg = renderBarcodeSvg(b.barcode, sym, {
           height: spec.bcHeight,
           barWidth: spec.bcBarW,
           fontSize: spec.bcFont,
-          quietZone: 8,
+          quietZoneModules: 12,
           svgStyle: `width:100%; max-width:${spec.svgMaxW}; height:${spec.svgH}; max-height:${spec.svgH}; display:block; margin:0 auto;`
         });
         const card = `
@@ -19071,7 +19172,7 @@
           .shop-label-store { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
           .print-sku { font-size: ${spec.metaPt}; font-weight: 700; text-transform: uppercase; line-height: 1.05; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-name { font-size: ${spec.prodPt}; font-weight: 700; line-height: 1.1; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-          .print-barcode { width: 100%; display: flex; justify-content: center; align-items: center; overflow: hidden; }
+          .print-barcode { width: 100%; height: ${spec.svgH}; min-height: ${spec.svgH}; flex-shrink: 0; display: flex; justify-content: center; align-items: center; overflow: hidden; }
           .print-price { font-size: ${spec.pricePt}; font-weight: 800; line-height: 1.05; white-space: nowrap; }
         `;
         printHtmlDocument(cardsHtml.join(''), pageStyles, { w: spec.w, h: spec.h });
@@ -19085,7 +19186,7 @@
           .shop-label-store { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
           .print-sku { font-size: ${spec.metaPt}; font-weight: 700; text-transform: uppercase; line-height: 1.05; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .print-name { font-size: ${spec.prodPt}; font-weight: 700; line-height: 1.1; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-          .print-barcode { width: 100%; display: flex; justify-content: center; align-items: center; overflow: hidden; }
+          .print-barcode { width: 100%; height: ${spec.svgH}; min-height: ${spec.svgH}; flex-shrink: 0; display: flex; justify-content: center; align-items: center; overflow: hidden; }
           .print-price { font-size: ${spec.pricePt}; font-weight: 800; line-height: 1.05; white-space: nowrap; }
         `;
         printHtmlDocument(`<div class="print-sheet-grid">${cardsHtml.join('')}</div>`, pageStyles, { w: '210mm', h: '297mm' });
@@ -19148,6 +19249,8 @@
           })
         });
         showToast(`Barcode ${code} mapped (${uomCode || 'base'})`, 'success');
+        state.cachedBatches = null;
+        invalidateProductCatalogCaches('updated', { id: productId });
         openBarcodeLabelModal(productId);
       } catch (err) {
         showToast(`Failed to add barcode: ${err.detail || err.message}`, 'error');
@@ -19180,6 +19283,8 @@
         if (p && updated && updated.barcode) {
           p.primaryBarcode = updated.barcode;
         }
+        state.cachedBatches = null;
+        invalidateProductCatalogCaches('updated', { id: productId });
         openBarcodeLabelModal(productId);
       } catch (err) {
         showToast(`Failed to make primary: ${err.detail || err.message}`, 'error');
@@ -19228,6 +19333,8 @@
           body: JSON.stringify({ isActive: nextActive })
         });
         showToast(`Barcode ${nextActive ? 'activated' : 'deactivated'}`, 'success');
+        state.cachedBatches = null;
+        invalidateProductCatalogCaches('updated', { id: productId });
         openBarcodeLabelModal(productId);
       } catch (err) {
         showToast(`Failed to update barcode: ${err.detail || err.message}`, 'error');
@@ -21085,6 +21192,54 @@
         state.activeCheckoutKey = crypto.randomUUID();
       }
       const idempotencyKey = state.activeCheckoutKey;
+      let committedOnlineSale = null;
+
+      const decrementLocalSaleInventory = (soldLines) => {
+        for (const l of (soldLines || [])) {
+          const baseDelta = parseFloat(l.normalizedBaseQty ?? l.quantity ?? '0');
+          if (!Number.isFinite(baseDelta) || baseDelta <= 0) continue;
+          const prod = (state.posCachedProducts || []).find(p => p.id === l.productId);
+          if (prod && prod.availableQuantity != null) {
+            prod.availableQuantity = Math.max(0, parseFloat(prod.availableQuantity) - baseDelta).toString();
+          }
+          if (state.posProductsMap instanceof Map) {
+            const mappedProd = state.posProductsMap.get(l.productId);
+            if (mappedProd && mappedProd.availableQuantity != null && mappedProd !== prod) {
+              mappedProd.availableQuantity = Math.max(0, parseFloat(mappedProd.availableQuantity) - baseDelta).toString();
+            }
+          }
+          if (l.batchId) {
+            if (state.posBatchesByProductId instanceof Map) {
+              const pBatches = state.posBatchesByProductId.get(l.productId) || [];
+              const bIdx = pBatches.findIndex(b => b.batchId === l.batchId);
+              if (bIdx >= 0) {
+                const nextAvail = Math.max(0, (parseFloat(pBatches[bIdx].availableQty || '0') || 0) - baseDelta);
+                if (nextAvail <= 1e-9) {
+                  const removed = pBatches.splice(bIdx, 1)[0];
+                  if (removed?.internalBarcode && state.posBatchBarcodeMap instanceof Map) {
+                    state.posBatchBarcodeMap.delete(String(removed.internalBarcode).toLowerCase());
+                  }
+                } else {
+                  pBatches[bIdx].availableQty = String(nextAvail);
+                }
+              }
+            }
+            if (Array.isArray(state.cachedBatches)) {
+              const cb = state.cachedBatches.find(b => b.id === l.batchId);
+              if (cb) {
+                const nextCur = Math.max(0, (parseFloat(cb.currentQuantity || '0') || 0) - baseDelta);
+                cb.currentQuantity = String(nextCur);
+                const nextAv = Math.max(0, nextCur - (parseFloat(cb.reservedQuantity || '0') || 0));
+                cb.availableQuantity = String(nextAv);
+                if (nextAv <= 1e-9) cb.status = 'DEPLETED';
+              }
+            }
+          }
+        }
+        if (typeof renderPosProductSections === 'function') {
+          renderPosProductSections();
+        }
+      };
 
       const executeOfflineCashSave = async () => {
         if (!window.NexStockOfflineClient) {
@@ -21136,62 +21291,24 @@
           idempotencyKey,
         });
 
-        const decrementLocalSaleInventory = (soldLines) => {
-          for (const l of (soldLines || [])) {
-            const baseDelta = parseFloat(l.normalizedBaseQty ?? l.quantity ?? '0');
-            if (!Number.isFinite(baseDelta) || baseDelta <= 0) continue;
-            const prod = (state.posCachedProducts || []).find(p => p.id === l.productId);
-            if (prod && prod.availableQuantity != null) {
-              prod.availableQuantity = Math.max(0, parseFloat(prod.availableQuantity) - baseDelta).toString();
-            }
-            if (l.batchId) {
-              if (state.posBatchesByProductId instanceof Map) {
-                const list = state.posBatchesByProductId.get(l.productId);
-                if (Array.isArray(list)) {
-                  const bIdx = list.findIndex(b => b.batchId === l.batchId);
-                  if (bIdx >= 0) {
-                    const nextAvail = Math.max(0, (parseFloat(list[bIdx].availableQty || '0') || 0) - baseDelta);
-                    if (nextAvail <= 1e-9) {
-                      const removed = list.splice(bIdx, 1)[0];
-                      if (removed?.internalBarcode && state.posBatchBarcodeMap instanceof Map) {
-                        state.posBatchBarcodeMap.delete(String(removed.internalBarcode).toLowerCase());
-                      }
-                    } else {
-                      list[bIdx].availableQty = String(nextAvail);
-                    }
-                  }
-                }
-              }
-              if (Array.isArray(state.cachedBatches)) {
-                const cb = state.cachedBatches.find(b => b.id === l.batchId);
-                if (cb) {
-                  const nextCur = Math.max(0, (parseFloat(cb.currentQuantity || '0') || 0) - baseDelta);
-                  cb.currentQuantity = String(nextCur);
-                  const nextAv = Math.max(0, nextCur - (parseFloat(cb.reservedQuantity || '0') || 0));
-                  cb.availableQuantity = String(nextAv);
-                  if (nextAv <= 1e-9) cb.status = 'DEPLETED';
-                }
-              }
-            }
-          }
-          if (typeof renderPosProductSections === 'function') {
-            renderPosProductSections();
-          }
-        };
-
         showToast(`Offline sale recorded (${offSale.invoiceNumber})`, 'warning');
         state.activeCheckoutKey = null;
-        resetPosCustomerSelection();
-        state.cart = [];
-        renderPosCartPanel();
-
-        decrementLocalSaleInventory(enrichedLines);
-        await updatePosOfflineFreshnessBadge();
+        try {
+          resetPosCustomerSelection();
+          state.cart = [];
+          renderPosCartPanel();
+          decrementLocalSaleInventory(enrichedLines);
+        } catch (postCommitErr) {
+          console.error('Post-commit offline UI sync warning:', postCommitErr);
+        }
+        try {
+          await updatePosOfflineFreshnessBadge();
+        } catch {}
 
         const activeOfflineBranch = (state.cachedBranches || []).find(b => b.id === (offSale.branchId || state.branchId)) || {};
         const offReceiptData = {
           invoiceNumber: offSale.invoiceNumber,
-          businessName: state.tenantName || 'NexStock Retail',
+          businessName: state.tenantName || 'Retail Store',
           shopDisplayName: offSale.shopDisplayName || state.shopDisplayName || null,
           branchCode: offSale.branchCode || activeOfflineBranch.code || null,
           branchName: offSale.branchName || activeOfflineBranch.name || state.branchName || 'Main Store',
@@ -21263,65 +21380,70 @@
       };
 
       const completeOnlineSale = (sale) => {
+        committedOnlineSale = sale;
         const completedCustId = state.selectedCheckoutCustomerId || null;
         const completedCustName = sale.customerName || state.selectedCheckoutCustomerName || (completedCustId ? (state.cachedCustomers?.find(c => c.id === completedCustId)?.name || null) : null);
 
         showToast(`Sale completed! Invoice: ${sale.invoiceNumber}`, 'success');
         state.activeCheckoutKey = null;
-        resetPosCustomerSelection();
+        try { resetPosCustomerSelection(); } catch {}
         state.cart = [];
         renderPosCartPanel();
 
-        if (sale.id) {
-          recentlyCommittedSaleIds.add(sale.id);
-          if (recentlyCommittedSaleIds.size > 100) {
-            recentlyCommittedSaleIds.delete(recentlyCommittedSaleIds.values().next().value);
+        try {
+          if (sale.id) {
+            recentlyCommittedSaleIds.add(sale.id);
+            if (recentlyCommittedSaleIds.size > 100) {
+              recentlyCommittedSaleIds.delete(recentlyCommittedSaleIds.values().next().value);
+            }
           }
-        }
 
-        if (Array.isArray(sale.lines)) {
-          decrementLocalSaleInventory(sale.lines);
-        }
+          if (Array.isArray(sale.lines)) {
+            decrementLocalSaleInventory(sale.lines);
+          }
 
-        if (typeof BroadcastChannel !== 'undefined') {
-          try {
-            const bc = new BroadcastChannel('nexstock_sync');
-            bc.postMessage({
-              type: 'STOCK_CHANGED',
-              eventId: `local-sale-${sale.id}`,
-              tenantId: state.tenantId,
-              branchId: state.branchId,
-              warehouseId: state.warehouseId,
-              saleId: sale.id,
-              invoiceNumber: sale.invoiceNumber,
-              lines: (sale.lines || []).map(l => {
-                const prod = (state.posCachedProducts || []).find(p => p.id === l.productId);
-                const baseDelta = parseFloat(l.normalizedBaseQty ?? l.quantity ?? '0');
-                return {
-                  productId: l.productId,
-                  batchId: l.batchId || null,
-                  quantity: l.quantity,
-                  qtyDelta: Number.isFinite(baseDelta) ? (-baseDelta).toString() : null,
-                  balanceAfter: prod?.availableQuantity ?? null,
-                };
-              })
-            });
-            if (completedCustId) {
+          if (typeof BroadcastChannel !== 'undefined') {
+            try {
+              const bc = new BroadcastChannel('nexstock_sync');
               bc.postMessage({
-                type: 'CREDIT_ACCOUNT_CHANGED',
+                type: 'STOCK_CHANGED',
+                eventId: `local-sale-${sale.id}`,
                 tenantId: state.tenantId,
                 branchId: state.branchId,
-                customerId: completedCustId
+                warehouseId: state.warehouseId,
+                saleId: sale.id,
+                invoiceNumber: sale.invoiceNumber,
+                lines: (sale.lines || []).map(l => {
+                  const prod = (state.posCachedProducts || []).find(p => p.id === l.productId);
+                  const baseDelta = parseFloat(l.normalizedBaseQty ?? l.quantity ?? '0');
+                  return {
+                    productId: l.productId,
+                    batchId: l.batchId || null,
+                    quantity: l.quantity,
+                    qtyDelta: Number.isFinite(baseDelta) ? (-baseDelta).toString() : null,
+                    balanceAfter: prod?.availableQuantity ?? null,
+                  };
+                })
               });
-            }
-            bc.close();
-          } catch {}
+              if (completedCustId) {
+                bc.postMessage({
+                  type: 'CREDIT_ACCOUNT_CHANGED',
+                  tenantId: state.tenantId,
+                  branchId: state.branchId,
+                  customerId: completedCustId
+                });
+              }
+              bc.close();
+            } catch {}
+          }
+        } catch (postCommitErr) {
+          console.error('Post-commit local state sync warning:', postCommitErr);
         }
 
         const onlineSaleBranch = (state.cachedBranches || []).find(b => b.id === (sale.branchId || state.branchId)) || {};
         const receiptData = {
           invoiceNumber: sale.invoiceNumber,
-          businessName: state.tenantName || 'NexStock Retail',
+          businessName: state.tenantName || 'Retail Store',
           shopDisplayName: sale.shopDisplayName || state.shopDisplayName || null,
           branchCode: sale.branchCode || onlineSaleBranch.code || null,
           branchName: sale.branchName || onlineSaleBranch.name || state.branchName || 'Main Store',
@@ -21378,8 +21500,13 @@
           },
           body: JSON.stringify(checkoutPayload)
         });
+        committedOnlineSale = sale;
         completeOnlineSale(sale);
       } catch (err) {
+        if (committedOnlineSale) {
+          completeOnlineSale(committedOnlineSale);
+          return;
+        }
         if (err && (err.isTimeout || err.errorCode === 'ERR_IDEMPOTENCY_IN_PROGRESS' || err.status >= 500)) {
           if (submitBtn) submitBtn.innerText = 'Verifying Payment...';
           for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -21493,12 +21620,26 @@
         pageDims = { w: '80mm', h: pageH };
         pageStyles = `
           @page { size: 80mm ${pageH}; margin: 2mm; }
-          html, body { width: 76mm !important; max-width: 76mm !important; margin: 0 auto !important; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace, sans-serif; font-size: 12px; line-height: 1.35; color: #000; background: #fff; }
-          .thermal-receipt-sheet { width: 74mm !important; max-width: 74mm !important; margin: 0 auto; padding: 3mm 2mm; box-sizing: border-box; }
+          html, body { width: 100%; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace, sans-serif; font-size: 12px; line-height: 1.38; color: #000; background: #fff; }
+          .thermal-receipt-sheet { width: 74mm; max-width: 100%; margin: 0 auto; padding: 3mm 2mm; box-sizing: border-box; }
+          @media print and (max-width: 119mm) {
+            html, body { width: 76mm !important; max-width: 76mm !important; margin: 0 auto !important; }
+            .thermal-receipt-sheet { width: 74mm !important; max-width: 74mm !important; }
+          }
+          @media print and (min-width: 120mm) {
+            html, body { width: 100% !important; max-width: none !important; margin: 0 !important; font-size: 13.5px !important; }
+            .thermal-receipt-sheet { width: 100% !important; max-width: 165mm !important; padding: 8mm 6mm !important; }
+          }
           .receipt-center { text-align: center; }
           .receipt-bold { font-weight: 700; }
           .receipt-divider { border-top: 1px dashed #000; margin: 6px 0; }
-          .receipt-row { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 3px; break-inside: avoid; page-break-inside: avoid; }
+          .receipt-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 3px; break-inside: avoid; page-break-inside: avoid; }
+          .receipt-amt { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+          .receipt-item-block { margin-bottom: 5px; break-inside: avoid; page-break-inside: avoid; }
+          .receipt-item-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+          .receipt-item-name { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+          .receipt-item-detail { display: flex; justify-content: space-between; gap: 8px; font-size: 0.9em; color: #333; padding-left: 4px; margin-top: 1px; }
+          .receipt-item-detail > span:first-child { white-space: nowrap; }
           .receipt-footer { text-align: center; font-size: 11px; margin-top: 10px; break-inside: avoid; page-break-inside: avoid; }
         `;
       } else if (format === 'THERMAL_58') {
@@ -21506,43 +21647,62 @@
         pageDims = { w: '58mm', h: pageH };
         pageStyles = `
           @page { size: 58mm ${pageH}; margin: 2mm; }
-          html, body { width: 54mm !important; max-width: 54mm !important; margin: 0 auto !important; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace, sans-serif; font-size: 10px; line-height: 1.3; color: #000; background: #fff; }
-          .thermal-receipt-sheet { width: 52mm !important; max-width: 52mm !important; margin: 0 auto; padding: 2mm 1.5mm; box-sizing: border-box; }
+          html, body { width: 100%; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace, sans-serif; font-size: 10px; line-height: 1.32; color: #000; background: #fff; }
+          .thermal-receipt-sheet { width: 52mm; max-width: 100%; margin: 0 auto; padding: 2mm 1.5mm; box-sizing: border-box; }
+          @media print and (max-width: 119mm) {
+            html, body { width: 54mm !important; max-width: 54mm !important; margin: 0 auto !important; }
+            .thermal-receipt-sheet { width: 52mm !important; max-width: 52mm !important; }
+          }
+          @media print and (min-width: 120mm) {
+            html, body { width: 100% !important; max-width: none !important; margin: 0 !important; font-size: 13px !important; }
+            .thermal-receipt-sheet { width: 100% !important; max-width: 165mm !important; padding: 8mm 6mm !important; }
+          }
           .receipt-center { text-align: center; }
           .receipt-bold { font-weight: 700; }
           .receipt-divider { border-top: 1px dashed #000; margin: 4px 0; }
-          .receipt-row { display: flex; justify-content: space-between; gap: 4px; margin-bottom: 2px; break-inside: avoid; page-break-inside: avoid; }
-          .receipt-footer { text-align: center; font-size: 9px; margin-top: 8px; break-inside: avoid; page-break-inside: avoid; }
+          .receipt-row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 2px; break-inside: avoid; page-break-inside: avoid; }
+          .receipt-amt { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+          .receipt-item-block { margin-bottom: 4px; break-inside: avoid; page-break-inside: avoid; }
+          .receipt-item-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+          .receipt-item-name { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+          .receipt-item-detail { display: flex; justify-content: space-between; gap: 6px; font-size: 0.9em; color: #333; padding-left: 3px; margin-top: 1px; }
+          .receipt-item-detail > span:first-child { white-space: nowrap; }
+          .receipt-footer { text-align: center; font-size: 9.5px; margin-top: 8px; break-inside: avoid; page-break-inside: avoid; }
         `;
       } else {
-        // A4 Full Page Invoice
-        pageDims = { w: '210mm', h: '297mm' };
+        // A4 or US Letter Full Page Invoice
+        const isLetter = format === 'LETTER';
+        pageDims = isLetter ? { w: '215.9mm', h: '279.4mm' } : { w: '210mm', h: '297mm' };
         pageStyles = `
-          @page { size: A4 portrait; margin: 14mm; }
+          @page { size: ${isLetter ? 'letter' : 'A4'} portrait; margin: 14mm; }
           body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111; line-height: 1.45; font-size: 12.5px; margin: 0; }
-          .a4-invoice { max-width: 182mm; margin: 0 auto; }
+          .a4-invoice { width: 100%; max-width: 185mm; margin: 0 auto; }
           .a4-header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #222; padding-bottom: 12px; margin-bottom: 16px; break-inside: avoid; page-break-inside: avoid; }
           .a4-brand { font-size: 20px; font-weight: 800; }
           .a4-title { font-size: 18px; font-weight: 700; color: #444; }
           .a4-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; font-size: 12px; break-inside: avoid; page-break-inside: avoid; }
-          .a4-table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+          .a4-table { width: 100%; border-collapse: collapse; margin-bottom: 16px; table-layout: auto; }
           .a4-table thead { display: table-header-group; }
           .a4-table tr { break-inside: avoid; page-break-inside: avoid; }
-          .a4-table th { text-align: left; padding: 7px 6px; border-bottom: 2px solid #ddd; font-weight: 700; font-size: 12px; }
-          .a4-table td { padding: 7px 6px; border-bottom: 1px solid #eee; font-size: 12px; }
+          .a4-table th { text-align: left; padding: 7px 6px; border-bottom: 2px solid #ddd; font-weight: 700; font-size: 12px; white-space: nowrap; }
+          .a4-table td { padding: 7px 6px; border-bottom: 1px solid #eee; font-size: 12px; vertical-align: top; }
+          .a4-table td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
           .a4-totals { width: 100%; max-width: 280px; margin-left: auto; margin-bottom: 20px; break-inside: avoid; page-break-inside: avoid; }
-          .a4-total-row { display: flex; justify-content: space-between; padding: 4px 0; font-size: 13px; }
+          .a4-total-row { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; font-size: 13px; font-variant-numeric: tabular-nums; }
           .a4-total-grand { font-size: 15px; font-weight: 800; border-top: 2px solid #222; padding-top: 6px; margin-top: 4px; }
           .a4-footer { text-align: center; font-size: 11px; color: #666; border-top: 1px solid #ddd; padding-top: 10px; break-inside: avoid; page-break-inside: avoid; }
         `;
       }
 
-      if (format === 'A4') {
+      const businessTitle = receipt.shopDisplayName || receipt.businessName || state.tenantName || 'Retail Store';
+      const footerMessage = getReceiptFooterMessage(receipt);
+
+      if (format === 'A4' || format === 'LETTER') {
         printableHtml = `
           <div class="a4-invoice">
             <div class="a4-header">
               <div>
-                <div class="a4-brand">${escapeHtml(receipt.shopDisplayName || receipt.businessName || state.tenantName || 'NexStock Retail')}</div>
+                <div class="a4-brand">${escapeHtml(businessTitle)}</div>
                 ${buildReceiptBranchContactHtml(receipt, { fontSize: '12px', color: '#555' })}
               </div>
               <div style="text-align: right;">
@@ -21576,9 +21736,9 @@
                       <strong>${escapeHtml(l.name)}</strong>${l.entrySource ? ` <span style="font-size: 10px; color: #666;">(${escapeHtml(l.entrySource)})</span>` : ''}
                       ${l.batchNumber ? `<div style="font-size: 10px; color: #444;">Batch: ${escapeHtml(l.batchNumber)}${l.internalBarcode ? ` &bull; ${escapeHtml(l.internalBarcode)}` : ''}</div>` : ''}
                     </td>
-                    <td style="text-align: right;">${formatQty(l.originalEnteredQty ?? l.quantity)} ${escapeHtml(l.originalUomCode || l.uomCode || '')}</td>
-                    <td style="text-align: right;">${formatTenantMoney(parseFloat(l.pricePerPriceUom ?? l.unitPrice ?? '0'), receiptCurr)} / ${escapeHtml(l.priceUom || l.uomCode || '')}</td>
-                    <td style="text-align: right;"><strong>${formatTenantMoney(l.lineTotal, receiptCurr)}</strong></td>
+                    <td class="num">${formatQty(l.originalEnteredQty ?? l.quantity)} ${escapeHtml(l.originalUomCode || l.uomCode || '')}</td>
+                    <td class="num">${formatTenantMoney(parseFloat(l.pricePerPriceUom ?? l.unitPrice ?? '0'), receiptCurr)} / ${escapeHtml(l.priceUom || l.uomCode || '')}</td>
+                    <td class="num"><strong>${formatTenantMoney(l.lineTotal, receiptCurr)}</strong></td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -21599,58 +21759,89 @@
               ` : ''}
             </div>
             <div class="a4-footer">
-              ${escapeHtml(receipt.notes || 'Thank you for your business!')}
+              ${escapeHtml(footerMessage)}
             </div>
           </div>
         `;
       } else {
-        // Thermal POS format (58mm or 80mm) wrapped inside explicit .thermal-receipt-sheet container
+        // Thermal POS format (58mm or 80mm) with responsive PDF fallback sizing on Letter/A4 printers
         printableHtml = `
           <div class="thermal-receipt-sheet">
             <div class="receipt-center">
-              <div class="receipt-bold" style="font-size: 14px;">${escapeHtml(receipt.shopDisplayName || receipt.businessName || state.tenantName || 'NexStock Retail')}</div>
+              <div class="receipt-bold" style="font-size: 14px;">${escapeHtml(businessTitle)}</div>
               ${buildReceiptBranchContactHtml(receipt, { fontSize: '11px' })}
               <div style="font-size: 10px;">Reg: ${escapeHtml(receipt.registerCode || state.registerCode || 'REG-01')} | Cashier: ${escapeHtml(receipt.cashierName || state.fullName || 'Cashier')}</div>
             </div>
             <div class="receipt-divider"></div>
-            <div class="receipt-row"><span>Inv:</span><strong>${escapeHtml(receipt.invoiceNumber)}</strong></div>
-            <div class="receipt-row"><span>Date:</span><span>${escapeHtml(receipt.formattedTimestamp || new Date().toLocaleString())}</span></div>
+            <div class="receipt-row"><span>Inv:</span><strong class="receipt-amt">${escapeHtml(receipt.invoiceNumber)}</strong></div>
+            <div class="receipt-row"><span>Date:</span><span class="receipt-amt">${escapeHtml(receipt.formattedTimestamp || new Date().toLocaleString())}</span></div>
             ${receipt.customerName ? `<div class="receipt-row"><span>Cust:</span><span>${escapeHtml(receipt.customerName)}</span></div>` : ''}
             <div class="receipt-divider"></div>
             <div>
-              ${receipt.lines.map(l => `
-                <div class="receipt-row">
-                  <span>${formatReceiptLineSummary(l, receiptCurr)}</span>
-                  <span>${formatTenantMoney(l.lineTotal, receiptCurr)}</span>
-                </div>
-              `).join('')}
+              ${receipt.lines.map(l => renderReceiptItemBlock(l, receiptCurr)).join('')}
             </div>
             <div class="receipt-divider"></div>
-            <div class="receipt-row"><span>Subtotal:</span><span>${formatTenantMoney(receipt.subtotalAmount, receiptCurr)}</span></div>
-            <div class="receipt-row"><span>Tax:</span><span>${formatTenantMoney(receipt.taxAmount, receiptCurr)}</span></div>
+            <div class="receipt-row"><span>Subtotal:</span><span class="receipt-amt">${formatTenantMoney(receipt.subtotalAmount, receiptCurr)}</span></div>
+            <div class="receipt-row"><span>Tax:</span><span class="receipt-amt">${formatTenantMoney(receipt.taxAmount, receiptCurr)}</span></div>
             <div class="receipt-row receipt-bold" style="font-size: 13px; margin-top: 3px;">
-              <span>TOTAL:</span><span>${formatTenantMoney(receipt.grandTotal, receiptCurr)}</span>
+              <span>TOTAL:</span><span class="receipt-amt">${formatTenantMoney(receipt.grandTotal, receiptCurr)}</span>
             </div>
             <div class="receipt-divider"></div>
             ${receipt.payments.map(p => `
               <div class="receipt-row">
-                <span>Paid (${escapeHtml(p.method || p.paymentMethod)}):</span><span>${formatTenantMoney(p.amount, receiptCurr)}</span>
+                <span>Paid (${escapeHtml(p.method || p.paymentMethod)}):</span><span class="receipt-amt">${formatTenantMoney(p.amount, receiptCurr)}</span>
               </div>
             `).join('')}
             ${parseFloat(receipt.changeGiven || '0') > 0 ? `
               <div class="receipt-row" style="font-weight: 700;">
-                <span>Change:</span><span>${formatTenantMoney(receipt.changeGiven, receiptCurr)}</span>
+                <span>Change:</span><span class="receipt-amt">${formatTenantMoney(receipt.changeGiven, receiptCurr)}</span>
               </div>
             ` : ''}
             <div class="receipt-divider"></div>
             <div class="receipt-footer">
-              ${escapeHtml(receipt.notes || 'Thank you for shopping with NexStock!')}
+              ${escapeHtml(footerMessage)}
             </div>
           </div>
         `;
       }
 
       printHtmlDocument(printableHtml, pageStyles, pageDims);
+    }
+
+    function getReceiptFooterMessage(receipt) {
+      if (!receipt) return 'Thank you for your business!';
+      if (receipt.isOfflinePending || receipt.serverConfirmed === false) {
+        return 'OFFLINE SALE';
+      }
+      const rawNotes = typeof receipt.notes === 'string' ? receipt.notes.trim() : '';
+      if (rawNotes && !/^thank you for shopping with nexstock!?$/i.test(rawNotes)) {
+        return rawNotes;
+      }
+      const bizName = receipt.shopDisplayName || receipt.businessName || state.tenantName || '';
+      return bizName ? `Thank you for shopping with ${bizName}!` : 'Thank you for your business!';
+    }
+
+    function renderReceiptItemBlock(l, receiptCurr) {
+      const enteredQty = l.originalEnteredQty ?? l.quantity ?? 0;
+      const enteredUom = String(l.originalUomCode || l.uomCode || 'PCS').toUpperCase();
+      const priceUom = String(l.priceUom || enteredUom || 'PCS').toUpperCase();
+      const rateRaw = parseFloat(l.pricePerPriceUom ?? l.unitPrice ?? '0');
+      const curr = (receiptCurr || getTenantCurrency()).toUpperCase();
+      const dec = getCurrencyMinorUnits(curr);
+      const rateNumStr = (Number.isFinite(rateRaw) ? rateRaw : 0).toFixed(dec);
+      const qtyStr = formatQty(parseFloat(enteredQty) || 0);
+      const batchNote = l.batchNumber ? ` • Batch ${escapeHtml(l.batchNumber)}` : '';
+      return `
+        <div class="receipt-item-block">
+          <div class="receipt-item-head">
+            <span class="receipt-item-name">${escapeHtml(l.name)}</span>
+            <span class="receipt-amt"><strong>${formatTenantMoney(l.lineTotal, receiptCurr)}</strong></span>
+          </div>
+          <div class="receipt-item-detail">
+            <span>${qtyStr} ${escapeHtml(enteredUom)} &times; ${rateNumStr}/${escapeHtml(priceUom)}${batchNote}</span>
+          </div>
+        </div>
+      `;
     }
 
     function formatReceiptLineSummary(l, receiptCurr) {
@@ -21743,6 +21934,7 @@
               <option value="THERMAL_80" selected>Thermal 80mm (Standard POS)</option>
               <option value="THERMAL_58">Thermal 58mm (Compact Receipt)</option>
               <option value="A4">A4 Full Page Invoice</option>
+              <option value="LETTER">Letter Full Page / PDF</option>
             </select>
           </div>
 
@@ -21753,55 +21945,50 @@
               </div>
             ` : ''}
             <div class="receipt-center">
-              <div class="receipt-bold" style="font-size: 15px;">${escapeHtml(receipt.shopDisplayName || receipt.businessName || state.tenantName || 'NexStock Retail')}</div>
+              <div class="receipt-bold" style="font-size: 15px;">${escapeHtml(receipt.shopDisplayName || receipt.businessName || state.tenantName || 'Retail Store')}</div>
               ${buildReceiptBranchContactHtml(receipt, { fontSize: '11px' })}
               <div style="font-size: 11px;">Register: ${escapeHtml(receipt.registerCode || state.registerCode || 'REG-01')} | Cashier: ${escapeHtml(receipt.cashierName || state.fullName || 'Cashier')}</div>
             </div>
             <div class="receipt-divider"></div>
             <div class="receipt-row">
-              <span>Invoice:</span> <strong>${escapeHtml(receipt.invoiceNumber)}</strong>
+              <span>Invoice:</span> <strong class="receipt-amt">${escapeHtml(receipt.invoiceNumber)}</strong>
             </div>
             <div class="receipt-row">
-              <span>Date:</span> <span>${escapeHtml(receipt.formattedTimestamp || new Date().toLocaleString())}</span>
+              <span>Date:</span> <span class="receipt-amt">${escapeHtml(receipt.formattedTimestamp || new Date().toLocaleString())}</span>
             </div>
             <div class="receipt-divider"></div>
             <div style="margin-bottom: 8px;">
-              ${receipt.lines.map(l => `
-                <div class="receipt-row">
-                  <span>${formatReceiptLineSummary(l, receiptCurr)}</span>
-                  <span>${formatTenantMoney(l.lineTotal, receiptCurr)}</span>
-                </div>
-              `).join('')}
+              ${receipt.lines.map(l => renderReceiptItemBlock(l, receiptCurr)).join('')}
             </div>
             <div class="receipt-divider"></div>
             <div class="receipt-row">
-              <span>Subtotal:</span> <span>${formatTenantMoney(receipt.subtotalAmount, receiptCurr)}</span>
+              <span>Subtotal:</span> <span class="receipt-amt">${formatTenantMoney(receipt.subtotalAmount, receiptCurr)}</span>
             </div>
             <div class="receipt-row">
-              <span>Tax:</span> <span>${formatTenantMoney(receipt.taxAmount, receiptCurr)}</span>
+              <span>Tax:</span> <span class="receipt-amt">${formatTenantMoney(receipt.taxAmount, receiptCurr)}</span>
             </div>
             <div class="receipt-row receipt-bold" style="font-size: 14px; margin-top: 4px;">
-              <span>Total:</span> <span>${formatTenantMoney(receipt.grandTotal, receiptCurr)}</span>
+              <span>Total:</span> <span class="receipt-amt">${formatTenantMoney(receipt.grandTotal, receiptCurr)}</span>
             </div>
             <div class="receipt-divider"></div>
             ${receipt.payments.map(p => `
               <div class="receipt-row">
-                <span>Paid (${escapeHtml(p.method || p.paymentMethod)}):</span> <span>${formatTenantMoney(p.amount, receiptCurr)}</span>
+                <span>Paid (${escapeHtml(p.method || p.paymentMethod)}):</span> <span class="receipt-amt">${formatTenantMoney(p.amount, receiptCurr)}</span>
               </div>
               ${parseFloat(p.changeAmount || '0') > 0 ? `
                 <div class="receipt-row">
-                  <span>Change Due:</span> <span>${formatTenantMoney(p.changeAmount, receiptCurr)}</span>
+                  <span>Change Due:</span> <span class="receipt-amt">${formatTenantMoney(p.changeAmount, receiptCurr)}</span>
                 </div>
               ` : ''}
             `).join('')}
             ${parseFloat(receipt.changeGiven || '0') > 0 ? `
               <div class="receipt-row">
-                <span>Change Given:</span> <span>${formatTenantMoney(receipt.changeGiven, receiptCurr)}</span>
+                <span>Change Given:</span> <span class="receipt-amt">${formatTenantMoney(receipt.changeGiven, receiptCurr)}</span>
               </div>
             ` : ''}
             <div class="receipt-divider"></div>
             <div class="receipt-center" style="font-size: 11px; margin-top: 8px;">
-              ${escapeHtml(receipt.notes || 'Thank you for shopping with NexStock!')}
+              ${escapeHtml(getReceiptFooterMessage(receipt))}
             </div>
           </div>
         `,
@@ -30037,7 +30224,7 @@
       }
 
       const branding = state.tenantBranding || {};
-      const shopName = branding.shopDisplayName || state.tenantName || 'NexStock Store';
+      const shopName = branding.shopDisplayName || state.tenantName || 'Store Label';
       const logoUrl = branding.logoUrl ? resolveMediaUrl(branding.logoUrl) : '';
       const priceInfo = resolveBatchDisplayPricing(batch, product);
 
@@ -30172,7 +30359,7 @@
             .shop-label-store { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             .shop-label-product { width: 100%; font-weight: 700; font-size: ${spec.prodPt}; line-height: 1.1; color: #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
             .shop-label-meta { width: 100%; font-size: ${spec.metaPt}; line-height: 1.05; color: #222; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
-            .shop-label-barcode { width: 100%; max-height: ${spec.svgH}; display: flex; justify-content: center; align-items: center; overflow: hidden; margin: 0.2mm 0; }
+            .shop-label-barcode { width: 100%; height: ${spec.svgH}; min-height: ${spec.svgH}; max-height: ${spec.svgH}; flex-shrink: 0; display: flex; justify-content: center; align-items: center; overflow: hidden; margin: 0.2mm 0; }
             .shop-label-price { width: 100%; font-weight: 800; font-size: ${spec.pricePt}; line-height: 1.05; color: #000; white-space: nowrap; margin: 0; }
           `;
           printableHtml = `<div class="a4-grid">${Array.from({ length: qty }, () => singleCard).join('')}</div>`;
@@ -30187,7 +30374,7 @@
             .shop-label-store { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             .shop-label-product { width: 100%; font-weight: 700; font-size: ${spec.prodPt}; line-height: 1.1; color: #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
             .shop-label-meta { width: 100%; font-size: ${spec.metaPt}; line-height: 1.05; color: #222; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
-            .shop-label-barcode { width: 100%; max-height: ${spec.svgH}; display: flex; justify-content: center; align-items: center; overflow: hidden; margin: 0.2mm 0; }
+            .shop-label-barcode { width: 100%; height: ${spec.svgH}; min-height: ${spec.svgH}; max-height: ${spec.svgH}; flex-shrink: 0; display: flex; justify-content: center; align-items: center; overflow: hidden; margin: 0.2mm 0; }
             .shop-label-price { width: 100%; font-weight: 800; font-size: ${spec.pricePt}; line-height: 1.05; color: #000; white-space: nowrap; margin: 0; }
           `;
           printableHtml = Array.from({ length: qty }, () => singleCard).join('');
@@ -30230,7 +30417,7 @@
       }
 
       const branding = state.tenantBranding || {};
-      const shopName = branding.shopDisplayName || state.tenantName || 'NexStock Store';
+      const shopName = branding.shopDisplayName || state.tenantName || 'Store Label';
       const logoUrl = branding.logoUrl ? resolveMediaUrl(branding.logoUrl) : '';
       const productName = group.productName || group.productSku || group.productId;
 

@@ -1166,7 +1166,11 @@ export interface InventoryBatchesTable {
   max_discount_pct: ColumnType<string | null, string | number | null | undefined, string | number | null | undefined>;
   batch_pricing_mode: Generated<'EXPLICIT' | 'INHERIT_PRODUCT'>;
   internal_barcode: ColumnType<string | null, string | null | undefined, string | null | undefined>;
-  internal_barcode_type: Generated<'CODE128' | 'GS1_128'>;
+  internal_barcode_type: ColumnType<
+    'CODE128' | 'GS1_128' | 'EAN13' | 'EAN8' | 'UPCA' | 'UPCE' | 'CODE39' | 'ITF' | 'QR' | 'CUSTOM',
+    'CODE128' | 'GS1_128' | 'EAN13' | 'EAN8' | 'UPCA' | 'UPCE' | 'CODE39' | 'ITF' | 'QR' | 'CUSTOM' | undefined,
+    'CODE128' | 'GS1_128' | 'EAN13' | 'EAN8' | 'UPCA' | 'UPCE' | 'CODE39' | 'ITF' | 'QR' | 'CUSTOM' | undefined
+  >;
   goods_receipt_id: ColumnType<string | null, string | null | undefined, string | null | undefined>;
   goods_receipt_line_id: ColumnType<string | null, string | null | undefined, string | null | undefined>;
   currency_code: string;
@@ -2492,6 +2496,7 @@ export type StockConfigAlertResolutionActionDb =
   | 'CREATE_INTAKE_BARCODE'
   | 'UPDATE_GLOBAL_WITH_APPROVAL'
   | 'UPDATE_UOM_CONVERSION'
+  | 'ENABLE_BATCH_TRACKING'
   | 'DISMISS';
 
 export interface StockConfigAlertsTable {

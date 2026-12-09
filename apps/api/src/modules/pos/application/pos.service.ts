@@ -1631,7 +1631,15 @@ export async function searchPosProducts(
   const [barcodes, unitConvRows, branchPriceRows] = await Promise.all([
     trx.db
       .selectFrom('product_barcodes')
-      .select(['product_id', 'barcode', 'branch_id'])
+      .select([
+        'product_id',
+        'barcode',
+        'branch_id',
+        'batch_id',
+        'stock_intake_lot_id',
+        'uom_code',
+        'selling_price_override',
+      ])
       .where('tenant_id', '=', trx.tenantId)
       .where('product_id', 'in', productIds)
       .where('is_active', '=', true)
@@ -1670,9 +1678,21 @@ export async function searchPosProducts(
     }
   }
 
+  const baseUomByProduct = new Map<string, string>(
+    rows.map((r) => [r.product_id, String(r.base_uom || 'PCS').toUpperCase()]),
+  );
   const barcodesByProduct = new Map<string, string[]>();
   for (const b of barcodes) {
-    if (targetBranchId && b.branch_id !== null && b.branch_id !== targetBranchId) {
+    // Keep fast-path barcodes strictly to generic base-UOM product barcodes so batch,
+    // stock-intake, package-UoM, and override-priced barcodes resolve via /v1/barcodes/resolve.
+    const rowBaseUom = baseUomByProduct.get(b.product_id) ?? 'PCS';
+    const barcodeUom = b.uom_code ? String(b.uom_code).toUpperCase() : rowBaseUom;
+    if (
+      b.batch_id ||
+      b.stock_intake_lot_id ||
+      b.selling_price_override !== null ||
+      barcodeUom !== rowBaseUom
+    ) {
       continue;
     }
     const list = barcodesByProduct.get(b.product_id) ?? [];

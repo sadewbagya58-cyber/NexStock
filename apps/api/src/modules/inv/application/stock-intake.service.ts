@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import type {
   CurrencyCode,
+  EnableDynamicBatchTrackingRequest,
+  EnableDynamicBatchTrackingResponse,
   ListStockConfigAlertsQuery,
   ListStockIntakeLotsQuery,
   ResolveStockConfigAlertRequest,
@@ -19,7 +21,7 @@ import {
   divideAndRoundBigInt,
 } from '@nexstock/domain-core';
 import type { Selectable } from 'kysely';
-import { addProductBarcode, approvePriceSuggestion } from '../../cat/index.js';
+import { addProductBarcode, approvePriceSuggestion, getProductById } from '../../cat/index.js';
 import { assertAuthorized } from '../../iam/index.js';
 import {
   AppError,
@@ -28,8 +30,13 @@ import {
   type TenantTransactionContext,
   appendAuditLog,
   generateUuidV7,
+  realtimeEventHub,
 } from '../../shared/index.js';
 import { assertSubscriptionEntitlement } from '../../sub/index.js';
+import {
+  generateUniqueInternalBatchBarcodeValue,
+  syncBatchBarcodeToProductBarcodes,
+} from './batch.service.js';
 
 async function getTenantBaseCurrency(
   trx: TenantTransactionContext,
@@ -557,9 +564,21 @@ export async function createInboundStockIntakeAndEvaluate(
       String(productRow.measurement_category ?? '').toUpperCase(),
     );
 
-  // Weighed/measured items route cost/price changes exclusively through the Smart Pricing Suggestions Queue
-  // instead of creating Stock Intake Configuration Alerts (Section 3.1).
-  if (isWeighedOrMeasured || changeTypes.length === 0) {
+  const isNoneTracking = (productRow.tracking_mode ?? 'NONE') === 'NONE';
+  if (
+    !isWeighedOrMeasured &&
+    isNoneTracking &&
+    activeExistingLots.length > 0 &&
+    (hasCoexistingDifferentPriceStock ||
+      changeTypes.includes('PURCHASE_COST_CHANGED') ||
+      changeTypes.includes('SELLING_PRICE_CHANGED') ||
+      params.batchId != null)
+  ) {
+    changeTypes.push('BATCH_TRACKING_RECOMMENDED');
+  }
+
+  // Weighed/measured bulk items route cost/price changes exclusively through the Smart Pricing Suggestions Queue.
+  if (changeTypes.length === 0 || isWeighedOrMeasured) {
     return { intakeLot: mappedLot, configAlert: null };
   }
 
@@ -572,7 +591,8 @@ export async function createInboundStockIntakeAndEvaluate(
       : changeTypes.includes('PURCHASE_COST_CHANGED') ||
           changeTypes.includes('SELLING_PRICE_CHANGED') ||
           changeTypes.includes('SELLING_UOM_CHANGED') ||
-          changeTypes.includes('LOCATION_PRICE_MISMATCH')
+          changeTypes.includes('LOCATION_PRICE_MISMATCH') ||
+          changeTypes.includes('BATCH_TRACKING_RECOMMENDED')
         ? 'WARNING'
         : 'INFO';
 
@@ -1482,6 +1502,12 @@ export async function resolveStockConfigAlert(
     resolutionPayload['updatedUomCode'] = targetUom;
     resolutionPayload['conversionFactorToBase'] = factorStr;
     resolutionPayload['allowedSellingUoms'] = nextAllowed;
+  } else if (input.action === 'ENABLE_BATCH_TRACKING') {
+    const enabled = await enableDynamicBatchTracking(trx, alertRow.product_id, {
+      targetTrackingMode: input.targetTrackingMode ?? 'BATCH',
+    });
+    resolutionPayload['trackingMode'] = enabled.product.trackingMode;
+    resolutionPayload['migratedBatchesCount'] = enabled.migratedBatchesCount;
   }
 
   const nextStatus = input.action === 'DISMISS' ? 'DISMISSED' : 'RESOLVED';
@@ -1638,5 +1664,295 @@ export function resolvePackageAwareSellingPrice(params: {
     unitPriceInSellingUom: Money.fromScaledUnits(scaledPrice, params.currencyCode),
     conversionFactorToBase: convToBase.factorDecimal6,
     isPackageExplicitPrice: false,
+  };
+}
+
+/**
+ * Safely enables Dynamic Batch Tracking (`BATCH` or `BATCH_EXPIRY`) on a product,
+ * migrating existing unbatched active intake lots and residual warehouse balances into
+ * distinct trackable batches with synchronized barcodes without losing stock or ledger history.
+ */
+export async function enableDynamicBatchTracking(
+  trx: TenantTransactionContext,
+  productId: string,
+  input?: EnableDynamicBatchTrackingRequest,
+): Promise<EnableDynamicBatchTrackingResponse> {
+  await assertAuthorized(trx, { permission: 'cat:product:manage' });
+  await assertSubscriptionEntitlement(trx, { requireWriteAccess: true });
+
+  const productRow = await trx.db
+    .selectFrom('products')
+    .selectAll()
+    .where('tenant_id', '=', trx.tenantId)
+    .where('id', '=', productId)
+    .forUpdate()
+    .executeTakeFirst();
+
+  if (!productRow) {
+    throw new AppError({
+      statusCode: 404,
+      errorCode: 'ERR_NOT_FOUND',
+      title: 'Product Not Found',
+      detail: `Product "${productId}" was not found in this organization.`,
+    });
+  }
+
+  if (productRow.tracking_mode === 'SERIAL') {
+    throw new AppError({
+      statusCode: 409,
+      errorCode: 'CAT_INVALID_TRACKING_MODE_TRANSITION',
+      title: 'Invalid Tracking Mode Transition',
+      detail: `Cannot dynamically switch SERIAL-tracked product "${productRow.sku}" to batch tracking while serial mode is active.`,
+    });
+  }
+
+  const targetMode: 'BATCH' | 'BATCH_EXPIRY' =
+    input?.targetTrackingMode === 'BATCH_EXPIRY' ? 'BATCH_EXPIRY' : 'BATCH';
+  const baseCurrency = await getTenantBaseCurrency(trx);
+  const now = new Date();
+  let migratedBatchesCount = 0;
+
+  if (productRow.tracking_mode === 'NONE') {
+    const [balances, unbatchedLots, branchPrices, warehouses] = await Promise.all([
+      trx.db
+        .selectFrom('inventory_balances')
+        .selectAll()
+        .where('tenant_id', '=', trx.tenantId)
+        .where('product_id', '=', productId)
+        .forUpdate()
+        .execute(),
+      trx.db
+        .selectFrom('stock_intake_lots')
+        .selectAll()
+        .where('tenant_id', '=', trx.tenantId)
+        .where('product_id', '=', productId)
+        .where('status', '=', 'ACTIVE')
+        .where('batch_id', 'is', null)
+        .orderBy('received_at', 'asc')
+        .forUpdate()
+        .execute(),
+      trx.db
+        .selectFrom('product_branch_prices')
+        .select(['branch_id', 'selling_price'])
+        .where('tenant_id', '=', trx.tenantId)
+        .where('product_id', '=', productId)
+        .where('is_active', '=', true)
+        .execute(),
+      trx.db
+        .selectFrom('warehouses')
+        .select(['id', 'branch_id', 'code'])
+        .where('tenant_id', '=', trx.tenantId)
+        .execute(),
+    ]);
+
+    const branchPriceByBranch = new Map(
+      branchPrices.map((bp) => [bp.branch_id, String(bp.selling_price)]),
+    );
+    const warehouseById = new Map(warehouses.map((w) => [w.id, w]));
+    const promotedQtyByWh = new Map<string, Quantity>();
+
+    for (const lot of unbatchedLots) {
+      const remQty = Quantity.fromDecimalString(String(lot.base_qty_remaining));
+      if (!remQty.isPositive()) continue;
+      const resQty = Quantity.fromDecimalString(String(lot.base_qty_reserved ?? '0.000000'));
+      const initQty = Quantity.fromDecimalString(String(lot.base_qty_received));
+      const newBatchId = generateUuidV7();
+      const internalBarcode = await generateUniqueInternalBatchBarcodeValue(trx);
+      const lotCost = Money.fromDecimalString(
+        String(lot.purchase_cost_per_base_uom),
+        baseCurrency,
+      ).toDecimalString();
+      const lotSell =
+        lot.selling_price != null
+          ? Money.fromDecimalString(String(lot.selling_price), baseCurrency).toDecimalString()
+          : Money.fromDecimalString(
+              branchPriceByBranch.get(lot.branch_id) ?? String(productRow.selling_price),
+              baseCurrency,
+            ).toDecimalString();
+
+      await trx.db
+        .insertInto('inventory_batches')
+        .values({
+          id: newBatchId,
+          tenant_id: trx.tenantId,
+          branch_id: lot.branch_id,
+          product_id: productId,
+          warehouse_id: lot.warehouse_id,
+          batch_number: lot.intake_code,
+          supplier_id: lot.supplier_id ?? null,
+          status: 'ACTIVE',
+          received_date: new Date(lot.received_at).toISOString().slice(0, 10),
+          manufacturing_date: null,
+          expiry_date: null,
+          initial_quantity: initQty.toDecimalString(),
+          current_quantity: remQty.toDecimalString(),
+          reserved_quantity: resQty.toDecimalString(),
+          unit_cost: lotCost,
+          selling_price: lotSell,
+          min_selling_price: lot.min_selling_price ?? null,
+          max_discount_pct: lot.max_discount_pct ?? null,
+          batch_pricing_mode: lot.pricing_mode === 'INTAKE_SPECIFIC' ? 'EXPLICIT' : 'INHERIT_PRODUCT',
+          internal_barcode: internalBarcode,
+          internal_barcode_type: 'CODE128',
+          currency_code: lot.currency_code || baseCurrency,
+          quarantine_reason: null,
+          created_at: now,
+          updated_at: now,
+        })
+        .execute();
+
+      await trx.db
+        .updateTable('stock_intake_lots')
+        .set({ batch_id: newBatchId, updated_at: now })
+        .where('tenant_id', '=', trx.tenantId)
+        .where('id', '=', lot.id)
+        .execute();
+
+      await trx.db
+        .updateTable('product_barcodes')
+        .set({ batch_id: newBatchId, updated_at: now })
+        .where('tenant_id', '=', trx.tenantId)
+        .where('product_id', '=', productId)
+        .where('stock_intake_lot_id', '=', lot.id)
+        .execute();
+
+      await syncBatchBarcodeToProductBarcodes(trx, {
+        productId,
+        batchId: newBatchId,
+        internalBarcode,
+        symbology: 'CODE128',
+        branchId: lot.branch_id,
+        warehouseId: lot.warehouse_id,
+      });
+
+      const prevWhSum = promotedQtyByWh.get(lot.warehouse_id) ?? Quantity.zero();
+      promotedQtyByWh.set(lot.warehouse_id, prevWhSum.add(remQty));
+      migratedBatchesCount++;
+    }
+
+    for (const bal of balances) {
+      const onHand = Quantity.fromDecimalString(String(bal.qty_on_hand));
+      if (!onHand.isPositive()) continue;
+      const whMeta = warehouseById.get(bal.warehouse_id);
+      const covered = promotedQtyByWh.get(bal.warehouse_id) ?? Quantity.zero();
+      const existingBatchesInWh = await trx.db
+        .selectFrom('inventory_batches')
+        .select(['current_quantity'])
+        .where('tenant_id', '=', trx.tenantId)
+        .where('product_id', '=', productId)
+        .where('warehouse_id', '=', bal.warehouse_id)
+        .where('status', 'in', ['ACTIVE', 'QUARANTINED'])
+        .execute();
+
+      let alreadyBatchedQty = Quantity.zero();
+      for (const eb of existingBatchesInWh) {
+        alreadyBatchedQty = alreadyBatchedQty.add(
+          Quantity.fromDecimalString(String(eb.current_quantity)),
+        );
+      }
+      const totalBatched = alreadyBatchedQty.compare(covered) >= 0 ? alreadyBatchedQty : covered;
+      const remainder = onHand.subtract(totalBatched);
+      if (!remainder.isPositive()) continue;
+
+      const baseBatchId = generateUuidV7();
+      const internalBarcode = await generateUniqueInternalBatchBarcodeValue(trx);
+      const whBranchId = whMeta?.branch_id ?? productRow.origin_branch_id ?? null;
+      const whCode = whMeta?.code ?? bal.warehouse_id.slice(-4).toUpperCase();
+      const batchNum = `LEGACY-${whCode}`;
+      const sellStr = Money.fromDecimalString(
+        (whBranchId ? branchPriceByBranch.get(whBranchId) : undefined) ??
+          String(productRow.selling_price),
+        baseCurrency,
+      ).toDecimalString();
+      const costStr = Money.fromDecimalString(
+        String(bal.moving_avg_cost ?? productRow.purchase_cost),
+        baseCurrency,
+      ).toDecimalString();
+
+      await trx.db
+        .insertInto('inventory_batches')
+        .values({
+          id: baseBatchId,
+          tenant_id: trx.tenantId,
+          branch_id: whBranchId,
+          product_id: productId,
+          warehouse_id: bal.warehouse_id,
+          batch_number: batchNum,
+          supplier_id: null,
+          status: 'ACTIVE',
+          received_date: now.toISOString().slice(0, 10),
+          manufacturing_date: null,
+          expiry_date: null,
+          initial_quantity: remainder.toDecimalString(),
+          current_quantity: remainder.toDecimalString(),
+          reserved_quantity: Quantity.zero().toDecimalString(),
+          unit_cost: costStr,
+          selling_price: sellStr,
+          min_selling_price: null,
+          max_discount_pct: null,
+          batch_pricing_mode: 'INHERIT_PRODUCT',
+          internal_barcode: internalBarcode,
+          internal_barcode_type: 'CODE128',
+          currency_code: baseCurrency,
+          quarantine_reason: null,
+          created_at: now,
+          updated_at: now,
+        })
+        .execute();
+
+      await syncBatchBarcodeToProductBarcodes(trx, {
+        productId,
+        batchId: baseBatchId,
+        internalBarcode,
+        symbology: 'CODE128',
+        branchId: whBranchId,
+        warehouseId: bal.warehouse_id,
+      });
+
+      migratedBatchesCount++;
+    }
+  }
+
+  await trx.db
+    .updateTable('products')
+    .set({
+      track_inventory: true,
+      tracking_mode: targetMode,
+      sync_version: Number(productRow.sync_version) + 1,
+      updated_at: now,
+    })
+    .where('tenant_id', '=', trx.tenantId)
+    .where('id', '=', productId)
+    .execute();
+
+  await appendAuditLog(trx, {
+    action: 'CAT_DYNAMIC_BATCH_TRACKING_ENABLED',
+    resourceType: 'PRODUCT',
+    resourceId: productId,
+    metadata: {
+      sku: productRow.sku,
+      previousTrackingMode: productRow.tracking_mode,
+      nextTrackingMode: targetMode,
+      migratedBatchesCount,
+    },
+  });
+
+  realtimeEventHub.publish({
+    tenantId: trx.tenantId,
+    branchId: productRow.origin_branch_id ?? null,
+    eventType: 'PRODUCT_CHANGED',
+    data: {
+      productId,
+      action: 'UPDATED',
+      sku: productRow.sku,
+      name: productRow.name,
+      status: productRow.status,
+    },
+  });
+
+  const updatedProduct = await getProductById(trx, productId);
+  return {
+    product: updatedProduct,
+    migratedBatchesCount,
   };
 }

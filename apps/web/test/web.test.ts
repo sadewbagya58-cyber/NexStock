@@ -5085,5 +5085,84 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(html).toContain("normalizedEndpoint.startsWith('/v1/auth/invitations/validate')");
       expect(html).toContain("normalizedEndpoint.startsWith('/v1/auth/invitations/accept')");
     });
+
+    it('hoists decrementLocalSaleInventory and shields committed sales from post-commit UI errors (Checkout Issue 1)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const outerDeclIdx = html.indexOf('const decrementLocalSaleInventory = (soldLines) => {');
+      const offlineFnIdx = html.indexOf('const executeOfflineCashSave = async () => {');
+      expect(outerDeclIdx).toBeGreaterThan(-1);
+      expect(offlineFnIdx).toBeGreaterThan(outerDeclIdx);
+      expect(html).toContain('let committedOnlineSale = null;');
+      expect(html).toContain('if (committedOnlineSale) {\n          completeOnlineSale(committedOnlineSale);\n          return;\n        }');
+    });
+
+    it('supports dynamic batch tracking upgrades from Stock Config Alerts and Edit Product (Issue 2)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).toContain('ENABLE_BATCH_TRACKING');
+      expect(html).toContain('/enable-batch-tracking');
+      expect(html).toContain('openDynamicBatchTrackingUpgradeModal');
+      expect(html).toContain("err.errorCode === 'CAT_INVALID_TRACKING_MODE_TRANSITION'");
+    });
+
+    it('routes batch/NB barcodes away from generic fast-path and keeps label symbology & quiet zones intact (Issues 3 & 4)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).toContain('if (state.posBatchBarcodeMap instanceof Map && state.posBatchBarcodeMap.has(lowerCode))');
+      expect(html).toContain("const looksLikeSpecialCode = cleanCode.startsWith('(01)') || /^nb-/i.test(cleanCode) || cleanCode.length > 24;");
+      expect(html).toContain("b && typeof b === 'object' && (b.batchId || b.stockIntakeLotId || b.sellingPriceOverride != null");
+      expect(html).toContain("&prefix=NB-B");
+      expect(html).toContain('quietZoneModules: 12');
+    });
+
+    it('formats aligned receipt rows without duplicate currency, scales cleanly for Letter/A4 PDF, and removes hardcoded NexStock footer branding (Issue 5)', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      expect(html).not.toContain('Thank you for shopping with NexStock!');
+      expect(html).toContain('<option value="LETTER">Letter Full Page / PDF</option>');
+      expect(html).toContain('@media print and (max-width: 119mm)');
+      expect(html).toContain('@media print and (min-width: 120mm)');
+
+      const fnMoney = html.match(/function getCurrencyMinorUnits\([\s\S]*?function formatTenantMoney\([\s\S]*?\n {4}\}/);
+      const fnFooter = html.match(/function getReceiptFooterMessage\(receipt\) \{[\s\S]*?\n {4}\}/);
+      const fnItem = html.match(/function renderReceiptItemBlock\(l, receiptCurr\) \{[\s\S]*?\n {4}\}/);
+      expect(fnMoney).toBeTruthy();
+      expect(fnFooter).toBeTruthy();
+      expect(fnItem).toBeTruthy();
+
+      const sandbox: Record<string, unknown> = {
+        CURRENCY_MINOR_UNITS: { LKR: 2, USD: 2, JPY: 0, KRW: 0, KWD: 3, BHD: 3, OMR: 3 },
+        state: { tenantCurrency: 'LKR', tenantName: 'Ceylon Super' },
+        getTenantCurrency: () => 'LKR',
+        formatQty: (q: number) => (Number.isInteger(q) ? String(q) : Number(q).toFixed(3)),
+        escapeHtml: (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      };
+      vm.createContext(sandbox);
+      vm.runInContext(`${fnMoney![0]}\n${fnFooter![0]}\n${fnItem![0]}`, sandbox);
+
+      const formatTenantMoney = sandbox['formatTenantMoney'] as (amt: unknown, curr?: string) => string;
+      const getReceiptFooterMessage = sandbox['getReceiptFooterMessage'] as (r: Record<string, unknown>) => string;
+      const renderReceiptItemBlock = sandbox['renderReceiptItemBlock'] as (l: Record<string, unknown>, curr?: string) => string;
+
+      expect(formatTenantMoney('LKR 775.00', 'LKR')).toBe('LKR 775.00');
+      const blockHtml = renderReceiptItemBlock({
+        name: 'Pure Ceylon Loose Herbal Bath Soap Ultra Long Name Test',
+        originalEnteredQty: '2.000000',
+        originalUomCode: 'PCS',
+        priceUom: 'PCS',
+        pricePerPriceUom: '387.5000',
+        lineTotal: '775.0000',
+      }, 'LKR');
+      expect(blockHtml).toContain('receipt-item-block');
+      expect(blockHtml).toContain('receipt-amt');
+      expect(blockHtml).toContain('LKR 775.00');
+      expect(blockHtml).toContain('2 PCS &times; 387.50/PCS');
+      expect(blockHtml).not.toContain('LKR LKR');
+
+      expect(getReceiptFooterMessage({ shopDisplayName: 'Ceylon Fresh Market', notes: null })).toBe(
+        'Thank you for shopping with Ceylon Fresh Market!',
+      );
+      expect(getReceiptFooterMessage({ businessName: 'Ceylon Fresh', notes: 'Thank you for shopping with NexStock!' })).toBe(
+        'Thank you for shopping with Ceylon Fresh!',
+      );
+      expect(getReceiptFooterMessage({ isOfflinePending: true, serverConfirmed: false })).toBe('OFFLINE SALE');
+    });
   });
 });

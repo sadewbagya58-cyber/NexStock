@@ -270,7 +270,7 @@ export async function listProductBarcodes(
 ): Promise<ProductBarcodeResponse[]> {
   await assertAuthorized(trx, { permission: 'cat:product:read' });
 
-  const [tenantRow, productRow, convRows, rows] = await Promise.all([
+  const [tenantRow, productRow, convRows, rows, batchRows] = await Promise.all([
     trx.db
       .selectFrom('tenants')
       .select(['base_currency'])
@@ -319,6 +319,24 @@ export async function listProductBarcodes(
       .orderBy('product_barcodes.is_primary', 'desc')
       .orderBy('product_barcodes.created_at', 'asc')
       .execute(),
+    trx.db
+      .selectFrom('inventory_batches')
+      .select([
+        'id',
+        'batch_number',
+        'internal_barcode',
+        'internal_barcode_type',
+        'branch_id',
+        'warehouse_id',
+        'status',
+        'selling_price',
+        'created_at',
+        'updated_at',
+      ])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('product_id', '=', productId)
+      .where('internal_barcode', 'is not', null)
+      .execute(),
   ]);
 
   const baseCurrency = tenantRow?.base_currency?.trim() ?? 'LKR';
@@ -330,7 +348,7 @@ export async function listProductBarcodes(
     sellingPrice: c.selling_price != null ? String(c.selling_price) : null,
   }));
 
-  return rows.map((r) => {
+  const mappedRows: ProductBarcodeResponse[] = rows.map((r) => {
     const uomCode = String(r.uom_code || baseUom).toUpperCase();
     let factorStr = r.conversion_factor_to_base
       ? Quantity.fromDecimalString(String(r.conversion_factor_to_base)).toDecimalString()
@@ -437,6 +455,49 @@ export async function listProductBarcodes(
       updatedAt: new Date(r.updated_at).toISOString(),
     };
   });
+
+  // Include canonical inventory_batches.internal_barcode entries not yet mirrored into product_barcodes
+  // (synthesizing a deterministic read-only entry with product-barcodes UUID format avoidance? Wait: ProductBarcodeResponseSchema requires UuidSchema for `id`!).
+  const existingBatchCodesLower = new Set(mappedRows.map((m) => m.barcode.toLowerCase()));
+  const fallbackProductPrice =
+    productRow?.selling_price != null
+      ? Money.fromDecimalString(String(productRow.selling_price), baseCurrency).toDecimalString()
+      : null;
+  for (const b of batchRows) {
+    if (!b.internal_barcode) continue;
+    const code = b.internal_barcode.trim();
+    if (!code || existingBatchCodesLower.has(code.toLowerCase())) continue;
+    existingBatchCodesLower.add(code.toLowerCase());
+    const batchSell =
+      b.selling_price != null
+        ? Money.fromDecimalString(String(b.selling_price), baseCurrency).toDecimalString()
+        : fallbackProductPrice;
+    mappedRows.push({
+      id: b.id,
+      barcode: code,
+      barcodeType: (b.internal_barcode_type ?? 'CODE128') as BarcodeType,
+      symbology: (b.internal_barcode_type ?? 'CODE128') as BarcodeType,
+      uomCode: baseUom,
+      isPrimary: false,
+      isActive: b.status === 'ACTIVE',
+      stockIntakeLotId: null,
+      intakeCode: null,
+      batchId: b.id,
+      batchNumber: b.batch_number,
+      branchId: b.branch_id ?? null,
+      warehouseId: b.warehouse_id ?? null,
+      conversionFactorToBase: '1.000000',
+      priceSourceMode: 'BATCH_SPECIFIC',
+      sellingPriceOverride: null,
+      effectiveSellingPrice: batchSell,
+      labelNote: 'Batch Internal Barcode',
+      deactivatedAt: null,
+      createdAt: new Date(b.created_at).toISOString(),
+      updatedAt: new Date(b.updated_at).toISOString(),
+    });
+  }
+
+  return mappedRows;
 }
 
 /**
@@ -574,7 +635,7 @@ export async function addProductBarcode(
   }
 
   const effectiveBranchId =
-    input.branchId ?? linkedIntakeLot?.branch_id ?? linkedBatch?.branch_id ?? product.origin_branch_id ?? null;
+    input.branchId ?? linkedIntakeLot?.branch_id ?? linkedBatch?.branch_id ?? null;
 
   let conflictQuery = trx.db
     .selectFrom('product_barcodes')
@@ -721,6 +782,30 @@ export async function addProductBarcode(
       updated_at: now,
     })
     .execute();
+
+  if (input.batchId && isActive) {
+    await trx.db
+      .updateTable('product_barcodes')
+      .set({ is_active: false, deactivated_at: now, updated_at: now })
+      .where('tenant_id', '=', trx.tenantId)
+      .where('product_id', '=', productId)
+      .where('batch_id', '=', input.batchId)
+      .where('id', '!=', id)
+      .where('is_primary', '=', false)
+      .where('is_active', '=', true)
+      .execute();
+
+    await trx.db
+      .updateTable('inventory_batches')
+      .set({
+        internal_barcode: cleanBarcode,
+        internal_barcode_type: format,
+        updated_at: now,
+      })
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', '=', input.batchId)
+      .execute();
+  }
 
   await appendAuditLog(trx, {
     action: 'CAT_BARCODE_CREATED',
@@ -948,6 +1033,30 @@ export async function updateProductBarcode(
     .where('tenant_id', '=', trx.tenantId)
     .where('id', '=', barcodeId)
     .execute();
+
+  if (nextBatchId && nextIsActive) {
+    await trx.db
+      .updateTable('product_barcodes')
+      .set({ is_active: false, deactivated_at: now, updated_at: now })
+      .where('tenant_id', '=', trx.tenantId)
+      .where('product_id', '=', productId)
+      .where('batch_id', '=', nextBatchId)
+      .where('id', '!=', barcodeId)
+      .where('is_primary', '=', false)
+      .where('is_active', '=', true)
+      .execute();
+
+    await trx.db
+      .updateTable('inventory_batches')
+      .set({
+        internal_barcode: existing.barcode,
+        internal_barcode_type: nextType,
+        updated_at: now,
+      })
+      .where('tenant_id', '=', trx.tenantId)
+      .where('id', '=', nextBatchId)
+      .execute();
+  }
 
   await appendAuditLog(trx, {
     action: 'CAT_BARCODE_UPDATED',

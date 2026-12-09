@@ -1167,6 +1167,26 @@ export const ProductResponseSchema = Type.Object({
 });
 export type ProductResponse = Static<typeof ProductResponseSchema>;
 
+export const EnableDynamicBatchTrackingRequestSchema = Type.Object(
+  {
+    targetTrackingMode: Type.Optional(
+      Type.Union([Type.Literal('BATCH'), Type.Literal('BATCH_EXPIRY')]),
+    ),
+  },
+  { additionalProperties: false },
+);
+export type EnableDynamicBatchTrackingRequest = Static<
+  typeof EnableDynamicBatchTrackingRequestSchema
+>;
+
+export const EnableDynamicBatchTrackingResponseSchema = Type.Object({
+  product: ProductResponseSchema,
+  migratedBatchesCount: Type.Integer({ minimum: 0 }),
+});
+export type EnableDynamicBatchTrackingResponse = Static<
+  typeof EnableDynamicBatchTrackingResponseSchema
+>;
+
 export const UploadProductImageRequestSchema = Type.Object(
   {
     filename: Type.String({ minLength: 1, maxLength: 255 }),
@@ -7488,6 +7508,7 @@ export const StockConfigAlertResolutionActionSchema = Type.Union([
   Type.Literal('CREATE_INTAKE_BARCODE'),
   Type.Literal('UPDATE_GLOBAL_WITH_APPROVAL'),
   Type.Literal('UPDATE_UOM_CONVERSION'),
+  Type.Literal('ENABLE_BATCH_TRACKING'),
   Type.Literal('DISMISS'),
 ]);
 export type StockConfigAlertResolutionAction = Static<
@@ -7552,6 +7573,9 @@ export const ResolveStockConfigAlertRequestSchema = Type.Object(
     barcodeType: Type.Optional(BarcodeTypeSchema),
     uomCode: Type.Optional(Type.String({ minLength: 1, maxLength: 16 })),
     conversionFactorToBase: Type.Optional(DecimalQuantityStringSchema),
+    targetTrackingMode: Type.Optional(
+      Type.Union([Type.Literal('BATCH'), Type.Literal('BATCH_EXPIRY')]),
+    ),
     notes: Type.Optional(Type.Union([Type.String({ maxLength: 500 }), Type.Null()])),
   },
   { additionalProperties: false },

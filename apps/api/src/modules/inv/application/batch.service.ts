@@ -138,6 +138,103 @@ function mapBatchRow(
   };
 }
 
+export async function syncBatchBarcodeToProductBarcodes(
+  trx: TenantTransactionContext,
+  params: {
+    readonly productId: string;
+    readonly batchId: string;
+    readonly internalBarcode: string;
+    readonly symbology?: string | null;
+    readonly branchId?: string | null;
+    readonly warehouseId?: string | null;
+    readonly forceReplaceExisting?: boolean;
+  },
+): Promise<void> {
+  const code = params.internalBarcode.trim();
+  if (!code) return;
+  const now = new Date();
+  const symbology = (params.symbology?.trim().toUpperCase() || 'CODE128') as
+    | 'CODE128'
+    | 'EAN13'
+    | 'EAN8'
+    | 'UPCA'
+    | 'UPCE'
+    | 'CODE39'
+    | 'ITF'
+    | 'QR'
+    | 'CUSTOM';
+
+  if (params.forceReplaceExisting) {
+    await trx.db
+      .updateTable('product_barcodes')
+      .set({ is_active: false, deactivated_at: now, updated_at: now })
+      .where('tenant_id', '=', trx.tenantId)
+      .where('product_id', '=', params.productId)
+      .where('batch_id', '=', params.batchId)
+      .where('is_primary', '=', false)
+      .where('is_active', '=', true)
+      .execute();
+  }
+
+  const existingCodeRow = await trx.db
+    .selectFrom('product_barcodes')
+    .select(['id', 'product_id', 'batch_id', 'is_active'])
+    .where('tenant_id', '=', trx.tenantId)
+    .where('barcode', '=', code)
+    .executeTakeFirst();
+
+  if (existingCodeRow) {
+    if (existingCodeRow.product_id === params.productId && (!existingCodeRow.batch_id || existingCodeRow.batch_id === params.batchId)) {
+      await trx.db
+        .updateTable('product_barcodes')
+        .set({
+          batch_id: params.batchId,
+          price_source_mode: 'BATCH_SPECIFIC',
+          is_active: true,
+          deactivated_at: null,
+          updated_at: now,
+        })
+        .where('tenant_id', '=', trx.tenantId)
+        .where('id', '=', existingCodeRow.id)
+        .execute();
+    }
+    return;
+  }
+
+  const prod = await trx.db
+    .selectFrom('products')
+    .select(['base_uom'])
+    .where('tenant_id', '=', trx.tenantId)
+    .where('id', '=', params.productId)
+    .executeTakeFirst();
+  const baseUom = String(prod?.base_uom || 'PCS').trim().toUpperCase();
+
+  await trx.db
+    .insertInto('product_barcodes')
+    .values({
+      id: generateUuidV7(),
+      tenant_id: trx.tenantId,
+      product_id: params.productId,
+      barcode: code,
+      barcode_type: symbology,
+      uom_code: baseUom,
+      is_primary: false,
+      is_active: true,
+      stock_intake_lot_id: null,
+      batch_id: params.batchId,
+      branch_id: params.branchId ?? null,
+      warehouse_id: params.warehouseId ?? null,
+      conversion_factor_to_base: '1.000000',
+      price_source_mode: 'BATCH_SPECIFIC',
+      selling_price_override: null,
+      label_note: 'Batch Specific Barcode',
+      deactivated_at: null,
+      created_at: now,
+      updated_at: now,
+    })
+    .execute();
+}
+
 export async function generateUniqueInternalBatchBarcodeValue(
   trx: TenantTransactionContext,
   prefix = 'NB-B',
@@ -429,6 +526,15 @@ export async function createBatch(
       updated_at: now,
     })
     .execute();
+
+  await syncBatchBarcodeToProductBarcodes(trx, {
+    productId: input.productId,
+    batchId,
+    internalBarcode,
+    symbology: 'CODE128',
+    branchId: resolvedBranchId,
+    warehouseId: input.warehouseId,
+  });
 
   if (normalizedSellingPrice != null) {
     await trx.db
@@ -1321,6 +1427,15 @@ export async function ensureBatchForGoodsReceipt(
     })
     .execute();
 
+  await syncBatchBarcodeToProductBarcodes(trx, {
+    productId: params.productId,
+    batchId,
+    internalBarcode,
+    symbology: 'CODE128',
+    branchId: resolvedBranchId,
+    warehouseId: params.warehouseId,
+  });
+
   if (incomingSellingPrice != null) {
     await trx.db
       .insertInto('batch_price_history')
@@ -1507,12 +1622,59 @@ export async function generateBatchBarcode(
   });
 
   if (existing.internal_barcode && !input?.forceRegenerate) {
+    await syncBatchBarcodeToProductBarcodes(trx, {
+      productId: existing.product_id,
+      batchId,
+      internalBarcode: existing.internal_barcode,
+      symbology: existing.internal_barcode_type ?? 'CODE128',
+      branchId: existing.branch_id ?? null,
+      warehouseId: existing.warehouse_id,
+    });
     return {
       batchId,
       internalBarcode: existing.internal_barcode,
       internalBarcodeType: existing.internal_barcode_type ?? 'CODE128',
       alreadyExisted: true,
     };
+  }
+
+  if (!input?.forceRegenerate) {
+    const existingBatchMappedBarcode = await trx.db
+      .selectFrom('product_barcodes')
+      .select(['barcode', 'barcode_type'])
+      .where('tenant_id', '=', trx.tenantId)
+      .where('product_id', '=', existing.product_id)
+      .where('batch_id', '=', batchId)
+      .where('is_active', '=', true)
+      .orderBy('created_at', 'desc')
+      .executeTakeFirst();
+    if (existingBatchMappedBarcode) {
+      await trx.db
+        .updateTable('inventory_batches')
+        .set({
+          internal_barcode: existingBatchMappedBarcode.barcode,
+          internal_barcode_type: existingBatchMappedBarcode.barcode_type ?? 'CODE128',
+          updated_at: new Date(),
+        })
+        .where('tenant_id', '=', trx.tenantId)
+        .where('id', '=', batchId)
+        .execute();
+      return {
+        batchId,
+        internalBarcode: existingBatchMappedBarcode.barcode,
+        internalBarcodeType: (existingBatchMappedBarcode.barcode_type ?? 'CODE128') as
+          | 'CODE128'
+          | 'EAN13'
+          | 'EAN8'
+          | 'UPCA'
+          | 'UPCE'
+          | 'CODE39'
+          | 'ITF'
+          | 'QR'
+          | 'CUSTOM',
+        alreadyExisted: true,
+      };
+    }
   }
 
   const prefix = input?.prefix?.trim().toUpperCase() || 'NB-B';
@@ -1530,6 +1692,16 @@ export async function generateBatchBarcode(
     .where('tenant_id', '=', trx.tenantId)
     .where('id', '=', batchId)
     .execute();
+
+  await syncBatchBarcodeToProductBarcodes(trx, {
+    productId: existing.product_id,
+    batchId,
+    internalBarcode,
+    symbology,
+    branchId: existing.branch_id ?? null,
+    warehouseId: existing.warehouse_id,
+    forceReplaceExisting: Boolean(input?.forceRegenerate),
+  });
 
   await appendAuditLog(trx, {
     action: 'INV_BATCH_BARCODE_GENERATED',
@@ -1579,17 +1751,8 @@ export async function recordBatchBarcodePrintLog(
 
   let barcodeValue = batch.internal_barcode;
   if (!barcodeValue) {
-    barcodeValue = await generateUniqueInternalBatchBarcodeValue(trx);
-    await trx.db
-      .updateTable('inventory_batches')
-      .set({
-        internal_barcode: barcodeValue,
-        internal_barcode_type: 'CODE128',
-        updated_at: new Date(),
-      })
-      .where('tenant_id', '=', trx.tenantId)
-      .where('id', '=', batchId)
-      .execute();
+    const generated = await generateBatchBarcode(trx, batchId, { symbology: 'CODE128' });
+    barcodeValue = generated.internalBarcode;
   }
 
   const id = generateUuidV7();
@@ -2218,21 +2381,17 @@ export async function resolveHybridBarcode(
       effectiveBranchId = wh?.branch_id ?? null;
     }
 
-    let pbQuery = trx.db
+    const pbMatches = await trx.db
       .selectFrom('product_barcodes')
       .selectAll()
       .where('tenant_id', '=', trx.tenantId)
-      .where('barcode', 'in', expanded);
-    if (effectiveBranchId) {
-      pbQuery = pbQuery.where((eb) =>
-        eb.or([eb('branch_id', '=', effectiveBranchId), eb('branch_id', 'is', null)]),
-      );
-    }
-    const pbMatches = await pbQuery.orderBy('is_active', 'desc').execute();
+      .where('barcode', 'in', expanded)
+      .orderBy('is_active', 'desc')
+      .execute();
     if (effectiveBranchId) {
       pbMatches.sort((a, b) => {
-        const aOwn = a.branch_id === effectiveBranchId ? 0 : 1;
-        const bOwn = b.branch_id === effectiveBranchId ? 0 : 1;
+        const aOwn = a.branch_id === effectiveBranchId ? 0 : (a.branch_id === null ? 1 : 2);
+        const bOwn = b.branch_id === effectiveBranchId ? 0 : (b.branch_id === null ? 1 : 2);
         return aOwn - bOwn;
       });
     }
