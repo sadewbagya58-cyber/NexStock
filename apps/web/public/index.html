@@ -5520,37 +5520,48 @@
       return activeRefreshPromise;
     }
 
-    // Helper: Toast Notifications with normalized deduplication and throttling
+    // Helper: Toast Notifications with normalized deduplication, throttling & replaceable categories
     const activeToastMessages = new Set();
     let lastToastNormalizedKey = '';
     let lastToastTimestampMs = 0;
-    function showToast(message, type = 'info') {
+    function showToast(message, type = 'info', toastOpts = {}) {
       if (!message) return;
       const msgStr = String(message).trim();
       if (!msgStr) return;
+      const container = document.getElementById('toastContainer');
+      const category = toastOpts && toastOpts.category ? String(toastOpts.category) : '';
+      if (category && container) {
+        container.querySelectorAll(`.toast[data-toast-category="${category}"]`).forEach((oldEl) => {
+          const oldMsg = oldEl.dataset.toastMsg;
+          if (oldMsg) activeToastMessages.delete(oldMsg);
+          oldEl.remove();
+        });
+      }
       const norm = msgStr.toLowerCase().replace(/^error[^:]*:\s*/i, '').trim();
       const nowMs = Date.now();
       if (activeToastMessages.has(msgStr) || (norm && lastToastNormalizedKey === `${type}:${norm}` && nowMs - lastToastTimestampMs < 1500)) {
-        return;
+        if (!category) return;
       }
 
       lastToastNormalizedKey = `${type}:${norm}`;
       lastToastTimestampMs = nowMs;
-      activeToastMessages.add(msgStr);
-      const container = document.getElementById('toastContainer');
       if (!container) return;
 
+      activeToastMessages.add(msgStr);
       const toast = document.createElement('div');
       toast.className = `toast ${type}`;
+      toast.dataset.toastMsg = msgStr;
+      if (category) toast.dataset.toastCategory = category;
       toast.innerText = msgStr;
       container.appendChild(toast);
+      const durationMs = (toastOpts && Number.isFinite(toastOpts.durationMs)) ? toastOpts.durationMs : 3500;
       setTimeout(() => {
         toast.style.opacity = '0';
         setTimeout(() => {
           toast.remove();
           activeToastMessages.delete(msgStr);
         }, 200);
-      }, 3500);
+      }, durationMs);
     }
 
     // Tenant- and Scope-Safe View Cache & In-Flight GET Deduplication (BUG-048)
@@ -7004,10 +7015,14 @@
         if (state.branchId && state.tenantId === targetTenantId && !state.registerId && canAccessView('pos-checkout')) {
           const regRes = await apiFetch(`/v1/pos/registers?branchId=${encodeURIComponent(state.branchId)}`, { silent: true }).catch(() => []);
           if (state.tenantId !== targetTenantId) return;
-          const regList = Array.isArray(regRes) ? regRes : (regRes?.data || []);
+          const regList = sortRegistersNaturally(Array.isArray(regRes) ? regRes : (regRes?.data || []));
           if (regList.length > 0) {
-            state.registerId = regList[0].id;
-            state.registerCode = regList[0].code || 'REG-01';
+            state.cachedRegisters = regList;
+            const chosenReg = restorePersistedRegister(regList);
+            if (chosenReg) {
+              state.registerId = chosenReg.id;
+              state.registerCode = chosenReg.code || 'REG-01';
+            }
           }
         }
 
@@ -7119,6 +7134,58 @@
       window._pendingBranchSwitchCallback = null;
       closeModal();
       if (typeof cb === 'function') cb();
+    }
+
+    function sortRegistersNaturally(registers) {
+      if (!Array.isArray(registers)) return [];
+      const normCode = (r) => String(r?.code || '').trim().replace(/[\s_]+/g, '-');
+      return [...registers].sort((a, b) =>
+        normCode(a).localeCompare(normCode(b), undefined, { numeric: true, sensitivity: 'base' })
+      );
+    }
+
+    function getPosRegisterStorageKey(tenantId, branchId) {
+      if (!tenantId || !branchId) return null;
+      return `nexstock_pos_reg::${tenantId}::${branchId}`;
+    }
+
+    function persistSelectedRegister(regObj) {
+      try {
+        const key = getPosRegisterStorageKey(state.tenantId, state.branchId);
+        if (!key || !regObj || !regObj.id) return;
+        localStorage.setItem(key, JSON.stringify({ id: regObj.id, code: regObj.code || state.registerCode || '' }));
+      } catch {}
+    }
+
+    function getPersistedRegisterPreference() {
+      try {
+        const key = getPosRegisterStorageKey(state.tenantId, state.branchId);
+        if (!key) return null;
+        const raw = localStorage.getItem(key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && parsed.id ? parsed : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function restorePersistedRegister(registers) {
+      const sorted = sortRegistersNaturally(registers);
+      if (sorted.length === 0) return null;
+      if (state.registerId) {
+        const currentMatch = sorted.find(r => r.id === state.registerId);
+        if (currentMatch) return currentMatch;
+      }
+      const pref = getPersistedRegisterPreference();
+      if (pref && pref.id) {
+        const savedMatch = sorted.find(r => r.id === pref.id);
+        if (savedMatch) return savedMatch;
+      }
+      const exactReg01 = sorted.find(r => String(r.code || '').toUpperCase() === 'REG-01');
+      if (exactReg01) return exactReg01;
+      const activeFirst = sorted.find(r => r.isActive !== false && r.status !== 'INACTIVE');
+      return activeFirst || sorted[0];
     }
 
     async function switchActiveBranchContext(branchObj, options = {}) {
@@ -7759,16 +7826,18 @@
 
           for (const line of eventLines) {
             const prod = state.posCachedProducts.find(p => p.id === line.productId);
-            if (prod) {
-              if (line.balanceAfter != null && line.balanceAfter !== '') {
-                prod.availableQuantity = String(Math.max(0, parseFloat(line.balanceAfter)));
+            const mappedProd = state.posProductsMap instanceof Map ? state.posProductsMap.get(line.productId) : null;
+            if (line.balanceAfter != null && line.balanceAfter !== '') {
+              const authBal = String(Math.max(0, parseFloat(line.balanceAfter)));
+              if (prod) { prod.availableQuantity = authBal; hasUpdated = true; }
+              if (mappedProd && mappedProd !== prod) { mappedProd.availableQuantity = authBal; hasUpdated = true; }
+            } else if (!isSelfSale && line.qtyDelta != null && line.qtyDelta !== '' && prod && prod.availableQuantity != null) {
+              const signedDelta = parseFloat(line.qtyDelta);
+              if (Number.isFinite(signedDelta)) {
+                const nextBal = String(Math.max(0, parseFloat(prod.availableQuantity) + signedDelta));
+                prod.availableQuantity = nextBal;
+                if (mappedProd && mappedProd !== prod) mappedProd.availableQuantity = nextBal;
                 hasUpdated = true;
-              } else if (!isSelfSale && line.qtyDelta != null && line.qtyDelta !== '' && prod.availableQuantity != null) {
-                const signedDelta = parseFloat(line.qtyDelta);
-                if (Number.isFinite(signedDelta)) {
-                  prod.availableQuantity = String(Math.max(0, parseFloat(prod.availableQuantity) + signedDelta));
-                  hasUpdated = true;
-                }
               }
             }
             if (line.batchId && state.posBatchesByProductId instanceof Map) {
@@ -8831,7 +8900,7 @@
         return;
       }
       if (container && !options.backgroundRefresh && !options.forceRefresh) {
-        const paintedCachedHtml = paintCachedHtmlIfPresent(viewName, container);
+        const paintedCachedHtml = viewName === 'pos-checkout' ? false : paintCachedHtmlIfPresent(viewName, container);
         if (!paintedCachedHtml && !getViewCache(viewName)) {
           container.innerHTML = renderViewSkeleton(viewName);
         }
@@ -15699,6 +15768,21 @@
           balances = res?.data || (Array.isArray(res) ? res : []);
           if (isUnfilteredBal) setViewCache('balances', balances);
           setViewCache(balCacheKey, balances);
+          if (Array.isArray(state.posCachedProducts) && state.posCachedProducts.length > 0 && Array.isArray(balances)) {
+            for (const bRow of balances) {
+              if (!bRow || !bRow.productId) continue;
+              if (bRow.warehouseId && state.warehouseId && bRow.warehouseId !== state.warehouseId) continue;
+              const liveAvail = bRow.availableQty ?? bRow.qtyOnHand;
+              if (liveAvail == null) continue;
+              const strAvail = String(Math.max(0, parseFloat(liveAvail) || 0));
+              const cachedProd = state.posCachedProducts.find(p => p.id === bRow.productId);
+              if (cachedProd) cachedProd.availableQuantity = strAvail;
+              if (state.posProductsMap instanceof Map) {
+                const mappedProd = state.posProductsMap.get(bRow.productId);
+                if (mappedProd && mappedProd !== cachedProd) mappedProd.availableQuantity = strAvail;
+              }
+            }
+          }
         }
         if (!isCurrentViewRender('balances', renderSeq)) return;
         container.innerHTML = buildBalancesHtml(balances);
@@ -16396,10 +16480,10 @@
           return null;
         });
 
-        const posCatCacheEntry = getViewCache(`pos-checkout::${state.warehouseId || ''}`, 60000);
+        // Only reuse catalog synchronously on explicit register switches (navigating back to POS always fetches fresh stock in parallel)
         const canReuseBranchCatalog =
           !options?.forceRefresh &&
-          (isRegisterSwitch || (posCatCacheEntry && posCatCacheEntry.isFresh)) &&
+          isRegisterSwitch &&
           Array.isArray(state.posCachedProducts) &&
           state.posCachedProducts.length > 0 &&
           state.posCatalogWarehouseId === state.warehouseId;
@@ -16434,7 +16518,7 @@
         if ((state.branchId || '') !== targetBranchId || (state.warehouseId || '') !== targetWarehouseId) return;
         if (requestedRegisterId && state.registerId !== requestedRegisterId) return;
 
-        registers = Array.isArray(regRes) ? regRes : (regRes?.data || []);
+        registers = sortRegistersNaturally(Array.isArray(regRes) ? regRes : (regRes?.data || []));
         if (registers.length === 0 && state.branchId && !isRegisterSwitch && hasPermission('org:register:manage')) {
           try {
             const ensured = await apiFetch('/v1/pos/registers/ensure-default', {
@@ -16448,16 +16532,25 @@
 
         if (registers.length > 0) {
           state.cachedRegisters = registers;
-          if (!state.registerId || !registers.some(r => r.id === state.registerId)) {
-            state.registerId = registers[0].id;
-            state.registerCode = registers[0].code || 'REG-01';
+          const selectedReg = restorePersistedRegister(registers);
+          if (selectedReg) {
+            state.registerId = selectedReg.id;
+            state.registerCode = selectedReg.code || 'REG-01';
+            if (!getPersistedRegisterPreference()) {
+              persistSelectedRegister(selectedReg);
+            }
           }
         }
 
         let activeShift = null;
         if (shiftStatusError || shiftRes === undefined) {
-          // Transient error or aborted fetch: preserve existing OPEN shift for the same branch/register instead of flipping to CLOSED
-          if (state.activeShift && state.activeShift.status === 'OPEN' && (!state.branchId || state.activeShift.branchId === state.branchId)) {
+          // Transient error or aborted fetch: preserve existing OPEN shift ONLY if it matches the active branch AND selected register
+          if (
+            state.activeShift &&
+            state.activeShift.status === 'OPEN' &&
+            (!state.branchId || state.activeShift.branchId === state.branchId) &&
+            (!state.registerId || state.activeShift.registerId === state.registerId)
+          ) {
             activeShift = state.activeShift;
           }
           if (shiftRes === undefined) shiftStatusError = true;
@@ -16486,18 +16579,20 @@
                 state.cachedCustomers = offlineLoadedData.customers;
               }
               if (registers.length === 0 && offlineLoadedData.registers.length > 0) {
-                registers = offlineLoadedData.registers;
+                registers = sortRegistersNaturally(offlineLoadedData.registers);
                 state.cachedRegisters = registers;
-                if (!state.registerId) {
-                  state.registerId = registers[0].id;
-                  state.registerCode = registers[0].code;
+                const chosenOffReg = restorePersistedRegister(registers);
+                if (chosenOffReg) {
+                  state.registerId = chosenOffReg.id;
+                  state.registerCode = chosenOffReg.code;
                 }
               }
             }
           } catch {}
         }
 
-        if (!activeShift && !requestedRegisterId && !isRegisterSwitch && state.branchId && !isDeviceOffline()) {
+        // Only auto-select a user's open shift on another register when no register preference was ever chosen
+        if (!activeShift && !requestedRegisterId && !isRegisterSwitch && !getPersistedRegisterPreference() && state.branchId && !isDeviceOffline()) {
           try {
             const userActiveShift = await apiFetch(`/v1/pos/shifts/active?branchId=${encodeURIComponent(state.branchId)}`, { silent: true });
             if (userActiveShift && userActiveShift.id) {
@@ -16505,7 +16600,10 @@
               shiftStatusError = false;
               state.registerId = userActiveShift.registerId;
               const matchedReg = registers.find(r => r.id === userActiveShift.registerId);
-              if (matchedReg) state.registerCode = matchedReg.code;
+              if (matchedReg) {
+                state.registerCode = matchedReg.code;
+                persistSelectedRegister(matchedReg);
+              }
             }
           } catch (fbErr) {
             if (fbErr && fbErr.status !== 404 && fbErr.errorCode !== 'POS_NO_ACTIVE_SHIFT') {
@@ -16636,6 +16734,12 @@
                 <button class="btn btn-secondary btn-sm" id="posScaleStatusBtn" onclick="openPosScaleSettingsModal()" style="display: none !important; font-size: 11px; padding: 2px 8px;" aria-hidden="true">${typeof getScaleStatusBadgeText === 'function' ? getScaleStatusBadgeText() : '⚖️ Scale: Manual'}</button>
                 <button class="btn btn-secondary btn-sm" id="btnOpenOfflineQueue" onclick="openOfflineSyncQueueModal()" style="font-size: 11px; padding: 2px 8px;">Offline Queue</button>
                 <button class="btn btn-secondary btn-sm" id="btnSyncOfflineSnapshot" onclick="syncOfflineSnapshotForActiveBranch(true)" style="font-size: 11px; padding: 2px 8px;">Refresh Local Data</button>
+                ${hasAnyPermission(['pos:sale:create', 'pos:shift:open', 'pos:register:read']) ? `
+                  <button class="btn btn-secondary btn-sm" id="btnPosScannerDevices" onclick="openPosScannerDevicesModal()" style="font-size: 11px; padding: 2px 8px; display: inline-flex; align-items: center; gap: 4px;" title="Manage USB, Bluetooth, Serial/COM & Camera barcode scanners">
+                    <span>📡 Scanner &amp; Devices</span>
+                    <span id="posScannerHeaderBadge" style="font-size: 10px; font-weight: 700; color: var(--text-secondary);">• ${typeof getPosScannerHeaderSummaryText === 'function' ? getPosScannerHeaderSummaryText() : 'HID Ready'}</span>
+                  </button>
+                ` : ''}
               </div>
               <div id="posOfflineStatusBar" style="margin-top: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"></div>
             </div>
@@ -16829,6 +16933,13 @@
       }
     }
 
+    let posCartActionSeq = 0;
+    let posCartGeneration = 0;
+    function bumpPosCartGeneration() {
+      posCartGeneration += 1;
+      posCartActionSeq += 1;
+    }
+
     function addNextFefoBatchLineSync(product, candidates, scannedBarcode = null, requestedQty = 1, uomCode = null) {
       if (!Array.isArray(candidates) || candidates.length === 0) return null;
       const baseUom = uomCode || product.baseUom || 'PCS';
@@ -16850,7 +16961,7 @@
           return firstAddedBatch || { promptedOverride: true };
         }
 
-        addToCart(
+        const didAdd = addToCart(
           product.id,
           product.sku,
           product.name,
@@ -16871,6 +16982,9 @@
             entrySource: scannedBarcode ? 'BARCODE_SCAN' : 'MANUAL'
           }
         );
+        if (!didAdd) {
+          return firstAddedBatch;
+        }
         if (!firstAddedBatch) firstAddedBatch = b;
         remainingNeed -= take;
       }
@@ -16880,6 +16994,7 @@
     const posBgVerifyInFlight = new Set();
     function verifyPosBatchStockInBackground(product, allocatedBatchId) {
       if (!product?.id || !state.warehouseId || posBgVerifyInFlight.has(product.id)) return;
+      const cartGen = posCartGeneration;
       posBgVerifyInFlight.add(product.id);
       const lookupCode = product.primaryBarcode || product.sku;
       if (!lookupCode) {
@@ -16895,6 +17010,7 @@
           warehouseId: state.warehouseId
         })
       }).then((resolved) => {
+        if (cartGen !== posCartGeneration) return;
         if (!resolved || !resolved.product) return;
         if (resolved.availableQuantityTotal != null && Array.isArray(state.posCachedProducts)) {
           const cachedProd = state.posCachedProducts.find(p => p.id === product.id);
@@ -16917,6 +17033,19 @@
               }
             }
           }
+          // Reconcile live availableQuantity & fefoPreview onto matching items already in state.cart
+          for (const cItem of (state.cart || [])) {
+            if (cItem.productId !== product.id) continue;
+            cItem.fefoPreview = resolved.fefoPreview;
+            if (cItem.batchId) {
+              const fbMatch = resolved.fefoPreview.find(fb => fb.batchId === cItem.batchId);
+              if (fbMatch && fbMatch.availableQty != null) {
+                cItem.availableQuantity = parseFloat(fbMatch.availableQty) || 0;
+              }
+            } else if (resolved.availableQuantityTotal != null) {
+              cItem.availableQuantity = parseFloat(resolved.availableQuantityTotal) || 0;
+            }
+          }
         }
         if ((state.activeView === 'pos-checkout' || state.activeView === 'pos') && typeof renderPosProductSections === 'function') {
           renderPosProductSections();
@@ -16926,7 +17055,7 @@
           if (idx >= 0) {
             state.cart.splice(idx, 1);
             renderPosCartPanel();
-            showToast(`Removed ${product.name}: batch unavailable (${resolved.blockedReason})`, 'error');
+            showToast(`Removed ${product.name}: batch unavailable (${resolved.blockedReason})`, 'error', { category: 'pos-cart-feedback' });
           }
         }
       }).catch(() => {}).finally(() => {
@@ -17074,6 +17203,8 @@
     async function handlePosProductCardClick(productId, cardEl = null) {
       const p = (state.posCachedProducts || []).find(x => x.id === productId);
       if (!p) return;
+      const actionSeq = ++posCartActionSeq;
+      const cartGen = posCartGeneration;
 
       if (cardEl && cardEl.classList) {
         cardEl.classList.add('pos-card-added-flash');
@@ -17112,15 +17243,28 @@
           if (addedBatch) {
             if (!addedBatch.promptedOverride) {
               playScanChime(true);
+              showToast(`Selected Batch ${addedBatch.batchNumber} (${formatTenantMoney(addedBatch.sellingPrice ?? p.retailPrice ?? p.sellingPrice ?? '0.0000')})`, 'success', { category: 'pos-cart-feedback' });
               verifyPosBatchStockInBackground(p, addedBatch.batchId);
             }
             return;
           }
+          // Known cached batches have 0 free capacity remaining and catalog total matches cart: fail immediately without stale network fallback
+          const cachedTotalAvail = parseFloat(p.availableQuantity ?? '0') || 0;
+          const totalUsedInCart = getTotalCartBaseQtyForProduct(p.id);
+          if (cachedTotalAvail <= totalUsedInCart + 1e-9) {
+            playScanChime(false);
+            showToast(`"${p.name}" has no eligible sellable batch stock remaining`, 'warning', { category: 'pos-cart-feedback' });
+            return;
+          }
+        } else if (state.posBatchesByProductId instanceof Map && (parseFloat(p.availableQuantity ?? '0') || 0) <= 1e-9) {
+          playScanChime(false);
+          showToast(`"${p.name}" is out of stock (0 available)`, 'error', { category: 'pos-cart-feedback' });
+          return;
         }
-        // Fallback when pre-warmed batch cache is empty or exhausted for this product
+        // Fallback when pre-warmed batch cache was missing or server stock may exceed local batch slice
         const lookupCode = p.primaryBarcode || p.sku;
         if (lookupCode) {
-          await executeBarcodeScan(lookupCode, { fromTileProduct: p });
+          await executeBarcodeScan(lookupCode, { fromTileProduct: p, actionSeq, cartGen });
           return;
         }
       }
@@ -17465,10 +17609,10 @@
         }));
       }
 
-      if (candidates.length === 0) return false;
+      if (candidates.length === 0) return null;
       const baseUom = uomCode || product.baseUom || 'PCS';
       let remainingNeed = requestedQty;
-      let addedAny = false;
+      let firstAddedBatch = null;
 
       for (const b of candidates) {
         if (remainingNeed <= 1e-9) break;
@@ -17481,10 +17625,10 @@
         const unitPrice = b.sellingPrice != null ? b.sellingPrice : product.sellingPrice;
         if (unitPrice == null || unitPrice === '') {
           openPosBatchOverridePriceModal({ product, exactBatch: b, fefoPreview: candidates, isExactBatchLocked: false }, scannedBarcode || product.sku);
-          return true;
+          return firstAddedBatch || { promptedOverride: true };
         }
 
-        addToCart(
+        const didAdd = addToCart(
           product.id,
           product.sku,
           product.name,
@@ -17505,10 +17649,11 @@
             entrySource: scannedBarcode ? 'BARCODE_SCAN' : 'MANUAL'
           }
         );
+        if (!didAdd) return firstAddedBatch;
+        if (!firstAddedBatch) firstAddedBatch = b;
         remainingNeed -= take;
-        addedAny = true;
       }
-      return addedAny;
+      return firstAddedBatch;
     }
 
     let lastExecutedScanCode = '';
@@ -17520,6 +17665,8 @@
       const cleanCode = barcodeOrSku.trim();
       const lowerCode = cleanCode.toLowerCase();
       const nowScanMs = Date.now();
+      const actionSeq = scanOpts.actionSeq ?? ++posCartActionSeq;
+      const cartGen = scanOpts.cartGen ?? posCartGeneration;
       if (!scanOpts.fromTileProduct && lowerCode === lastExecutedScanCode && (nowScanMs - lastExecutedScanTime) < 120) {
         return;
       }
@@ -17539,8 +17686,7 @@
         const inCart = getTotalCartBaseQtyForBatch(cachedBatch.batchId);
         const unitPrice = cachedBatch.sellingPrice != null ? cachedBatch.sellingPrice : (fastProd?.retailPrice || fastProd?.sellingPrice);
         if (fastProd && fastProd.productQtyMode !== 'VARIABLE' && (!Array.isArray(fastProd.unitConversions) || fastProd.unitConversions.length === 0) && (batchAvail - inCart) >= 1 - 1e-9 && unitPrice != null && unitPrice !== '') {
-          playScanChime(true);
-          addToCart(
+          const didAdd = addToCart(
             fastProd.id,
             fastProd.sku,
             fastProd.name,
@@ -17562,8 +17708,11 @@
               entrySource: 'BARCODE_SCAN'
             }
           );
-          showToast(`Locked Batch ${cachedBatch.batchNumber} (${formatTenantMoney(unitPrice)})`, 'success');
-          verifyPosBatchStockInBackground(fastProd, cachedBatch.batchId);
+          if (didAdd) {
+            playScanChime(true);
+            showToast(`Locked Batch ${cachedBatch.batchNumber} (${formatTenantMoney(unitPrice)})`, 'success', { category: 'pos-cart-feedback' });
+            verifyPosBatchStockInBackground(fastProd, cachedBatch.batchId);
+          }
           return;
         }
       }
@@ -17576,14 +17725,16 @@
         if (fastProd && fastProd.productQtyMode !== 'VARIABLE' && !hasCustomConversions) {
           if (fastProd.trackingMode === 'NONE') {
             const fastPrice = fastProd.retailPrice || fastProd.sellingPrice || '0.0000';
-            playScanChime(true);
-            addToCart(fastProd.id, fastProd.sku, fastProd.name, fastPrice, fastProd.baseUom || 'PCS', fastProd.trackInventory !== false, fastProd.availableQuantity, {
+            const didAdd = addToCart(fastProd.id, fastProd.sku, fastProd.name, fastPrice, fastProd.baseUom || 'PCS', fastProd.trackInventory !== false, fastProd.availableQuantity, {
               baseUom: fastProd.baseUom || 'PCS',
               scannedBarcode: scanOpts.fromTileProduct ? null : cleanCode,
               priceSource: fastProd.priceSource || 'GLOBAL',
               entrySource: scanOpts.fromTileProduct ? 'MANUAL' : 'BARCODE_SCAN'
             });
-            showToast(`${fastProd.name} — ${formatTenantMoney(fastPrice)}`, 'success');
+            if (didAdd) {
+              playScanChime(true);
+              showToast(`${fastProd.name} — ${formatTenantMoney(fastPrice)}`, 'success', { category: 'pos-cart-feedback' });
+            }
             return;
           }
           if ((fastProd.trackingMode === 'BATCH' || fastProd.trackingMode === 'BATCH_EXPIRY') && fastProd.allocationPolicy !== 'MANUAL' && state.posBatchesByProductId instanceof Map) {
@@ -17598,7 +17749,7 @@
                 if (!addedBatch.promptedOverride) {
                   playScanChime(true);
                   const displayPrice = addedBatch.sellingPrice ?? fastProd.retailPrice ?? fastProd.sellingPrice ?? '0.0000';
-                  showToast(`Added ${fastProd.name} — Batch ${addedBatch.batchNumber} (${formatTenantMoney(displayPrice)})`, 'success');
+                  showToast(`Added ${fastProd.name} — Batch ${addedBatch.batchNumber} (${formatTenantMoney(displayPrice)})`, 'success', { category: 'pos-cart-feedback' });
                   verifyPosBatchStockInBackground(fastProd, addedBatch.batchId);
                 }
                 return;
@@ -17619,25 +17770,28 @@
             warehouseId: state.warehouseId
           })
         });
+        if (cartGen !== posCartGeneration) return;
+        const isStaleTileAction = Boolean(scanOpts.fromTileProduct && actionSeq !== posCartActionSeq);
 
         if (resolved && resolved.product) {
           if (resolved.blockedReason || resolved.requiresPricePrompt) {
+            if (isStaleTileAction) return;
             playScanChime(false);
             if (resolved.requiresPricePrompt || String(resolved.blockedReason || '').includes('PRICE')) {
               openPosBatchOverridePriceModal(resolved, cleanCode);
             } else if (resolved.blockedReason === 'BARCODE_INACTIVE') {
-              showToast(`Barcode "${cleanCode}" is inactive and cannot be used for POS sales.`, 'error');
+              showToast(`Barcode "${cleanCode}" is inactive and cannot be used for POS sales.`, 'error', { category: 'pos-cart-feedback' });
             } else if (String(resolved.blockedReason || '').startsWith('INTAKE_LOT_')) {
               const lotCode = resolved.exactIntakeLot?.intakeCode || '';
-              showToast(`Blocked (${resolved.blockedReason}): Stock intake lot ${lotCode} has no sellable stock remaining in this warehouse.`, 'error');
+              showToast(`Blocked (${resolved.blockedReason}): Stock intake lot ${lotCode} has no sellable stock remaining in this warehouse.`, 'error', { category: 'pos-cart-feedback' });
             } else if (resolved.exactSerial) {
               const sInfo = resolved.exactSerial;
               const reasonText = resolved.blockedReason === 'SERIAL_WRONG_WAREHOUSE'
                 ? 'belongs to another branch/warehouse'
                 : `status is ${sInfo.status}`;
-              showToast(`Blocked (${resolved.blockedReason}): Serial "${sInfo.serialNumber}" ${reasonText} and cannot be sold here.`, 'error');
+              showToast(`Blocked (${resolved.blockedReason}): Serial "${sInfo.serialNumber}" ${reasonText} and cannot be sold here.`, 'error', { category: 'pos-cart-feedback' });
             } else {
-              showToast(`Blocked (${resolved.blockedReason}): Cannot sell batch ${resolved.exactBatch?.batchNumber || ''}`, 'error');
+              showToast(`Blocked (${resolved.blockedReason}): Cannot sell batch ${resolved.exactBatch?.batchNumber || ''}`, 'error', { category: 'pos-cart-feedback' });
             }
             return;
           }
@@ -17647,13 +17801,14 @@
           if (resolved.isExactSerialLocked && resolved.exactSerial) {
             const s = resolved.exactSerial;
             if ((state.cart || []).some(item => item.serialId && item.serialId === s.id)) {
-              playScanChime(false);
-              showToast(`Serial "${s.serialNumber}" is already in the cart.`, 'warning');
+              if (!isStaleTileAction) {
+                playScanChime(false);
+                showToast(`Serial "${s.serialNumber}" is already in the cart.`, 'warning', { category: 'pos-cart-feedback' });
+              }
               return;
             }
             const unitPrice = resolved.effectiveUnitPrice ?? s.sellingPrice ?? p.sellingPrice ?? '0.0000';
-            playScanChime(true);
-            addToCart(p.id, p.sku, p.name, unitPrice, p.baseUom || 'PCS', p.trackInventory !== false, 1, {
+            const didAdd = addToCart(p.id, p.sku, p.name, unitPrice, p.baseUom || 'PCS', p.trackInventory !== false, 1, {
               serialId: s.id,
               serialGroupId: s.serialGroupId || null,
               serialNumber: s.serialNumber,
@@ -17663,7 +17818,10 @@
               priceSource: resolved.priceSource || 'SERIAL_GROUP',
               entrySource: 'BARCODE_SCAN'
             });
-            showToast(`Added Serial ${s.serialNumber} (${p.name}) — ${formatTenantMoney(unitPrice)}`, 'success');
+            if (didAdd && !isStaleTileAction) {
+              playScanChime(true);
+              showToast(`Added Serial ${s.serialNumber} (${p.name}) — ${formatTenantMoney(unitPrice)}`, 'success', { category: 'pos-cart-feedback' });
+            }
             return;
           }
 
@@ -17671,8 +17829,7 @@
             const lot = resolved.exactIntakeLot;
             const lotAvail = parseFloat(lot.baseQtyRemaining ?? resolved.availableQuantityTotal ?? '0') || 0;
             const lotUnitPrice = resolved.effectiveUnitPrice ?? lot.sellingPrice ?? p.sellingPrice ?? '0.0000';
-            playScanChime(true);
-            addToCart(
+            const didAdd = addToCart(
               p.id,
               p.sku,
               p.name,
@@ -17691,7 +17848,10 @@
                 entrySource: 'BARCODE_SCAN'
               }
             );
-            showToast(`Scanned ${p.name} [${lot.intakeCode} • ${resolvedSellUom}] — ${formatTenantMoney(lotUnitPrice)}`, 'success');
+            if (didAdd && !isStaleTileAction) {
+              playScanChime(true);
+              showToast(`Scanned ${p.name} [${lot.intakeCode} • ${resolvedSellUom}] — ${formatTenantMoney(lotUnitPrice)}`, 'success', { category: 'pos-cart-feedback' });
+            }
             return;
           }
 
@@ -17699,12 +17859,13 @@
             const b = resolved.exactBatch;
             const exactAvail = parseFloat(b.availableQty ?? b.availableQuantity ?? resolved.fefoPreview?.[0]?.availableQty ?? b.currentQuantity ?? '0') - (parseFloat(b.reservedQuantity ?? '0') || 0);
             if (resolved.effectiveUnitPrice == null || resolved.effectiveUnitPrice === '') {
-              playScanChime(false);
-              openPosBatchOverridePriceModal(resolved, cleanCode);
+              if (!isStaleTileAction) {
+                playScanChime(false);
+                openPosBatchOverridePriceModal(resolved, cleanCode);
+              }
               return;
             }
-            playScanChime(true);
-            addToCart(
+            const didAdd = addToCart(
               p.id,
               p.sku,
               p.name,
@@ -17726,25 +17887,35 @@
                 entrySource: 'BARCODE_SCAN'
               }
             );
-            showToast(`Locked Batch ${b.batchNumber} (${formatTenantMoney(resolved.effectiveUnitPrice)})`, 'success');
+            if (didAdd && !isStaleTileAction) {
+              playScanChime(true);
+              showToast(`Locked Batch ${b.batchNumber} (${formatTenantMoney(resolved.effectiveUnitPrice)})`, 'success', { category: 'pos-cart-feedback' });
+            }
             return;
           }
 
           if ((p.allocationPolicy === 'MANUAL') && (p.trackingMode === 'BATCH' || p.trackingMode === 'BATCH_EXPIRY')) {
-            await openPosManualBatchSelectModal(p, cleanCode, resolved.fefoPreview && resolved.fefoPreview.length ? resolved.fefoPreview : null);
+            if (!isStaleTileAction) {
+              await openPosManualBatchSelectModal(p, cleanCode, resolved.fefoPreview && resolved.fefoPreview.length ? resolved.fefoPreview : null);
+            }
             return;
           }
 
           if (Array.isArray(resolved.fefoPreview) && resolved.fefoPreview.length > 0) {
-            const added = await addNextFefoBatchLine(p, resolved.fefoPreview, scanOpts.fromTileProduct ? null : cleanCode, 1, resolvedSellUom);
-            if (added) {
-              playScanChime(true);
-              const firstB = resolved.fefoPreview[0];
-              showToast(`Added ${p.name} — Batch ${firstB.batchNumber} (${formatTenantMoney(firstB.sellingPrice ?? resolved.effectiveUnitPrice ?? p.sellingPrice)})`, 'success');
+            const addedBatch = await addNextFefoBatchLine(p, resolved.fefoPreview, scanOpts.fromTileProduct ? null : cleanCode, 1, resolvedSellUom);
+            if (cartGen !== posCartGeneration) return;
+            const stillCurrentTile = !(scanOpts.fromTileProduct && actionSeq !== posCartActionSeq);
+            if (addedBatch) {
+              if (!addedBatch.promptedOverride && stillCurrentTile) {
+                playScanChime(true);
+                showToast(`Added ${p.name} — Batch ${addedBatch.batchNumber} (${formatTenantMoney(addedBatch.sellingPrice ?? resolved.effectiveUnitPrice ?? p.sellingPrice)})`, 'success', { category: 'pos-cart-feedback' });
+              }
               return;
             }
-            playScanChime(false);
-            showToast(`"${p.name}" has no eligible sellable batch stock remaining`, 'warning');
+            if (stillCurrentTile && actionSeq === posCartActionSeq) {
+              playScanChime(false);
+              showToast(`"${p.name}" has no eligible sellable batch stock remaining`, 'warning', { category: 'pos-cart-feedback' });
+            }
             return;
           }
 
@@ -17758,28 +17929,33 @@
             cachedProd?.availableQuantity ??
             0;
           const fallbackPrice = resolved.effectiveUnitPrice ?? p.sellingPrice ?? scanOpts.fromTileProduct?.retailPrice ?? cachedProd?.retailPrice ?? '0.0000';
-          playScanChime(true);
-          addToCart(p.id, p.sku, p.name, fallbackPrice, resolvedSellUom, p.trackInventory !== false, resolvedAvail, {
+          const didAdd = addToCart(p.id, p.sku, p.name, fallbackPrice, resolvedSellUom, p.trackInventory !== false, resolvedAvail, {
             baseUom: p.baseUom || 'PCS',
             isPricePerSellingUom: true,
             scannedBarcode: scanOpts.fromTileProduct ? null : cleanCode,
             priceSource: resolved.priceSource || 'PRODUCT',
             entrySource: scanOpts.fromTileProduct ? 'MANUAL' : 'BARCODE_SCAN'
           });
-          showToast(`Scanned: ${p.name} (${resolvedSellUom})`, 'success');
+          if (didAdd && !isStaleTileAction) {
+            playScanChime(true);
+            showToast(`Scanned: ${p.name} (${resolvedSellUom})`, 'success', { category: 'pos-cart-feedback' });
+          }
           return;
         }
       } catch (resolveErr) {
+        if (cartGen !== posCartGeneration) return;
         if (resolveErr && (resolveErr.status === 422 || String(resolveErr.errorCode || '').startsWith('POS_BATCH'))) {
-          playScanChime(false);
-          if (String(resolveErr.errorCode || '').includes('PRICE')) {
-            const fallbackProd = scanOpts.fromTileProduct || (state.posProductsMap ? state.posProductsMap.get(lowerCode) : null);
-            if (fallbackProd) {
-              openPosBatchOverridePriceModal({ product: fallbackProd, isExactBatchLocked: false }, cleanCode);
-              return;
+          if (!(scanOpts.fromTileProduct && actionSeq !== posCartActionSeq)) {
+            playScanChime(false);
+            if (String(resolveErr.errorCode || '').includes('PRICE')) {
+              const fallbackProd = scanOpts.fromTileProduct || (state.posProductsMap ? state.posProductsMap.get(lowerCode) : null);
+              if (fallbackProd) {
+                openPosBatchOverridePriceModal({ product: fallbackProd, isExactBatchLocked: false }, cleanCode);
+                return;
+              }
             }
+            showToast(resolveErr.message || 'Batch cannot be sold', 'error', { category: 'pos-cart-feedback' });
           }
-          showToast(resolveErr.message || 'Batch cannot be sold', 'error');
           return;
         }
         // Network error or 404 from /v1/barcodes/resolve -> fall back to local cache / text search below
@@ -17789,18 +17965,21 @@
       if ((isDeviceOffline() || !scanOpts.forceOnlineResolve) && window.NexStockOfflineClient && state.tenantId && state.branchId) {
         try {
           const offRes = await window.NexStockOfflineClient.resolveBarcodeOffline(state.tenantId, state.branchId, state.warehouseId || '', cleanCode);
+          if (cartGen !== posCartGeneration) return;
+          const isStaleTileAction = Boolean(scanOpts.fromTileProduct && actionSeq !== posCartActionSeq);
           if (offRes) {
             if (offRes.isBlocked) {
-              playScanChime(false);
-              showToast(offRes.message || 'Barcode or stock layer blocked in offline catalog', 'error');
+              if (!isStaleTileAction) {
+                playScanChime(false);
+                showToast(offRes.message || 'Barcode or stock layer blocked in offline catalog', 'error', { category: 'pos-cart-feedback' });
+              }
               return;
             }
             const offUom = offRes.resolvedSellingUom || offRes.product?.baseUom || 'PCS';
             if (offRes.isExactIntakeLotLocked && offRes.exactIntakeLot && offRes.product) {
               const lot = offRes.exactIntakeLot;
               const p = offRes.product;
-              playScanChime(true);
-              addToCart(p.id, p.sku, p.name, offRes.effectiveUnitPrice || p.retailPrice, offUom, p.trackInventory !== false, lot.baseQtyRemaining, {
+              const didAdd = addToCart(p.id, p.sku, p.name, offRes.effectiveUnitPrice || p.retailPrice, offUom, p.trackInventory !== false, lot.baseQtyRemaining, {
                 baseUom: p.baseUom || 'PCS',
                 stockIntakeLotId: lot.id,
                 intakeCode: lot.intakeCode,
@@ -17810,14 +17989,16 @@
                 priceSource: offRes.priceSource || 'INTAKE_SPECIFIC',
                 entrySource: 'BARCODE_SCAN'
               });
-              showToast(`Scanned offline: ${p.name} [${lot.intakeCode} • ${offUom}]`, 'success');
+              if (didAdd && !isStaleTileAction) {
+                playScanChime(true);
+                showToast(`Scanned offline: ${p.name} [${lot.intakeCode} • ${offUom}]`, 'success', { category: 'pos-cart-feedback' });
+              }
               return;
             }
             if (offRes.lockedBatch && offRes.product) {
               const b = offRes.lockedBatch;
               const p = offRes.product;
-              playScanChime(true);
-              addToCart(p.id, p.sku, p.name, offRes.effectiveUnitPrice || p.retailPrice, offUom, p.trackInventory !== false, b.availableQuantity, {
+              const didAdd = addToCart(p.id, p.sku, p.name, offRes.effectiveUnitPrice || p.retailPrice, offUom, p.trackInventory !== false, b.availableQuantity, {
                 baseUom: p.baseUom || 'PCS',
                 batchId: b.batchId,
                 batchNumber: b.batchNumber,
@@ -17829,49 +18010,73 @@
                 priceSource: offRes.priceSource || 'BATCH_EXPLICIT',
                 entrySource: 'BARCODE_SCAN'
               });
-              showToast(`Locked Batch ${b.batchNumber} (${formatTenantMoney(offRes.effectiveUnitPrice || p.retailPrice)})`, 'success');
+              if (didAdd && !isStaleTileAction) {
+                playScanChime(true);
+                showToast(`Locked Batch ${b.batchNumber} (${formatTenantMoney(offRes.effectiveUnitPrice || p.retailPrice)})`, 'success', { category: 'pos-cart-feedback' });
+              }
               return;
             }
             if (Array.isArray(offRes.fefoPreview) && offRes.fefoPreview.length > 0 && offRes.product) {
               const p = offRes.product;
-              const added = await addNextFefoBatchLine(p, offRes.fefoPreview, scanOpts.fromTileProduct ? null : cleanCode, 1, offUom);
-              if (added) {
-                playScanChime(true);
-                const firstB = offRes.fefoPreview[0];
-                showToast(`Scanned offline: ${p.name} — Batch ${firstB.batchNumber}`, 'success');
+              const addedBatch = await addNextFefoBatchLine(p, offRes.fefoPreview, scanOpts.fromTileProduct ? null : cleanCode, 1, offUom);
+              if (cartGen !== posCartGeneration) return;
+              if (addedBatch) {
+                if (!addedBatch.promptedOverride && !isStaleTileAction) {
+                  playScanChime(true);
+                  showToast(`Scanned offline: ${p.name} — Batch ${addedBatch.batchNumber}`, 'success', { category: 'pos-cart-feedback' });
+                }
                 return;
               }
             }
             if (offRes.product) {
               const p = offRes.product;
-              playScanChime(true);
-              addToCart(p.id, p.sku, p.name, offRes.effectiveUnitPrice || p.retailPrice, offUom, p.trackInventory !== false, offRes.availableQuantityTotal || p.availableQuantity, {
+              const didAdd = addToCart(p.id, p.sku, p.name, offRes.effectiveUnitPrice || p.retailPrice, offUom, p.trackInventory !== false, offRes.availableQuantityTotal || p.availableQuantity, {
                 baseUom: p.baseUom || 'PCS',
                 isPricePerSellingUom: true,
                 scannedBarcode: scanOpts.fromTileProduct ? null : cleanCode,
                 priceSource: offRes.priceSource || 'PRODUCT',
                 entrySource: scanOpts.fromTileProduct ? 'MANUAL' : 'BARCODE_SCAN'
               });
-              showToast(`Scanned offline: ${p.name} (${offUom})`, 'success');
+              if (didAdd && !isStaleTileAction) {
+                playScanChime(true);
+                showToast(`Scanned offline: ${p.name} (${offUom})`, 'success', { category: 'pos-cart-feedback' });
+              }
               return;
             }
           }
         } catch {}
       }
 
-      // 2b. FAST-PATH: Instant in-memory index lookup (offline / non-batch cache fallback)
+      if (cartGen !== posCartGeneration) return;
+      // 2b. FAST-PATH: Instant in-memory index lookup (only for non-batch / non-serial standard items!)
       if (state.posProductsMap && state.posProductsMap.has(lowerCode)) {
         const p = state.posProductsMap.get(lowerCode);
+        if (p.trackingMode === 'BATCH' || p.trackingMode === 'BATCH_EXPIRY') {
+          if (!(scanOpts.fromTileProduct && actionSeq !== posCartActionSeq)) {
+            playScanChime(false);
+            showToast(`"${p.name}" requires an active sellable batch with remaining stock`, 'warning', { category: 'pos-cart-feedback' });
+          }
+          return;
+        }
+        if (p.trackingMode === 'SERIAL') {
+          if (!(scanOpts.fromTileProduct && actionSeq !== posCartActionSeq)) {
+            await openPosManualSerialSelectModal(p);
+          }
+          return;
+        }
         const price = p.retailPrice || p.sellingPrice || '0.0000';
-        playScanChime(true);
-        addToCart(p.id, p.sku, p.name, price, p.baseUom, p.trackInventory, p.availableQuantity);
-        showToast(`Scanned (offline cache): ${p.name}`, 'success');
+        const didAdd = addToCart(p.id, p.sku, p.name, price, p.baseUom, p.trackInventory, p.availableQuantity);
+        if (didAdd && !(scanOpts.fromTileProduct && actionSeq !== posCartActionSeq)) {
+          playScanChime(true);
+          showToast(`Scanned (offline cache): ${p.name}`, 'success', { category: 'pos-cart-feedback' });
+        }
         return;
       }
 
       try {
         // 3. Fallback to text query (SKU or name match)
         const textResults = await apiFetch(`/v1/pos/products/search?warehouseId=${encodeURIComponent(state.warehouseId)}&q=${encodeURIComponent(cleanCode)}&limit=1`, { silent: true }).catch(() => []);
+        if (cartGen !== posCartGeneration) return;
         if (textResults && textResults.length > 0) {
           const p = textResults[0];
           if (state.posProductsMap) {
@@ -17879,10 +18084,30 @@
             if (p.id) state.posProductsMap.set(p.id, p);
             if (p.sku) state.posProductsMap.set(p.sku.toLowerCase(), p);
           }
+          if (p.trackingMode === 'BATCH' || p.trackingMode === 'BATCH_EXPIRY') {
+            const addedBatch = await addNextFefoBatchLine(p, [], scanOpts.fromTileProduct ? null : cleanCode, 1, p.baseUom || 'PCS');
+            if (cartGen !== posCartGeneration) return;
+            if (addedBatch) {
+              if (!addedBatch.promptedOverride) {
+                playScanChime(true);
+                showToast(`Added ${p.name} — Batch ${addedBatch.batchNumber}`, 'success', { category: 'pos-cart-feedback' });
+              }
+            } else {
+              playScanChime(false);
+              showToast(`"${p.name}" has no eligible sellable batch stock remaining`, 'warning', { category: 'pos-cart-feedback' });
+            }
+            return;
+          }
+          if (p.trackingMode === 'SERIAL') {
+            await openPosManualSerialSelectModal(p);
+            return;
+          }
           const price = p.retailPrice || p.sellingPrice || '0.0000';
-          playScanChime(true);
-          addToCart(p.id, p.sku, p.name, price, p.baseUom, p.trackInventory, p.availableQuantity);
-          showToast(`Added: ${p.name}`, 'success');
+          const didAdd = addToCart(p.id, p.sku, p.name, price, p.baseUom, p.trackInventory, p.availableQuantity);
+          if (didAdd) {
+            playScanChime(true);
+            showToast(`Added: ${p.name}`, 'success', { category: 'pos-cart-feedback' });
+          }
           return;
         }
 
@@ -19674,14 +19899,25 @@
           const msPerChar = (burstDuration / charsCount).toFixed(1);
           hardwareBarcodeBuffer = '';
 
-          // Update Scanner Test Console if rendered on screen (BUG-031)
-          updateHardwareScannerTestConsole(scanned, burstDuration, charsCount, msPerChar);
-
           if (scanned === lastDispatchedHardwareCode && (now - lastDispatchedHardwareTime < 300)) {
             return;
           }
           lastDispatchedHardwareCode = scanned;
           lastDispatchedHardwareTime = now;
+
+          // If Scanner Test Console or Scanner Device Manager test mode is active, route ONLY to test diagnostics without altering live cart
+          const isInsideTestModal = Boolean(document.getElementById('posScannerTestInput') && (document.activeElement?.id === 'posScannerTestInput' || document.getElementById('posScannerDeviceModal')));
+          if (isTestConsoleInput || isInsideTestModal) {
+            if (typeof handlePosScannerDeviceTestScan === 'function' && document.getElementById('posScannerDeviceModal')) {
+              handlePosScannerDeviceTestScan(scanned, { duration: burstDuration, chars: charsCount, msPerChar, source: 'HID_BURST' });
+            } else {
+              updateHardwareScannerTestConsole(scanned, burstDuration, charsCount, msPerChar);
+            }
+            return;
+          }
+
+          // Update Scanner Test Console if rendered on screen (BUG-031)
+          updateHardwareScannerTestConsole(scanned, burstDuration, charsCount, msPerChar);
 
           // BUG-031 FIX: Check state.activeView === 'pos-checkout' instead of undefined state.currentView
           if (state.activeView === 'pos-checkout') {
@@ -19818,6 +20054,758 @@
           <button class="btn btn-primary" onclick="closeModal()">Got It</button>
         `
       });
+    }
+
+    // =========================================================================
+    // 6B. POS SCANNER & DEVICE MANAGEMENT (PART C — WEB & DESKTOP)
+    // =========================================================================
+    const POS_SCANNER_STATUS_META = {
+      CONNECTED: { label: 'Connected', badgeClass: 'badge-green' },
+      DISCONNECTED: { label: 'Disconnected', badgeClass: 'badge-gray' },
+      CONNECTING: { label: 'Connecting', badgeClass: 'badge-blue' },
+      CONNECTION_FAILED: { label: 'Connection Failed', badgeClass: 'badge-red' },
+      PERMISSION_REQUIRED: { label: 'Permission Required', badgeClass: 'badge-yellow' },
+      DEVICE_UNAVAILABLE: { label: 'Device Unavailable', badgeClass: 'badge-red' },
+    };
+
+    const posScannerManagerState = {
+      isDiscovering: false,
+      lastDiscoveryAt: null,
+      lastDiscoveryError: null,
+      desktopDevices: [],
+      selectedBaudRate: 9600,
+      lastHidScanAt: 0,
+      lastHidDeviceSummary: null,
+      usb: {
+        status: 'DISCONNECTED',
+        deviceName: '',
+        detail: '',
+        webHidDevice: null,
+        webUsbDevice: null,
+      },
+      bluetooth: {
+        status: 'DISCONNECTED',
+        deviceName: '',
+        detail: '',
+        gattDevice: null,
+      },
+      serial: {
+        status: 'DISCONNECTED',
+        deviceName: '',
+        portName: '',
+        detail: '',
+        webSerialPort: null,
+        reader: null,
+        keepReading: false,
+      },
+      camera: {
+        status: 'DISCONNECTED',
+        detail: '',
+      },
+      testLastCode: '',
+      testLastTimeMs: 0,
+      lastTestResult: null,
+    };
+
+    function getPosScannerStatusMeta(statusKey) {
+      return POS_SCANNER_STATUS_META[statusKey] || POS_SCANNER_STATUS_META.DISCONNECTED;
+    }
+
+    function isDesktopTauriRuntime() {
+      return Boolean(typeof window !== 'undefined' && (window.__TAURI_INTERNALS__ || window.__TAURI__ || (window.NexStockOfflineClient && window.NexStockOfflineClient.hasTauriIpc && window.NexStockOfflineClient.hasTauriIpc())));
+    }
+
+    function getPosScannerPlatformCapabilities() {
+      const hasNav = typeof navigator !== 'undefined';
+      const isDesktop = isDesktopTauriRuntime();
+      return {
+        isDesktop,
+        webHidSupported: Boolean(hasNav && 'hid' in navigator),
+        webUsbSupported: Boolean(hasNav && 'usb' in navigator),
+        webBluetoothSupported: Boolean(hasNav && 'bluetooth' in navigator),
+        webSerialSupported: Boolean(hasNav && 'serial' in navigator),
+        cameraSupported: Boolean(hasNav && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function'),
+        barcodeDetectorSupported: Boolean(typeof window !== 'undefined' && 'BarcodeDetector' in window),
+      };
+    }
+
+    function getPosScannerHeaderSummaryText() {
+      if (posScannerManagerState.serial.status === 'CONNECTED') {
+        return `Serial: ${escapeHtml(posScannerManagerState.serial.portName || posScannerManagerState.serial.deviceName || 'Connected')}`;
+      }
+      if (posScannerManagerState.bluetooth.status === 'CONNECTED') {
+        return `BT: ${escapeHtml(posScannerManagerState.bluetooth.deviceName || 'Connected')}`;
+      }
+      if (posScannerManagerState.usb.status === 'CONNECTED') {
+        return `USB: ${escapeHtml(posScannerManagerState.usb.deviceName || 'Connected')}`;
+      }
+      if (isDesktopTauriRuntime()) {
+        const connectedDesktop = (posScannerManagerState.desktopDevices || []).find(d => d.status === 'CONNECTED');
+        if (connectedDesktop) return escapeHtml(connectedDesktop.name);
+      }
+      return 'HID Ready';
+    }
+
+    function refreshPosScannerHeaderBadge() {
+      const el = document.getElementById('posScannerHeaderBadge');
+      if (el) el.innerHTML = `&bull; ${getPosScannerHeaderSummaryText()}`;
+    }
+
+    function handlePosScannerIncomingBarcode(rawCode, sourceLabel = 'SCANNER') {
+      const clean = String(rawCode || '').trim();
+      if (!clean) return;
+      const now = Date.now();
+      // Duplicate scan protection across serial/HID bursts (does not clear or corrupt cart)
+      if (clean === posScannerManagerState.testLastCode && (now - posScannerManagerState.testLastTimeMs) < 300) {
+        return;
+      }
+      if (document.getElementById('posScannerDeviceModal')) {
+        handlePosScannerDeviceTestScan(clean, { source: sourceLabel, duration: 0, chars: clean.length, msPerChar: '0.0' });
+        return;
+      }
+      if (state.activeView === 'pos-checkout') {
+        executeBarcodeScan(clean);
+      }
+    }
+
+    async function refreshPosScannerDevices(rerenderModal = true) {
+      const caps = getPosScannerPlatformCapabilities();
+      posScannerManagerState.isDiscovering = true;
+      posScannerManagerState.lastDiscoveryError = null;
+      if (rerenderModal && document.getElementById('posScannerDeviceModalBody')) {
+        renderPosScannerDeviceModalBody();
+      }
+
+      try {
+        // Honest Camera check
+        if (!caps.cameraSupported) {
+          posScannerManagerState.camera.status = 'DEVICE_UNAVAILABLE';
+          posScannerManagerState.camera.detail = 'Camera API unavailable in this browser/runtime context.';
+        } else {
+          posScannerManagerState.camera.status = 'CONNECTED';
+          posScannerManagerState.camera.detail = caps.barcodeDetectorSupported
+            ? 'Camera + native BarcodeDetector ready.'
+            : 'Camera ready (manual fallback input available if BarcodeDetector unsupported).';
+        }
+
+        if (caps.isDesktop && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.discoverDesktopScanners === 'function') {
+          const res = await window.NexStockOfflineClient.discoverDesktopScanners();
+          const devs = Array.isArray(res?.devices) ? res.devices : [];
+          posScannerManagerState.desktopDevices = devs;
+
+          const usbDevs = devs.filter(d => d.connectionType === 'USB_HID');
+          const usbOnline = usbDevs.find(d => d.status === 'CONNECTED');
+          if (usbOnline) {
+            posScannerManagerState.usb.status = 'CONNECTED';
+            posScannerManagerState.usb.deviceName = usbOnline.name;
+            posScannerManagerState.usb.detail = `${usbDevs.length} USB HID device(s) detected on Windows.`;
+          } else if (usbDevs.length > 0) {
+            posScannerManagerState.usb.status = 'DISCONNECTED';
+            posScannerManagerState.usb.deviceName = usbDevs[0].name;
+            posScannerManagerState.usb.detail = 'USB HID devices present but none reporting status OK.';
+          } else {
+            posScannerManagerState.usb.status = 'DISCONNECTED';
+            posScannerManagerState.usb.deviceName = '';
+            posScannerManagerState.usb.detail = 'No dedicated USB HID scanner reported yet. Keyboard-wedge input remains active.';
+          }
+
+          const btDevs = devs.filter(d => d.connectionType === 'BLUETOOTH');
+          const btOnline = btDevs.find(d => d.status === 'CONNECTED');
+          if (btOnline) {
+            posScannerManagerState.bluetooth.status = 'CONNECTED';
+            posScannerManagerState.bluetooth.deviceName = btOnline.name;
+            posScannerManagerState.bluetooth.detail = 'Bluetooth scanner active via Windows Bluetooth.';
+          } else if (btDevs.length > 0) {
+            posScannerManagerState.bluetooth.status = 'DISCONNECTED';
+            posScannerManagerState.bluetooth.deviceName = btDevs[0].name;
+            posScannerManagerState.bluetooth.detail = 'Paired in Windows Bluetooth, currently sleeping or out of range.';
+          } else {
+            posScannerManagerState.bluetooth.status = 'DEVICE_UNAVAILABLE';
+            posScannerManagerState.bluetooth.deviceName = '';
+            posScannerManagerState.bluetooth.detail = 'No paired Bluetooth devices found in Windows Bluetooth subsystem.';
+          }
+
+          const serDevs = devs.filter(d => d.connectionType === 'SERIAL');
+          if (serDevs.length === 0) {
+            if (posScannerManagerState.serial.status !== 'CONNECTED') {
+              posScannerManagerState.serial.status = 'DEVICE_UNAVAILABLE';
+              posScannerManagerState.serial.detail = 'No active Windows COM / Serial ports detected.';
+            }
+          } else if (posScannerManagerState.serial.status !== 'CONNECTED') {
+            posScannerManagerState.serial.status = 'DISCONNECTED';
+            posScannerManagerState.serial.portName = posScannerManagerState.serial.portName || serDevs[0].portName || '';
+            posScannerManagerState.serial.deviceName = serDevs[0].name;
+            posScannerManagerState.serial.detail = `${serDevs.length} COM port(s) available to connect.`;
+          }
+        } else {
+          // Honest Web platform states: never report simulated physical connection
+          if (posScannerManagerState.usb.webHidDevice && posScannerManagerState.usb.webHidDevice.opened) {
+            posScannerManagerState.usb.status = 'CONNECTED';
+          } else if (posScannerManagerState.usb.webUsbDevice && posScannerManagerState.usb.webUsbDevice.opened) {
+            posScannerManagerState.usb.status = 'CONNECTED';
+          } else if (posScannerManagerState.usb.status !== 'PERMISSION_REQUIRED' && posScannerManagerState.usb.status !== 'CONNECTION_FAILED') {
+            posScannerManagerState.usb.status = 'DISCONNECTED';
+            posScannerManagerState.usb.detail = (caps.webHidSupported || caps.webUsbSupported)
+              ? 'Browser WebHID/WebUSB supported. Standard keyboard-wedge HID scanners work directly without pairing.'
+              : 'Browser blocks direct USB device inspection (WebHID/WebUSB unsupported). Keyboard-wedge HID input works when scanner sends Enter.';
+          }
+
+          if (posScannerManagerState.bluetooth.gattDevice?.gatt?.connected) {
+            posScannerManagerState.bluetooth.status = 'CONNECTED';
+          } else if (!caps.webBluetoothSupported) {
+            posScannerManagerState.bluetooth.status = 'DEVICE_UNAVAILABLE';
+            posScannerManagerState.bluetooth.detail = 'Web Bluetooth is unavailable in this browser. Bluetooth HID keyboard-mode scanners paired to OS still type barcodes into POS.';
+          } else if (posScannerManagerState.bluetooth.status !== 'PERMISSION_REQUIRED' && posScannerManagerState.bluetooth.status !== 'CONNECTION_FAILED') {
+            posScannerManagerState.bluetooth.status = 'DISCONNECTED';
+            posScannerManagerState.bluetooth.detail = 'Click Connect to pair a BLE GATT scanner, or use OS Bluetooth HID mode.';
+          }
+
+          if (posScannerManagerState.serial.webSerialPort && posScannerManagerState.serial.keepReading) {
+            posScannerManagerState.serial.status = 'CONNECTED';
+          } else if (!caps.webSerialSupported) {
+            posScannerManagerState.serial.status = 'DEVICE_UNAVAILABLE';
+            posScannerManagerState.serial.detail = 'Web Serial API unavailable in this browser (use Chrome/Edge Web App or Windows Desktop App for COM scanners).';
+          } else if (posScannerManagerState.serial.status !== 'PERMISSION_REQUIRED' && posScannerManagerState.serial.status !== 'CONNECTION_FAILED') {
+            posScannerManagerState.serial.status = 'DISCONNECTED';
+            posScannerManagerState.serial.detail = 'Web Serial supported. Click Connect to select & open a COM/Serial scanner port.';
+          }
+        }
+        posScannerManagerState.lastDiscoveryAt = new Date().toLocaleTimeString();
+      } catch (err) {
+        posScannerManagerState.lastDiscoveryError = err?.message || 'Device discovery failed';
+      } finally {
+        posScannerManagerState.isDiscovering = false;
+        refreshPosScannerHeaderBadge();
+        if (rerenderModal && document.getElementById('posScannerDeviceModalBody')) {
+          renderPosScannerDeviceModalBody();
+        }
+      }
+    }
+
+    async function connectPosUsbScanner() {
+      const caps = getPosScannerPlatformCapabilities();
+      if (caps.isDesktop) {
+        await refreshPosScannerDevices(true);
+        showToast('Refreshed Windows USB HID devices. Plugged-in HID scanners send barcodes directly.', 'info');
+        return;
+      }
+      if (caps.webHidSupported) {
+        posScannerManagerState.usb.status = 'CONNECTING';
+        posScannerManagerState.usb.detail = 'Awaiting browser HID permission...';
+        renderPosScannerDeviceModalBody();
+        try {
+          const devices = await navigator.hid.requestDevice({ filters: [] });
+          if (!devices || devices.length === 0) {
+            posScannerManagerState.usb.status = 'DISCONNECTED';
+            posScannerManagerState.usb.detail = 'No HID device selected.';
+            renderPosScannerDeviceModalBody();
+            return;
+          }
+          const dev = devices[0];
+          if (!dev.opened) await dev.open();
+          posScannerManagerState.usb.webHidDevice = dev;
+          posScannerManagerState.usb.status = 'CONNECTED';
+          posScannerManagerState.usb.deviceName = dev.productName || `USB HID (${dev.vendorId}:${dev.productId})`;
+          posScannerManagerState.usb.detail = `WebHID interface opened: ${posScannerManagerState.usb.deviceName}`;
+          showToast(`Connected USB HID: ${posScannerManagerState.usb.deviceName}`, 'success');
+        } catch (err) {
+          posScannerManagerState.usb.status = err?.name === 'NotAllowedError' ? 'PERMISSION_REQUIRED' : 'CONNECTION_FAILED';
+          posScannerManagerState.usb.detail = err?.name === 'AbortError' ? 'Selection cancelled by user.' : (err?.message || 'Unable to open WebHID device.');
+        }
+        refreshPosScannerHeaderBadge();
+        renderPosScannerDeviceModalBody();
+        return;
+      }
+      if (caps.webUsbSupported) {
+        posScannerManagerState.usb.status = 'CONNECTING';
+        renderPosScannerDeviceModalBody();
+        try {
+          const dev = await navigator.usb.requestDevice({ filters: [] });
+          await dev.open();
+          posScannerManagerState.usb.webUsbDevice = dev;
+          posScannerManagerState.usb.status = 'CONNECTED';
+          posScannerManagerState.usb.deviceName = dev.productName || `USB (${dev.vendorId}:${dev.productId})`;
+          posScannerManagerState.usb.detail = `WebUSB interface opened.`;
+        } catch (err) {
+          posScannerManagerState.usb.status = err?.name === 'NotAllowedError' ? 'PERMISSION_REQUIRED' : 'CONNECTION_FAILED';
+          posScannerManagerState.usb.detail = err?.message || 'Unable to open WebUSB device.';
+        }
+        refreshPosScannerHeaderBadge();
+        renderPosScannerDeviceModalBody();
+        return;
+      }
+      posScannerManagerState.usb.status = 'DEVICE_UNAVAILABLE';
+      posScannerManagerState.usb.detail = 'Direct USB pairing unsupported by this browser; standard USB HID keyboard-wedge works automatically.';
+      renderPosScannerDeviceModalBody();
+    }
+
+    async function disconnectPosUsbScanner() {
+      try {
+        if (posScannerManagerState.usb.webHidDevice && posScannerManagerState.usb.webHidDevice.opened) {
+          await posScannerManagerState.usb.webHidDevice.close();
+        }
+        if (posScannerManagerState.usb.webUsbDevice && posScannerManagerState.usb.webUsbDevice.opened) {
+          await posScannerManagerState.usb.webUsbDevice.close();
+        }
+      } catch {}
+      posScannerManagerState.usb.webHidDevice = null;
+      posScannerManagerState.usb.webUsbDevice = null;
+      posScannerManagerState.usb.status = 'DISCONNECTED';
+      posScannerManagerState.usb.detail = isDesktopTauriRuntime()
+        ? 'App link closed (Windows OS keyboard-wedge remains managed by OS).'
+        : 'WebHID/WebUSB handle closed. Active POS cart preserved.';
+      refreshPosScannerHeaderBadge();
+      renderPosScannerDeviceModalBody();
+    }
+
+    async function connectPosBluetoothScanner() {
+      const caps = getPosScannerPlatformCapabilities();
+      if (caps.isDesktop) {
+        await refreshPosScannerDevices(true);
+        if (posScannerManagerState.bluetooth.status !== 'CONNECTED') {
+          showToast('Bluetooth scanner not active yet. Wake/pair the scanner in Windows Bluetooth settings, then click Refresh Devices.', 'info');
+        }
+        return;
+      }
+      if (!caps.webBluetoothSupported) {
+        posScannerManagerState.bluetooth.status = 'DEVICE_UNAVAILABLE';
+        posScannerManagerState.bluetooth.detail = 'Web Bluetooth API is unavailable in this browser. Pair Bluetooth scanners in HID Keyboard mode via OS Bluetooth Settings.';
+        renderPosScannerDeviceModalBody();
+        return;
+      }
+      posScannerManagerState.bluetooth.status = 'CONNECTING';
+      posScannerManagerState.bluetooth.detail = 'Waiting for Bluetooth device permission...';
+      renderPosScannerDeviceModalBody();
+      try {
+        const device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true });
+        posScannerManagerState.bluetooth.gattDevice = device;
+        posScannerManagerState.bluetooth.deviceName = device.name || 'Bluetooth Scanner';
+        if (device.gatt) {
+          await device.gatt.connect();
+        }
+        posScannerManagerState.bluetooth.status = 'CONNECTED';
+        posScannerManagerState.bluetooth.detail = `Connected to ${posScannerManagerState.bluetooth.deviceName} via Web Bluetooth.`;
+        showToast(`Bluetooth connected: ${posScannerManagerState.bluetooth.deviceName}`, 'success');
+      } catch (err) {
+        posScannerManagerState.bluetooth.status = err?.name === 'NotAllowedError' ? 'PERMISSION_REQUIRED' : 'CONNECTION_FAILED';
+        posScannerManagerState.bluetooth.detail = err?.name === 'NotFoundError'
+          ? 'No Bluetooth device chosen. Note: Bluetooth HID keyboards connect at OS level, not GATT.'
+          : (err?.message || 'Bluetooth connection failed.');
+      }
+      refreshPosScannerHeaderBadge();
+      renderPosScannerDeviceModalBody();
+    }
+
+    async function disconnectPosBluetoothScanner() {
+      try {
+        if (posScannerManagerState.bluetooth.gattDevice?.gatt?.connected) {
+          posScannerManagerState.bluetooth.gattDevice.gatt.disconnect();
+        }
+      } catch {}
+      posScannerManagerState.bluetooth.gattDevice = null;
+      posScannerManagerState.bluetooth.status = 'DISCONNECTED';
+      posScannerManagerState.bluetooth.detail = 'Bluetooth GATT session disconnected. Active POS cart preserved.';
+      refreshPosScannerHeaderBadge();
+      renderPosScannerDeviceModalBody();
+    }
+
+    async function connectPosSerialScanner(requestedPortName = null) {
+      const caps = getPosScannerPlatformCapabilities();
+      const baudRate = parseInt(document.getElementById('posScannerBaudSelect')?.value || String(posScannerManagerState.selectedBaudRate || 9600), 10) || 9600;
+      posScannerManagerState.selectedBaudRate = baudRate;
+
+      if (caps.isDesktop && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.probeDesktopSerialScanner === 'function') {
+        const targetPort = requestedPortName || document.getElementById('posDesktopComPortSelect')?.value || posScannerManagerState.serial.portName;
+        if (!targetPort) {
+          posScannerManagerState.serial.status = 'DEVICE_UNAVAILABLE';
+          posScannerManagerState.serial.detail = 'Select a Windows COM port (or attach a Serial/USB-COM scanner and click Refresh).';
+          renderPosScannerDeviceModalBody();
+          return;
+        }
+        posScannerManagerState.serial.status = 'CONNECTING';
+        posScannerManagerState.serial.portName = targetPort;
+        posScannerManagerState.serial.detail = `Verifying ${targetPort} at ${baudRate} baud...`;
+        renderPosScannerDeviceModalBody();
+        try {
+          const probe = await window.NexStockOfflineClient.probeDesktopSerialScanner({
+            portName: targetPort,
+            baudRate,
+            action: 'connect',
+          });
+          if (probe && probe.ok) {
+            posScannerManagerState.serial.status = 'CONNECTED';
+            posScannerManagerState.serial.deviceName = `${targetPort} (${baudRate} baud)`;
+            posScannerManagerState.serial.detail = probe.message || `Verified ${targetPort}.`;
+            showToast(`Serial port ${targetPort} verified & ready`, 'success');
+          } else {
+            posScannerManagerState.serial.status = probe?.status || 'CONNECTION_FAILED';
+            posScannerManagerState.serial.detail = probe?.message || `Could not open ${targetPort}. Check if another app holds the port.`;
+          }
+        } catch (err) {
+          posScannerManagerState.serial.status = 'CONNECTION_FAILED';
+          posScannerManagerState.serial.detail = err?.message || `Failed to open ${targetPort}.`;
+        }
+        refreshPosScannerHeaderBadge();
+        renderPosScannerDeviceModalBody();
+        return;
+      }
+
+      if (!caps.webSerialSupported) {
+        posScannerManagerState.serial.status = 'DEVICE_UNAVAILABLE';
+        posScannerManagerState.serial.detail = 'Web Serial API unsupported in this browser. Switch to Chrome/Edge or use the Windows Desktop App.';
+        renderPosScannerDeviceModalBody();
+        return;
+      }
+
+      posScannerManagerState.serial.status = 'CONNECTING';
+      posScannerManagerState.serial.detail = `Waiting for Serial/COM port permission (${baudRate} baud)...`;
+      renderPosScannerDeviceModalBody();
+
+      try {
+        let port = posScannerManagerState.serial.webSerialPort;
+        if (!port || requestedPortName === 'REPROMPT') {
+          port = await navigator.serial.requestPort();
+        }
+        await port.open({ baudRate });
+        posScannerManagerState.serial.webSerialPort = port;
+        posScannerManagerState.serial.keepReading = true;
+        posScannerManagerState.serial.status = 'CONNECTED';
+        posScannerManagerState.serial.portName = `Web Serial (${baudRate} baud)`;
+        posScannerManagerState.serial.deviceName = `COM Scanner (${baudRate} baud)`;
+        posScannerManagerState.serial.detail = `Streaming barcodes continuously at ${baudRate} baud.`;
+        showToast(`Serial scanner connected at ${baudRate} baud`, 'success');
+
+        // Start non-blocking read loop
+        (async () => {
+          let buf = '';
+          const decoder = new TextDecoderStream();
+          const closedPipe = port.readable ? port.readable.pipeTo(decoder.writable).catch(() => {}) : null;
+          const reader = decoder.readable.getReader();
+          posScannerManagerState.serial.reader = reader;
+          try {
+            while (posScannerManagerState.serial.keepReading) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              if (value) {
+                buf += value;
+                const lines = buf.split(/\r?\n/);
+                buf = lines.pop() || '';
+                for (const line of lines) {
+                  if (line.trim()) handlePosScannerIncomingBarcode(line.trim(), 'SERIAL');
+                }
+              }
+            }
+          } catch (readErr) {
+            if (posScannerManagerState.serial.keepReading) {
+              posScannerManagerState.serial.status = 'CONNECTION_FAILED';
+              posScannerManagerState.serial.detail = readErr?.message || 'Serial stream interrupted.';
+              refreshPosScannerHeaderBadge();
+            }
+          } finally {
+            try { reader.releaseLock(); } catch {}
+            if (closedPipe) await closedPipe.catch(() => {});
+          }
+        })();
+      } catch (err) {
+        if (err?.name === 'NotFoundError') {
+          posScannerManagerState.serial.status = 'DISCONNECTED';
+          posScannerManagerState.serial.detail = 'No COM port selected.';
+        } else if (err?.name === 'NotAllowedError' || err?.name === 'SecurityError') {
+          posScannerManagerState.serial.status = 'PERMISSION_REQUIRED';
+          posScannerManagerState.serial.detail = 'Serial port permission denied by browser/user.';
+        } else {
+          posScannerManagerState.serial.status = 'CONNECTION_FAILED';
+          posScannerManagerState.serial.detail = err?.message || 'Failed to open Serial port (may already be busy).';
+        }
+      }
+      refreshPosScannerHeaderBadge();
+      renderPosScannerDeviceModalBody();
+    }
+
+    async function disconnectPosSerialScanner() {
+      posScannerManagerState.serial.keepReading = false;
+      try {
+        if (posScannerManagerState.serial.reader) {
+          await posScannerManagerState.serial.reader.cancel().catch(() => {});
+          posScannerManagerState.serial.reader = null;
+        }
+        if (posScannerManagerState.serial.webSerialPort) {
+          await posScannerManagerState.serial.webSerialPort.close().catch(() => {});
+        }
+      } catch {}
+      if (isDesktopTauriRuntime() && window.NexStockOfflineClient?.probeDesktopSerialScanner && posScannerManagerState.serial.portName) {
+        await window.NexStockOfflineClient.probeDesktopSerialScanner({
+          portName: posScannerManagerState.serial.portName,
+          action: 'disconnect',
+        }).catch(() => {});
+      }
+      posScannerManagerState.serial.status = 'DISCONNECTED';
+      posScannerManagerState.serial.detail = 'Serial scanner disconnected. Active POS cart preserved.';
+      refreshPosScannerHeaderBadge();
+      renderPosScannerDeviceModalBody();
+    }
+
+    async function reconnectPosSerialScanner() {
+      const savedPort = posScannerManagerState.serial.portName;
+      await disconnectPosSerialScanner();
+      if (savedPort && isDesktopTauriRuntime()) {
+        await connectPosSerialScanner(savedPort);
+      } else {
+        await connectPosSerialScanner(null);
+      }
+    }
+
+    async function handlePosScannerDeviceTestScan(codeOverride = null, telemetry = null) {
+      const inputEl = document.getElementById('posScannerTestInput');
+      const code = String(codeOverride !== null ? codeOverride : (inputEl?.value || '')).trim();
+      if (!code) {
+        showToast('Enter or scan a barcode to run a test scan', 'warning');
+        return;
+      }
+      const now = Date.now();
+      if (code === posScannerManagerState.testLastCode && (now - posScannerManagerState.testLastTimeMs) < 300) {
+        return;
+      }
+      posScannerManagerState.testLastCode = code;
+      posScannerManagerState.testLastTimeMs = now;
+      if (inputEl && codeOverride !== null) inputEl.value = '';
+
+      if (telemetry && telemetry.source === 'HID_BURST') {
+        posScannerManagerState.lastHidScanAt = now;
+        posScannerManagerState.lastHidDeviceSummary = `${telemetry.msPerChar} ms/char (${telemetry.chars} chars)`;
+      }
+
+      const resultEl = document.getElementById('posScannerTestResultBox');
+      if (resultEl) {
+        resultEl.innerHTML = `<div style="font-size: 12px; color: var(--text-secondary);">Testing barcode lookup for <code>${escapeHtml(code)}</code> (cart untouched)...</div>`;
+      }
+
+      let lookupOutcome = { ok: false, barcode: code, detail: 'Not recognized in current branch/warehouse catalog.' };
+      try {
+        if (!isDeviceOffline() && state.warehouseId) {
+          const resolved = await apiFetch('/v1/barcodes/resolve', {
+            method: 'POST',
+            silent: true,
+            body: JSON.stringify({
+              rawBarcode: code,
+              branchId: state.branchId || undefined,
+              warehouseId: state.warehouseId
+            })
+          }).catch(() => null);
+          if (resolved && resolved.product) {
+            if (resolved.blockedReason) {
+              lookupOutcome = {
+                ok: false,
+                barcode: code,
+                detail: `Recognized "${resolved.product.name}" (${resolved.product.sku}), but blocked: ${resolved.blockedReason}.`
+              };
+            } else {
+              const batchText = resolved.exactBatch?.batchNumber
+                ? ` • Batch ${resolved.exactBatch.batchNumber}`
+                : (Array.isArray(resolved.fefoPreview) && resolved.fefoPreview[0]?.batchNumber ? ` • FEFO Batch ${resolved.fefoPreview[0].batchNumber}` : '');
+              lookupOutcome = {
+                ok: true,
+                barcode: code,
+                detail: `${resolved.product.name} (${resolved.product.sku}${batchText}) — ${formatTenantMoney(resolved.effectiveUnitPrice ?? resolved.product.sellingPrice ?? '0.0000')}`,
+              };
+            }
+          }
+        }
+        if (!lookupOutcome.ok && window.NexStockOfflineClient && state.tenantId && state.branchId) {
+          const off = await window.NexStockOfflineClient.resolveBarcodeOffline(state.tenantId, state.branchId, state.warehouseId || '', code).catch(() => null);
+          if (off && off.product) {
+            lookupOutcome = {
+              ok: !off.isBlocked,
+              barcode: code,
+              detail: off.isBlocked
+                ? `Offline match blocked: ${off.blockedReason}`
+                : `${off.product.name} (${off.product.sku}) — Offline Catalog Match`
+            };
+          }
+        }
+        if (!lookupOutcome.ok && state.posProductsMap instanceof Map) {
+          const lower = code.toLowerCase();
+          const batchHit = state.posBatchBarcodeMap instanceof Map ? state.posBatchBarcodeMap.get(lower) : null;
+          const prodHit = batchHit ? state.posProductsMap.get(batchHit.productId) : state.posProductsMap.get(lower);
+          if (prodHit) {
+            lookupOutcome = {
+              ok: true,
+              barcode: code,
+              detail: `${prodHit.name} (${prodHit.sku})${batchHit ? ` • Batch ${batchHit.batchNumber}` : ''}`
+            };
+          }
+        }
+      } catch (err) {
+        lookupOutcome = { ok: false, barcode: code, detail: err?.message || 'Barcode lookup failed.' };
+      }
+
+      posScannerManagerState.lastTestResult = {
+        ...lookupOutcome,
+        source: telemetry?.source || 'TEST_INPUT',
+        telemetryText: telemetry && Number(telemetry.msPerChar) > 0
+          ? `${telemetry.msPerChar} ms/char (${parseFloat(telemetry.msPerChar) <= 35 ? '⚡ Hardware Burst' : '⌨️ Keystroke'})`
+          : 'Direct / Serial Test',
+        testedAt: new Date().toLocaleTimeString(),
+      };
+      playScanChime(lookupOutcome.ok);
+      renderPosScannerDeviceModalBody();
+      setTimeout(() => { document.getElementById('posScannerTestInput')?.focus(); }, 20);
+    }
+
+    function renderPosScannerDeviceModalBody() {
+      const container = document.getElementById('posScannerDeviceModalBody');
+      if (!container) return;
+      const caps = getPosScannerPlatformCapabilities();
+      const usbMeta = getPosScannerStatusMeta(posScannerManagerState.usb.status);
+      const btMeta = getPosScannerStatusMeta(posScannerManagerState.bluetooth.status);
+      const serMeta = getPosScannerStatusMeta(posScannerManagerState.serial.status);
+      const camMeta = getPosScannerStatusMeta(posScannerManagerState.camera.status);
+      const desktopUsb = (posScannerManagerState.desktopDevices || []).filter(d => d.connectionType === 'USB_HID');
+      const desktopBt = (posScannerManagerState.desktopDevices || []).filter(d => d.connectionType === 'BLUETOOTH');
+      const desktopCom = (posScannerManagerState.desktopDevices || []).filter(d => d.connectionType === 'SERIAL');
+      const testRes = posScannerManagerState.lastTestResult;
+
+      container.innerHTML = `
+        <div id="posScannerDeviceModal" style="display: flex; flex-direction: column; gap: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; background: var(--bg-primary); border-radius: 8px; border: 1px solid var(--border-subtle);">
+            <div style="font-size: 12px; color: var(--text-secondary);">
+              <strong>Runtime:</strong> ${caps.isDesktop ? 'Windows Desktop (Native + Hardware)' : 'Web Browser'} &bull;
+              ${posScannerManagerState.isDiscovering ? 'Scanning devices...' : (posScannerManagerState.lastDiscoveryAt ? `Checked at ${posScannerManagerState.lastDiscoveryAt}` : 'Ready')}
+              &bull; Cart preserved (${(state.cart || []).length} items)
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="refreshPosScannerDevices(true)" ${posScannerManagerState.isDiscovering ? 'disabled' : ''}>
+              ${posScannerManagerState.isDiscovering ? 'Scanning...' : '↻ Refresh Devices'}
+            </button>
+          </div>
+          ${posScannerManagerState.lastDiscoveryError ? `
+            <div style="padding: 8px 12px; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-size: 12px;">
+              Discovery warning: ${escapeHtml(posScannerManagerState.lastDiscoveryError)}
+            </div>
+          ` : ''}
+
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px;">
+            <!-- USB Scanner -->
+            <div class="card" style="padding: 12px; margin: 0;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px;">
+                <strong style="font-size: 13px;">🔌 USB Scanner (HID / USB)</strong>
+                <span class="badge-pill ${usbMeta.badgeClass}">${usbMeta.label}</span>
+              </div>
+              <div style="font-size: 12px; color: var(--text-secondary); min-height: 34px;">
+                ${posScannerManagerState.usb.deviceName ? `<div><strong>Device:</strong> ${escapeHtml(posScannerManagerState.usb.deviceName)}</div>` : ''}
+                <div>${escapeHtml(posScannerManagerState.usb.detail)}</div>
+                ${desktopUsb.length > 0 ? `<div style="margin-top: 4px; font-size: 11px;">Windows HID detected: ${desktopUsb.slice(0, 3).map(d => escapeHtml(d.name)).join(', ')}</div>` : ''}
+              </div>
+              <div style="display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap;">
+                ${posScannerManagerState.usb.status === 'CONNECTED' && !caps.isDesktop ? `
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="disconnectPosUsbScanner()">Disconnect</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="connectPosUsbScanner()">Reconnect</button>
+                ` : `
+                  <button type="button" class="btn btn-primary btn-sm" onclick="connectPosUsbScanner()">${caps.isDesktop ? 'Rescan USB HID' : 'Connect WebHID/USB'}</button>
+                `}
+              </div>
+            </div>
+
+            <!-- Bluetooth Scanner -->
+            <div class="card" style="padding: 12px; margin: 0;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px;">
+                <strong style="font-size: 13px;">📶 Bluetooth Scanner</strong>
+                <span class="badge-pill ${btMeta.badgeClass}">${btMeta.label}</span>
+              </div>
+              <div style="font-size: 12px; color: var(--text-secondary); min-height: 34px;">
+                ${posScannerManagerState.bluetooth.deviceName ? `<div><strong>Device:</strong> ${escapeHtml(posScannerManagerState.bluetooth.deviceName)}</div>` : ''}
+                <div>${escapeHtml(posScannerManagerState.bluetooth.detail)}</div>
+                ${desktopBt.length > 0 ? `<div style="margin-top: 4px; font-size: 11px;">Paired: ${desktopBt.slice(0, 3).map(d => `${escapeHtml(d.name)} (${d.status === 'CONNECTED' ? 'Active' : 'Idle'})`).join(', ')}</div>` : ''}
+              </div>
+              <div style="display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap;">
+                ${posScannerManagerState.bluetooth.status === 'CONNECTED' && !caps.isDesktop ? `
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="disconnectPosBluetoothScanner()">Disconnect</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="connectPosBluetoothScanner()">Reconnect</button>
+                ` : `
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="connectPosBluetoothScanner()" ${!caps.isDesktop && !caps.webBluetoothSupported ? 'disabled' : ''}>${caps.isDesktop ? 'Check Windows BT' : 'Pair / Connect'}</button>
+                `}
+              </div>
+            </div>
+
+            <!-- Serial / COM Scanner -->
+            <div class="card" style="padding: 12px; margin: 0;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px;">
+                <strong style="font-size: 13px;">🔗 Serial / COM Scanner</strong>
+                <span class="badge-pill ${serMeta.badgeClass}">${serMeta.label}</span>
+              </div>
+              <div style="font-size: 12px; color: var(--text-secondary); min-height: 34px;">
+                ${posScannerManagerState.serial.portName ? `<div><strong>Port:</strong> ${escapeHtml(posScannerManagerState.serial.portName)}</div>` : ''}
+                <div>${escapeHtml(posScannerManagerState.serial.detail)}</div>
+              </div>
+              <div style="display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; align-items: center;">
+                ${caps.isDesktop && desktopCom.length > 0 ? `
+                  <select id="posDesktopComPortSelect" class="form-select" style="font-size: 11px; padding: 3px 6px; max-width: 150px;">
+                    ${desktopCom.map(d => `<option value="${escapeHtml(d.portName)}" ${d.portName === posScannerManagerState.serial.portName ? 'selected' : ''}>${escapeHtml(d.portName)} — ${escapeHtml(d.name)}</option>`).join('')}
+                  </select>
+                ` : ''}
+                <select id="posScannerBaudSelect" class="form-select" style="font-size: 11px; padding: 3px 6px; max-width: 105px;">
+                  ${[9600, 19200, 38400, 57600, 115200].map(r => `<option value="${r}" ${r === posScannerManagerState.selectedBaudRate ? 'selected' : ''}>${r} baud</option>`).join('')}
+                </select>
+                ${posScannerManagerState.serial.status === 'CONNECTED' ? `
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="disconnectPosSerialScanner()">Disconnect</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="reconnectPosSerialScanner()">Reconnect</button>
+                ` : `
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="connectPosSerialScanner()" ${!caps.isDesktop && !caps.webSerialSupported ? 'disabled' : ''}>${caps.isDesktop ? 'Connect / Verify' : 'Connect COM'}</button>
+                `}
+              </div>
+            </div>
+
+            <!-- Camera Scanner -->
+            <div class="card" style="padding: 12px; margin: 0;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px;">
+                <strong style="font-size: 13px;">📷 Camera Barcode Scanner</strong>
+                <span class="badge-pill ${camMeta.badgeClass}">${camMeta.label}</span>
+              </div>
+              <div style="font-size: 12px; color: var(--text-secondary); min-height: 34px;">
+                <div>${escapeHtml(posScannerManagerState.camera.detail)}</div>
+              </div>
+              <div style="display: flex; gap: 6px; margin-top: 10px;">
+                <button type="button" class="btn btn-primary btn-sm" onclick="closeModal(); openPosCameraScannerModal();" ${posScannerManagerState.camera.status === 'DEVICE_UNAVAILABLE' ? 'disabled' : ''}>Open Camera Scanner</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Interactive Test Scan Console -->
+          <div class="card" style="padding: 12px; margin: 0; background: var(--bg-primary);">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+              <strong style="font-size: 13px;">🧪 Live Barcode Test Scan (Safe — Does Not Alter Cart)</strong>
+              <button type="button" class="btn btn-secondary btn-sm" style="font-size: 11px; padding: 2px 8px;" onclick="posScannerManagerState.lastTestResult=null; renderPosScannerDeviceModalBody();">Clear Result</button>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <input type="text" class="form-input" id="posScannerTestInput" placeholder="Focus here and scan any product/batch barcode..." style="flex: 1; min-width: 190px; font-size: 12px;" onkeydown="if(event.key==='Enter'){event.preventDefault();event.stopPropagation();handlePosScannerDeviceTestScan();}">
+              <button type="button" class="btn btn-primary btn-sm" onclick="handlePosScannerDeviceTestScan()">Test Scan</button>
+            </div>
+            <div id="posScannerTestResultBox" style="margin-top: 8px; font-size: 12px;">
+              ${testRes ? `
+                <div style="padding: 8px 10px; border-radius: 6px; border: 1px solid ${testRes.ok ? '#a7f3d0' : '#fecaca'}; background: ${testRes.ok ? '#ecfdf5' : '#fef2f2'}; color: ${testRes.ok ? '#065f46' : '#991b1b'};">
+                  <div><strong>${testRes.ok ? '✓ Verified Lookup:' : '⚠ Lookup Notice:'}</strong> <code>${escapeHtml(testRes.barcode)}</code> (${escapeHtml(testRes.source)} • ${escapeHtml(testRes.telemetryText)} at ${escapeHtml(testRes.testedAt)})</div>
+                  <div style="margin-top: 2px;">${escapeHtml(testRes.detail)}</div>
+                </div>
+              ` : `
+                <div style="color: var(--text-secondary);">Waiting for test scan. Supports USB HID, Bluetooth HID, Serial/COM &amp; manual lookup.</div>
+              `}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    async function openPosScannerDevicesModal() {
+      openModal({
+        title: '📡 POS Scanner & Device Management',
+        maxWidth: '720px',
+        bodyHtml: `<div id="posScannerDeviceModalBody"><div style="padding: 16px; text-align: center; color: var(--text-secondary);">Checking platform scanner capabilities...</div></div>`,
+        footerHtml: `
+          <button type="button" class="btn btn-secondary" onclick="openHardwareScannerGuideModal()">📖 Setup Guide</button>
+          <button type="button" class="btn btn-primary" onclick="closeModal()">Done</button>
+        `
+      });
+      await refreshPosScannerDevices(true);
+      setTimeout(() => { document.getElementById('posScannerTestInput')?.focus(); }, 30);
     }
 
     function getTotalCartBaseQtyForProduct(productId, excludeIndex = -1) {
@@ -20227,7 +21215,7 @@
       if (!state.activeShift) {
         showToast('Please open a cashier shift before checking out sales', 'error');
         openShiftModal();
-        return;
+        return false;
       }
 
       const cachedProd = (state.posCachedProducts || []).find(x => x.id === productId);
@@ -20249,19 +21237,19 @@
       const isPricePerSellingUom = Boolean(extraMeta?.isPricePerSellingUom) || String(uomCode || '').toUpperCase() === String(baseUom || '').toUpperCase();
 
       if (serialId && (state.cart || []).some(i => i.serialId && i.serialId === serialId)) {
-        showToast(`Serial unit "${extraMeta?.serialNumber || serialId}" is already in the cart.`, 'warning');
-        return;
+        showToast(`Serial unit "${extraMeta?.serialNumber || serialId}" is already in the cart.`, 'warning', { category: 'pos-cart-feedback' });
+        return false;
       }
 
       if (isTracked && avail <= 0) {
-        showToast(`"${name}" is out of stock (0 available)`, 'error');
-        return;
+        showToast(`"${name}" is out of stock (0 available)`, 'error', { category: 'pos-cart-feedback' });
+        return false;
       }
 
       const baseToAdd = convertClientUomQty(qtyToAdd, uomCode, baseUom, cachedProd);
       if (baseToAdd === null) {
-        showToast(`Incompatible UoM "${uomCode}" for base stock unit "${baseUom}" on "${name}".`, 'error');
-        return;
+        showToast(`Incompatible UoM "${uomCode}" for base stock unit "${baseUom}" on "${name}".`, 'error', { category: 'pos-cart-feedback' });
+        return false;
       }
       const existingUsed = stockIntakeLotId
         ? getTotalCartBaseQtyForIntakeLot(stockIntakeLotId)
@@ -20275,9 +21263,10 @@
             : batchId
               ? `Cannot add more from batch ${extraMeta?.batchNumber || ''}: only ${formatQty(avail)} ${escapeHtml(baseUom)} available`
               : `Cannot add more of "${name}": stock limit reached (${formatQty(avail)} ${escapeHtml(baseUom)} available)`,
-          'warning'
+          'warning',
+          { category: 'pos-cart-feedback' }
         );
-        return;
+        return false;
       }
 
       // Key cart lines by productId + batchId + stockIntakeLotId + serialId + uomCode + unitPrice so distinct layers/units never merge silently
@@ -20340,6 +21329,7 @@
 
       state.activeCheckoutKey = null;
       renderPosCartPanel();
+      return true;
     }
 
     function isDecimalUom(uomCode) {
@@ -20351,6 +21341,8 @@
     async function updateCartQty(index, delta) {
       const item = state.cart[index];
       if (!item) return;
+      const actionSeq = ++posCartActionSeq;
+      const cartGen = posCartGeneration;
 
       if (item.qty + delta <= 0) {
         state.cart.splice(index, 1);
@@ -20375,12 +21367,16 @@
               delta,
               item.uomCode
             );
-            if (addedOverflow) {
-              showToast(`Batch ${item.batchNumber || ''} full — added remaining to next eligible batch`, 'info');
+            if (cartGen !== posCartGeneration) return;
+            if (addedOverflow && !addedOverflow.promptedOverride) {
+              if (actionSeq === posCartActionSeq) {
+                showToast(`Batch ${item.batchNumber || ''} full — added remaining to Batch ${addedOverflow.batchNumber || 'next'}`, 'info', { category: 'pos-cart-feedback' });
+              }
               return;
             }
+            if (addedOverflow) return;
           }
-          showToast(`Cannot increase quantity: Only ${formatQty(item.availableQuantity)} ${escapeHtml(item.baseUom || item.uomCode)} available ${item.batchId ? `in locked batch ${escapeHtml(item.batchNumber || '')}` : `for "${escapeHtml(item.name)}"`}`, 'warning');
+          showToast(`Cannot increase quantity: Only ${formatQty(item.availableQuantity)} ${escapeHtml(item.baseUom || item.uomCode)} available ${item.batchId ? `in locked batch ${escapeHtml(item.batchNumber || '')}` : `for "${escapeHtml(item.name)}"`}`, 'warning', { category: 'pos-cart-feedback' });
           return;
         }
       }
@@ -20391,9 +21387,10 @@
       renderPosCartPanel();
     }
 
-    function setCartQty(index, rawVal) {
+    async function setCartQty(index, rawVal) {
       const item = state.cart[index];
       if (!item) return;
+      const cartGen = posCartGeneration;
       const isDec = isDecimalUom(item.uomCode) || item.productQtyMode === 'VARIABLE';
       let val = isDec ? Math.round(parseFloat(rawVal) * 1000000) / 1000000 : parseInt(rawVal, 10);
       if (isNaN(val) || val <= 0) val = isDec ? 0.001 : 1;
@@ -20413,18 +21410,19 @@
           if (!item.isExactBatchLocked && excess > 0 && Array.isArray(item.fefoPreview) && item.fefoPreview.length > 0) {
             item.qty = maxCap;
             item.normalizedBaseQty = getCartLineBaseQty(item);
-            addNextFefoBatchLine(
+            await addNextFefoBatchLine(
               { id: item.productId, sku: item.sku, name: item.name, baseUom: item.baseUom, sellingPrice: item.unitPrice, trackInventory: item.trackInventory },
               item.fefoPreview,
               item.scannedBarcode || null,
               excess,
               item.uomCode
             );
+            if (cartGen !== posCartGeneration) return;
             state.activeCheckoutKey = null;
             renderPosCartPanel();
             return;
           }
-          showToast(`Quantity exceeds available stock ${item.batchId ? `(batch ${item.batchNumber || ''}) ` : ''}(${formatQty(maxBase)} ${escapeHtml(base)}). Adjusted to maximum available.`, 'warning');
+          showToast(`Quantity exceeds available stock ${item.batchId ? `(batch ${item.batchNumber || ''}) ` : ''}(${formatQty(maxBase)} ${escapeHtml(base)}). Adjusted to maximum available.`, 'warning', { category: 'pos-cart-feedback' });
           val = maxCap;
         }
       }
@@ -20446,6 +21444,7 @@
     }
 
     function clearCart() {
+      bumpPosCartGeneration();
       state.cart = [];
       state.activeCheckoutKey = null;
       resetPosCustomerSelection();
@@ -21292,6 +22291,7 @@
         });
 
         showToast(`Offline sale recorded (${offSale.invoiceNumber})`, 'warning');
+        bumpPosCartGeneration();
         state.activeCheckoutKey = null;
         try {
           resetPosCustomerSelection();
@@ -21381,6 +22381,7 @@
 
       const completeOnlineSale = (sale) => {
         committedOnlineSale = sale;
+        bumpPosCartGeneration();
         const completedCustId = state.selectedCheckoutCustomerId || null;
         const completedCustName = sale.customerName || state.selectedCheckoutCustomerName || (completedCustId ? (state.cachedCustomers?.find(c => c.id === completedCustId)?.name || null) : null);
 
@@ -21398,7 +22399,65 @@
             }
           }
 
-          if (Array.isArray(sale.lines)) {
+          const authBalances = (sale.balanceAfterByProduct && typeof sale.balanceAfterByProduct === 'object') ? sale.balanceAfterByProduct : null;
+          const authBatches = (sale.batchAvailableAfterByBatch && typeof sale.batchAvailableAfterByBatch === 'object') ? sale.batchAvailableAfterByBatch : null;
+
+          if (authBalances || authBatches) {
+            if (authBalances && Array.isArray(state.posCachedProducts)) {
+              for (const [prodId, qtyStr] of Object.entries(authBalances)) {
+                const safeStr = String(Math.max(0, parseFloat(qtyStr || '0') || 0));
+                const prod = state.posCachedProducts.find(p => p.id === prodId);
+                if (prod) prod.availableQuantity = safeStr;
+                if (state.posProductsMap instanceof Map) {
+                  const mp = state.posProductsMap.get(prodId);
+                  if (mp && mp !== prod) mp.availableQuantity = safeStr;
+                }
+              }
+            }
+            if (authBatches) {
+              for (const [batchId, qtyStr] of Object.entries(authBatches)) {
+                const availNum = Math.max(0, parseFloat(qtyStr || '0') || 0);
+                if (state.posBatchesByProductId instanceof Map) {
+                  for (const bList of state.posBatchesByProductId.values()) {
+                    const bIdx = bList.findIndex(b => b.batchId === batchId);
+                    if (bIdx >= 0) {
+                      if (availNum <= 1e-9) {
+                        const rem = bList.splice(bIdx, 1)[0];
+                        if (rem?.internalBarcode && state.posBatchBarcodeMap instanceof Map) {
+                          state.posBatchBarcodeMap.delete(String(rem.internalBarcode).toLowerCase());
+                        }
+                      } else {
+                        bList[bIdx].availableQty = String(availNum);
+                      }
+                    }
+                  }
+                }
+                if (Array.isArray(state.cachedBatches)) {
+                  const cb = state.cachedBatches.find(b => b.id === batchId);
+                  if (cb) {
+                    cb.currentQuantity = String(availNum);
+                    cb.availableQuantity = String(Math.max(0, availNum - (parseFloat(cb.reservedQuantity || '0') || 0)));
+                    if (availNum <= 1e-9) cb.status = 'DEPLETED';
+                  }
+                }
+              }
+            }
+            const missingLines = (sale.lines || []).filter(l => !authBalances || authBalances[l.productId] == null);
+            if (missingLines.length > 0) {
+              decrementLocalSaleInventory(missingLines);
+            } else if (typeof renderPosProductSections === 'function') {
+              renderPosProductSections();
+            }
+            if (window.NexStockOfflineClient && typeof window.NexStockOfflineClient.applyAuthoritativeStockUpdate === 'function' && state.tenantId && state.branchId) {
+              window.NexStockOfflineClient.applyAuthoritativeStockUpdate({
+                tenantId: state.tenantId,
+                branchId: state.branchId,
+                warehouseId: state.warehouseId,
+                balanceAfterByProduct: authBalances,
+                batchAvailableAfterByBatch: authBatches,
+              }).catch(() => {});
+            }
+          } else if (Array.isArray(sale.lines)) {
             decrementLocalSaleInventory(sale.lines);
           }
 
@@ -21421,7 +22480,8 @@
                     batchId: l.batchId || null,
                     quantity: l.quantity,
                     qtyDelta: Number.isFinite(baseDelta) ? (-baseDelta).toString() : null,
-                    balanceAfter: prod?.availableQuantity ?? null,
+                    balanceAfter: authBalances?.[l.productId] ?? prod?.availableQuantity ?? null,
+                    batchAvailableAfter: l.batchId ? (authBatches?.[l.batchId] ?? null) : null,
                   };
                 })
               });
@@ -22815,9 +23875,16 @@
     }
 
     function selectRegister(id, code) {
+      const reg = (state.cachedRegisters || []).find(r => r.id === id);
+      const resolvedCode = code || reg?.code || 'REG-01';
       state.registerId = id;
-      showToast(`Selected register ${code} for checkout`, 'success');
-      renderView('pos-checkout');
+      state.registerCode = resolvedCode;
+      state.activeShift = null;
+      state.shiftStatusError = false;
+      persistSelectedRegister({ id, code: resolvedCode });
+      invalidateTenantViewCacheKeys(['pos-checkout', 'pos-shifts']);
+      showToast(`Selected register ${resolvedCode} for checkout`, 'success');
+      renderView('pos-checkout', { registerSwitched: true });
     }
 
     function openEditRegisterModal(registerId) {
@@ -22959,7 +24026,7 @@
       try {
         const regParam = state.branchId ? `?branchId=${encodeURIComponent(state.branchId)}` : '';
         const res = await apiFetch(`/v1/pos/registers${regParam}`).catch(() => []);
-        const registers = Array.isArray(res) ? res : (res?.data || []);
+        const registers = sortRegistersNaturally(Array.isArray(res) ? res : (res?.data || []));
         state.cachedRegisters = registers;
 
         openModal({
@@ -23000,39 +24067,52 @@
     }
 
     function confirmSwitchRegister(id, code) {
+      const reg = (state.cachedRegisters || []).find(r => r.id === id);
+      const resolvedCode = code || reg?.code || 'REG-01';
       state.registerId = id;
-      state.registerCode = code;
+      state.registerCode = resolvedCode;
       state.activeShift = null;
       state.shiftStatusError = false;
+      persistSelectedRegister({ id, code: resolvedCode });
+      invalidateTenantViewCacheKeys(['pos-checkout', 'pos-shifts']);
       closeModal();
-      showToast(`Switched active register to ${code}`, 'success');
+      showToast(`Switched active register to ${resolvedCode}`, 'success');
       renderPosCheckoutView({ registerSwitched: true });
     }
 
     function changePosShiftRegister(regId) {
       state.registerId = regId;
       const reg = (state.cachedRegisters || []).find(r => r.id === regId);
-      if (reg) state.registerCode = reg.code;
+      if (reg) {
+        state.registerCode = reg.code;
+        persistSelectedRegister(reg);
+      }
+      state.activeShift = null;
+      state.shiftStatusError = false;
       renderPosShiftsView();
     }
 
     async function renderPosShiftsView() {
       const container = document.getElementById('mainContainer');
       try {
-        let registers = state.cachedRegisters || [];
+        let registers = sortRegistersNaturally(state.cachedRegisters || []);
         if ((!registers || registers.length === 0) && state.branchId) {
           try {
             const regRes = await apiFetch(`/v1/pos/registers?branchId=${encodeURIComponent(state.branchId)}`, { silent: true });
-            registers = Array.isArray(regRes) ? regRes : (regRes?.data || []);
+            registers = sortRegistersNaturally(Array.isArray(regRes) ? regRes : (regRes?.data || []));
             state.cachedRegisters = registers;
           } catch (e) {}
         }
-        if (!state.registerId && registers.length > 0) {
-          state.registerId = registers[0].id;
-          state.registerCode = registers[0].code || 'REG-01';
+        if (registers.length > 0) {
+          const chosenReg = restorePersistedRegister(registers);
+          if (chosenReg) {
+            state.registerId = chosenReg.id;
+            state.registerCode = chosenReg.code || 'REG-01';
+          }
         }
 
         let activeShift = null;
+        let otherRegisterOpenShift = null;
         let shiftStatusError = false;
         const shiftBranchQs = state.branchId ? `?branchId=${encodeURIComponent(state.branchId)}` : '';
         if (state.registerId) {
@@ -23050,11 +24130,19 @@
           try {
             const userActiveShift = await apiFetch(`/v1/pos/shifts/active${shiftBranchQs}`, { silent: true });
             if (userActiveShift && userActiveShift.id) {
-              activeShift = userActiveShift;
-              shiftStatusError = false;
-              state.registerId = userActiveShift.registerId;
-              const matchedReg = registers.find(r => r.id === userActiveShift.registerId);
-              if (matchedReg) state.registerCode = matchedReg.code;
+              if (!state.registerId) {
+                activeShift = userActiveShift;
+                shiftStatusError = false;
+                state.registerId = userActiveShift.registerId;
+                const matchedReg = registers.find(r => r.id === userActiveShift.registerId);
+                if (matchedReg) {
+                  state.registerCode = matchedReg.code;
+                  persistSelectedRegister(matchedReg);
+                }
+              } else if (userActiveShift.registerId !== state.registerId) {
+                // Keep the user's selected register pinned (never hijack REG-01 -> REG 2); offer voluntary switch info only
+                otherRegisterOpenShift = userActiveShift;
+              }
             }
           } catch (e) {
             if (e?.status !== 404 && e?.statusCode !== 404 && e?.errorCode !== 'POS_NO_ACTIVE_SHIFT') {
@@ -23065,10 +24153,10 @@
         if (!activeShift && isDeviceOffline() && window.NexStockOfflineClient && state.tenantId && state.branchId) {
           try {
             const savedShift = await window.NexStockOfflineClient.loadCachedShift(state.tenantId, state.branchId);
-            if (savedShift) activeShift = savedShift;
+            if (savedShift && (!state.registerId || savedShift.registerId === state.registerId)) activeShift = savedShift;
           } catch {}
         }
-        if (!activeShift && shiftStatusError && state.activeShift && state.activeShift.status === 'OPEN' && (!state.branchId || state.activeShift.branchId === state.branchId)) {
+        if (!activeShift && shiftStatusError && state.activeShift && state.activeShift.status === 'OPEN' && (!state.branchId || state.activeShift.branchId === state.branchId) && (!state.registerId || state.activeShift.registerId === state.registerId)) {
           activeShift = state.activeShift;
         }
         state.activeShift = activeShift;
@@ -23127,6 +24215,19 @@
 
           <div class="card">
             <div class="card-title">Active Shift Overview &amp; Reconciliation</div>
+
+            ${otherRegisterOpenShift ? (() => {
+              const otherReg = registers.find(r => r.id === otherRegisterOpenShift.registerId);
+              const otherRegCode = otherReg?.code || 'Another Register';
+              return `
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; padding: 12px 16px; background: rgba(99, 102, 241, 0.08); border: 1px solid var(--accent-primary); border-radius: 8px; color: var(--text-primary);">
+                  <div style="font-size: 13px;">
+                    ℹ️ You currently have an open shift on <strong>${escapeHtml(otherRegCode)}</strong>. Showing <strong>${escapeHtml(state.registerCode || 'selected register')}</strong> below.
+                  </div>
+                  <button class="btn btn-secondary btn-sm" onclick="changePosShiftRegister('${escapeHtml(otherRegisterOpenShift.registerId)}')">Switch to ${escapeHtml(otherRegCode)}</button>
+                </div>
+              `;
+            })() : ''}
 
             ${isOccupiedByOther ? `
               <div style="display: flex; align-items: flex-start; gap: 12px; margin-bottom: 20px; padding: 14px 18px; background: rgba(245, 158, 11, 0.1); border: 1px solid var(--status-warning); border-radius: 8px; color: var(--text-primary);">

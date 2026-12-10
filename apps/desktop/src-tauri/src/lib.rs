@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod crypto_backup;
 pub mod db;
+pub mod scanner;
 pub mod security;
 pub mod window_state;
 
@@ -141,6 +142,8 @@ pub fn run() {
             commands::desktop_export_encrypted_backup,
             commands::desktop_import_encrypted_backup,
             commands::desktop_open_external_url,
+            scanner::desktop_discover_scanner_devices,
+            scanner::desktop_probe_serial_scanner,
         ])
         .build(tauri::generate_context!())
         .expect("error while building NexStock Tauri desktop runtime");

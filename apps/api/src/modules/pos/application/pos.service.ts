@@ -39,7 +39,7 @@ import {
   assertAuthorized,
   resolveMemberAuthorizationContext,
 } from '../../iam/index.js';
-import { postStockMovement, selectFefoBatches } from '../../inv/index.js';
+import { postStockMovement } from '../../inv/index.js';
 import {
   AppError,
   type TenantTransactionContext,
@@ -1877,8 +1877,28 @@ export async function checkoutSale(
     }
   }
 
-  // Tenant base currency, warehouse, pricing policy & prefetched catalog context for all cart lines
-  const cartProductIds = [...new Set(input.lines.map((l) => l.productId))];
+  // Tenant base currency, warehouse, pricing policy & prefetched locked context for all cart lines
+  const cartProductIds = [...new Set(input.lines.map((l) => l.productId))].sort();
+  const explicitBatchIds = [
+    ...new Set(input.lines.map((l) => l.batchId).filter((x): x is string => Boolean(x))),
+  ];
+  const explicitIntakeLotIds = [
+    ...new Set(
+      input.lines
+        .map((l) => l.stockIntakeLotId)
+        .filter((x): x is string => Boolean(x)),
+    ),
+  ];
+
+  // Acquire sorted transaction-scoped advisory locks in a single round-trip before row FOR UPDATE locks
+  const lockKeys = cartProductIds.map((pid) => `${trx.tenantId}:${register.warehouse_id}:${pid}`);
+  if (lockKeys.length > 0) {
+    await sql`SELECT pg_advisory_xact_lock(hashtext(v.k)) FROM (VALUES ${sql.join(
+      lockKeys.map((k) => sql`(${k})`),
+      sql`, `,
+    )}) AS v(k)`.execute(trx.db);
+  }
+
   const [
     tenant,
     warehouseRow,
@@ -1891,6 +1911,11 @@ export async function checkoutSale(
     tenantTaxRates,
     branchRow,
     cartProductAssignments,
+    cartBalances,
+    cartBatches,
+    cartIntakeLots,
+    prefetchedOpenShiftRow,
+    prefetchedBranchContactMap,
   ] = await Promise.all([
     trx.db
       .selectFrom('tenants')
@@ -1980,9 +2005,99 @@ export async function checkoutSale(
       .where('tenant_id', '=', trx.tenantId)
       .where('product_id', 'in', cartProductIds)
       .execute(),
+    trx.db
+      .selectFrom('inventory_balances')
+      .selectAll()
+      .where('tenant_id', '=', trx.tenantId)
+      .where('warehouse_id', '=', register.warehouse_id)
+      .where('product_id', 'in', cartProductIds)
+      .forUpdate()
+      .execute(),
+    trx.db
+      .selectFrom('inventory_batches')
+      .selectAll()
+      .where('tenant_id', '=', trx.tenantId)
+      .where((eb) =>
+        explicitBatchIds.length > 0
+          ? eb.or([
+              eb.and([
+                eb('warehouse_id', '=', register.warehouse_id),
+                eb('product_id', 'in', cartProductIds),
+              ]),
+              eb('id', 'in', explicitBatchIds),
+            ])
+          : eb.and([
+              eb('warehouse_id', '=', register.warehouse_id),
+              eb('product_id', 'in', cartProductIds),
+            ]),
+      )
+      .forUpdate()
+      .execute(),
+    trx.db
+      .selectFrom('stock_intake_lots')
+      .selectAll()
+      .where('tenant_id', '=', trx.tenantId)
+      .where((eb) =>
+        explicitIntakeLotIds.length > 0
+          ? eb.or([
+              eb.and([
+                eb('warehouse_id', '=', register.warehouse_id),
+                eb('product_id', 'in', cartProductIds),
+                eb('status', '=', 'ACTIVE'),
+              ]),
+              eb('id', 'in', explicitIntakeLotIds),
+            ])
+          : eb.and([
+              eb('warehouse_id', '=', register.warehouse_id),
+              eb('product_id', 'in', cartProductIds),
+              eb('status', '=', 'ACTIVE'),
+            ]),
+      )
+      .forUpdate()
+      .execute(),
+    input.shiftId
+      ? Promise.resolve(undefined)
+      : trx.db
+          .selectFrom('pos_shifts')
+          .select(['id'])
+          .where('tenant_id', '=', trx.tenantId)
+          .where('register_id', '=', register.id)
+          .where('status', '=', 'OPEN')
+          .executeTakeFirst(),
+    loadBranchesReceiptContactMap(trx, [register.branch_id]),
   ]);
 
   const currencyCode = tenant.base_currency;
+  trx._trxCache?.set(`baseCurrency:${trx.tenantId}`, currencyCode);
+  const preloadedBalanceByProdId = new Map(cartBalances.map((b) => [b.product_id, b]));
+  const preloadedBatchById = new Map(cartBatches.map((b) => [b.id, b]));
+  const preloadedBatchesByProdWh = new Map<string, typeof cartBatches>();
+  const remainingBatchAvailOverlay = new Map<string, Quantity>();
+  for (const b of cartBatches) {
+    if (b.warehouse_id === register.warehouse_id) {
+      const list = preloadedBatchesByProdWh.get(b.product_id) ?? [];
+      list.push(b);
+      preloadedBatchesByProdWh.set(b.product_id, list);
+      const curQ = Quantity.fromDecimalString(String(b.current_quantity));
+      const resQ = Quantity.fromDecimalString(String(b.reserved_quantity ?? '0.000000'));
+      const avQ = curQ.subtract(resQ);
+      remainingBatchAvailOverlay.set(b.id, avQ.isNegative() ? Quantity.zero() : avQ);
+    }
+  }
+  const preloadedIntakeLotById = new Map(cartIntakeLots.map((l) => [l.id, l]));
+  const preloadedActiveIntakeLotsByProdId = new Map<string, typeof cartIntakeLots>();
+  const remainingIntakeAvailOverlay = new Map<string, Quantity>();
+  for (const l of cartIntakeLots) {
+    const remQ = Quantity.fromDecimalString(String(l.base_qty_remaining));
+    const resQ = Quantity.fromDecimalString(String(l.base_qty_reserved ?? '0.000000'));
+    const avQ = remQ.subtract(resQ);
+    remainingIntakeAvailOverlay.set(l.id, avQ.isNegative() ? Quantity.zero() : avQ);
+    if (l.warehouse_id === register.warehouse_id && l.status === 'ACTIVE') {
+      const list = preloadedActiveIntakeLotsByProdId.get(l.product_id) ?? [];
+      list.push(l);
+      preloadedActiveIntakeLotsByProdId.set(l.product_id, list);
+    }
+  }
   const productById = new Map(cartProducts.map((p) => [p.id, p]));
   const unitConvsByProductId = new Map<
     string,
@@ -2608,13 +2723,7 @@ export async function checkoutSale(
 
       if (lineItem.batchId) {
         // Explicit internal batch barcode lock: never replace with another batch via FEFO/FIFO
-        const explicitBatch = await trx.db
-          .selectFrom('inventory_batches')
-          .selectAll()
-          .where('tenant_id', '=', trx.tenantId)
-          .where('id', '=', lineItem.batchId)
-          .forUpdate()
-          .executeTakeFirst();
+        const explicitBatch = preloadedBatchById.get(lineItem.batchId);
 
         if (!explicitBatch) {
           throw new AppError({
@@ -2665,13 +2774,8 @@ export async function checkoutSale(
           });
         }
 
-        const currentQty = Quantity.fromDecimalString(
-          String(explicitBatch.current_quantity),
-        );
-        const reservedQty = Quantity.fromDecimalString(
-          String(explicitBatch.reserved_quantity ?? '0.000000'),
-        );
-        const availableQty = currentQty.subtract(reservedQty);
+        const availableQty =
+          remainingBatchAvailOverlay.get(explicitBatch.id) ?? Quantity.zero();
         if (!allowNegative && availableQty.compare(normalizedBaseQty) < 0) {
           throw new AppError({
             statusCode: 409,
@@ -2680,6 +2784,11 @@ export async function checkoutSale(
             detail: `Batch "${explicitBatch.batch_number}" has only ${availableQty.toDecimalString()} available, but ${normalizedBaseQty.toDecimalString()} was requested.`,
           });
         }
+        const remAfterExplicit = availableQty.subtract(normalizedBaseQty);
+        remainingBatchAvailOverlay.set(
+          explicitBatch.id,
+          remAfterExplicit.isNegative() ? Quantity.zero() : remAfterExplicit,
+        );
 
         const resolvedPrice = resolveSlicePrice({
           batchNumber: explicitBatch.batch_number,
@@ -2724,17 +2833,9 @@ export async function checkoutSale(
           priceSource: resolvedPrice.priceSource,
         });
       } else {
+        const warehouseProdBatches = preloadedBatchesByProdWh.get(product.id) ?? [];
         if (product.allocation_policy === 'MANUAL') {
-          const existingBatchRow = await trx.db
-            .selectFrom('inventory_batches')
-            .select(['id'])
-            .where('tenant_id', '=', trx.tenantId)
-            .where('warehouse_id', '=', register.warehouse_id)
-            .where('product_id', '=', product.id)
-            .limit(1)
-            .executeTakeFirst();
-
-          if (existingBatchRow) {
+          if (warehouseProdBatches.length > 0) {
             throw new AppError({
               statusCode: 422,
               errorCode: 'POS_BATCH_SELECTION_REQUIRED',
@@ -2744,49 +2845,84 @@ export async function checkoutSale(
           }
         }
 
-        // Automatic FEFO/FIFO allocation (supports multi-batch cart splitting)
-        const fefo = await selectFefoBatches(trx, {
-          warehouseId: register.warehouse_id,
-          productId: product.id,
-          requiredQuantity: normalizedBaseQty.toDecimalString(),
-          skipPermissionCheck: true,
-        });
+        // Automatic FEFO/FIFO allocation using prefetched & locked warehouse batches
+        const allocPolicy =
+          (product.allocation_policy as string | undefined) ??
+          (pricingSettingsRow?.default_batch_allocation_policy as string | undefined) ??
+          'FEFO';
+        const sortedBatches = [...warehouseProdBatches]
+          .filter((b) => b.status === 'ACTIVE')
+          .sort((a, b) => {
+            if (allocPolicy === 'FIFO') {
+              const ra = String(a.received_date ?? '');
+              const rb = String(b.received_date ?? '');
+              if (ra !== rb) return ra.localeCompare(rb);
+              const ca = new Date(a.created_at).getTime();
+              const cb = new Date(b.created_at).getTime();
+              if (ca !== cb) return ca - cb;
+              return a.id.localeCompare(b.id);
+            }
+            const eaRaw: unknown = a.expiry_date;
+            const ebRaw: unknown = b.expiry_date;
+            const ea = eaRaw ? (typeof eaRaw === 'string' ? eaRaw.slice(0, 10) : (eaRaw as Date).toISOString().slice(0, 10)) : '9999-12-31';
+            const eb = ebRaw ? (typeof ebRaw === 'string' ? ebRaw.slice(0, 10) : (ebRaw as Date).toISOString().slice(0, 10)) : '9999-12-31';
+            if (ea !== eb) return ea.localeCompare(eb);
+            const ra = String(a.received_date ?? '');
+            const rb = String(b.received_date ?? '');
+            if (ra !== rb) return ra.localeCompare(rb);
+            const ca = new Date(a.created_at).getTime();
+            const cb = new Date(b.created_at).getTime();
+            if (ca !== cb) return ca - cb;
+            return a.id.localeCompare(b.id);
+          });
 
-        const unfulfilledQty = Quantity.fromDecimalString(fefo.unfulfilledQty);
+        let remainingNeeded = normalizedBaseQty;
+        let totalFulfilled = Quantity.zero();
+        const allocations: Array<{
+          batchRow: (typeof warehouseProdBatches)[number];
+          allocatedQty: Quantity;
+          expiryStr: string | null;
+        }> = [];
+
+        for (const b of sortedBatches) {
+          if (!remainingNeeded.isPositive()) break;
+          const expRaw: unknown = b.expiry_date;
+          const expiryStr = expRaw
+            ? typeof expRaw === 'string'
+              ? expRaw.slice(0, 10)
+              : (expRaw as Date).toISOString().slice(0, 10)
+            : null;
+          if (expiryStr && expiryStr < todayStr) continue;
+
+          const available = remainingBatchAvailOverlay.get(b.id) ?? Quantity.zero();
+          if (!available.isPositive()) continue;
+
+          const take =
+            available.compare(remainingNeeded) >= 0 ? remainingNeeded : available;
+          remainingBatchAvailOverlay.set(b.id, available.subtract(take));
+          allocations.push({ batchRow: b, allocatedQty: take, expiryStr });
+          remainingNeeded = remainingNeeded.subtract(take);
+          totalFulfilled = totalFulfilled.add(take);
+        }
+
+        const unfulfilledQty = remainingNeeded;
         if (
           !allowNegative &&
-          (fefo.allocations.length === 0 || unfulfilledQty.isPositive())
+          (allocations.length === 0 || unfulfilledQty.isPositive())
         ) {
           let allowUnbatchedBalanceFallback = false;
-          if (fefo.allocations.length === 0) {
-            const existingBatchRow = await trx.db
-              .selectFrom('inventory_batches')
-              .select(['id'])
-              .where('tenant_id', '=', trx.tenantId)
-              .where('warehouse_id', '=', register.warehouse_id)
-              .where('product_id', '=', product.id)
-              .limit(1)
-              .executeTakeFirst();
-
-            if (!existingBatchRow) {
-              const balRow = await trx.db
-                .selectFrom('inventory_balances')
-                .select(['qty_on_hand', 'qty_reserved'])
-                .where('tenant_id', '=', trx.tenantId)
-                .where('warehouse_id', '=', register.warehouse_id)
-                .where('product_id', '=', product.id)
-                .executeTakeFirst();
-              const onHand = balRow
-                ? Quantity.fromDecimalString(String(balRow.qty_on_hand))
-                : Quantity.zero();
-              const reserved = balRow
-                ? Quantity.fromDecimalString(
-                    String(balRow.qty_reserved ?? '0.000000'),
-                  )
-                : Quantity.zero();
-              if (onHand.subtract(reserved).compare(normalizedBaseQty) >= 0) {
-                allowUnbatchedBalanceFallback = true;
-              }
+          if (allocations.length === 0 && warehouseProdBatches.length === 0) {
+            const balRow = preloadedBalanceByProdId.get(product.id);
+            const onHand = balRow
+              ? Quantity.fromDecimalString(String(balRow.qty_on_hand))
+              : Quantity.zero();
+            const reserved = balRow
+              ? Quantity.fromDecimalString(
+                  String(balRow.qty_reserved ?? '0.000000'),
+                )
+              : Quantity.zero();
+            if (onHand.subtract(reserved).compare(normalizedBaseQty) >= 0) {
+              allowUnbatchedBalanceFallback = true;
             }
           }
 
@@ -2795,12 +2931,12 @@ export async function checkoutSale(
               statusCode: 409,
               errorCode: 'INV_INSUFFICIENT_BATCH_STOCK',
               title: 'Insufficient Batch Stock',
-              detail: `Insufficient active non-expired batch stock for product "${product.sku}": requested ${normalizedBaseQty.toDecimalString()}, available ${fefo.fulfilledQty}.`,
+              detail: `Insufficient active non-expired batch stock for product "${product.sku}": requested ${normalizedBaseQty.toDecimalString()}, available ${totalFulfilled.toDecimalString()}.`,
             });
           }
         }
 
-        if (fefo.allocations.length === 0) {
+        if (allocations.length === 0) {
           const resolvedFallback = resolveSlicePrice({
             batchNumber: product.sku,
             batchSellingPrice: null,
@@ -2823,28 +2959,13 @@ export async function checkoutSale(
             priceSource: resolvedFallback.priceSource,
           });
         } else {
-          const allocatedBatchIds = fefo.allocations.map((a) => a.batchId);
-          const batchMetaRows = await trx.db
-            .selectFrom('inventory_batches')
-            .select([
-              'id',
-              'min_selling_price',
-              'max_discount_pct',
-              'batch_pricing_mode',
-              'unit_cost',
-            ])
-            .where('tenant_id', '=', trx.tenantId)
-            .where('id', 'in', allocatedBatchIds)
-            .execute();
-          const batchMetaById = new Map(batchMetaRows.map((b) => [b.id, b]));
-
-          for (let aIdx = 0; aIdx < fefo.allocations.length; aIdx++) {
-            const alloc = fefo.allocations[aIdx]!;
-            const bMeta = batchMetaById.get(alloc.batchId);
-            const sliceBaseQty = Quantity.fromDecimalString(alloc.allocatedQty);
+          for (let aIdx = 0; aIdx < allocations.length; aIdx++) {
+            const alloc = allocations[aIdx]!;
+            const bMeta = alloc.batchRow;
+            const sliceBaseQty = alloc.allocatedQty;
 
             let sliceQty: Quantity;
-            if (fefo.allocations.length === 1 && !unfulfilledQty.isPositive()) {
+            if (allocations.length === 1 && !unfulfilledQty.isPositive()) {
               sliceQty = lineQty;
             } else if (uomCode === product.base_uom) {
               sliceQty = sliceBaseQty;
@@ -2860,37 +2981,43 @@ export async function checkoutSale(
             }
 
             const resolvedPrice = resolveSlicePrice({
-              batchNumber: alloc.batchNumber,
-              batchSellingPrice: alloc.sellingPrice ?? null,
+              batchNumber: bMeta.batch_number,
+              batchSellingPrice:
+                bMeta.selling_price != null
+                  ? Money.fromDecimalString(
+                      String(bMeta.selling_price),
+                      currencyCode,
+                    ).toDecimalString()
+                  : null,
               batchMinSellingPrice:
-                bMeta?.min_selling_price != null
+                bMeta.min_selling_price != null
                   ? Money.fromDecimalString(
                       String(bMeta.min_selling_price),
                       currencyCode,
                     ).toDecimalString()
                   : null,
               batchMaxDiscountPct:
-                bMeta?.max_discount_pct != null
+                bMeta.max_discount_pct != null
                   ? String(bMeta.max_discount_pct)
                   : null,
-              batchPricingMode: (bMeta?.batch_pricing_mode ??
-                alloc.batchPricingMode ??
-                'EXPLICIT') as 'EXPLICIT' | 'INHERIT_PRODUCT',
+              batchPricingMode: (bMeta.batch_pricing_mode ?? 'EXPLICIT') as
+                | 'EXPLICIT'
+                | 'INHERIT_PRODUCT',
             });
 
             slices.push({
               sliceQty,
               sliceBaseQty,
               sliceConvFactorToBase: conversionFactorToBaseStr,
-              batchId: alloc.batchId,
-              batchNumber: alloc.batchNumber,
-              internalBarcode: alloc.internalBarcode ?? null,
-              expiryDate: alloc.expiryDate ?? null,
+              batchId: bMeta.id,
+              batchNumber: bMeta.batch_number,
+              internalBarcode: bMeta.internal_barcode ?? null,
+              expiryDate: alloc.expiryStr,
               effectiveUnitPriceStr: resolvedPrice.effectiveUnitPriceStr,
               minSellingPriceFloor: resolvedPrice.minSellingPriceFloor,
               maxDiscountPctPolicy: resolvedPrice.maxDiscountPctPolicy,
               unitCostSnapshot: Money.fromDecimalString(
-                String(bMeta?.unit_cost ?? alloc.unitCost),
+                String(bMeta.unit_cost),
                 currencyCode,
               ).toDecimalString(),
               priceSource: resolvedPrice.priceSource,
@@ -2945,13 +3072,7 @@ export async function checkoutSale(
       let resolvedIntakeUnitCost: string | null = null;
 
       if (targetIntakeLotId && product.track_inventory) {
-        const lotRow = await trx.db
-          .selectFrom('stock_intake_lots')
-          .selectAll()
-          .where('tenant_id', '=', trx.tenantId)
-          .where('id', '=', targetIntakeLotId)
-          .forUpdate()
-          .executeTakeFirst();
+        const lotRow = preloadedIntakeLotById.get(targetIntakeLotId);
 
         if (
           !lotRow ||
@@ -2975,11 +3096,8 @@ export async function checkoutSale(
           });
         }
 
-        const remBase = Quantity.fromDecimalString(String(lotRow.base_qty_remaining));
-        const resBase = Quantity.fromDecimalString(
-          String(lotRow.base_qty_reserved ?? '0.000000'),
-        );
-        const availBase = remBase.subtract(resBase);
+        const availBase =
+          remainingIntakeAvailOverlay.get(lotRow.id) ?? Quantity.zero();
         if (!allowNegative && availBase.compare(normalizedBaseQty) < 0) {
           throw new AppError({
             statusCode: 409,
@@ -2988,6 +3106,11 @@ export async function checkoutSale(
             detail: `Stock intake reference "${lotRow.intake_code}" has only ${availBase.toDecimalString()} ${product.base_uom} available, which is insufficient for requested ${normalizedBaseQty.toDecimalString()} ${product.base_uom}.`,
           });
         }
+        const remAfterLot = availBase.subtract(normalizedBaseQty);
+        remainingIntakeAvailOverlay.set(
+          lotRow.id,
+          remAfterLot.isNegative() ? Quantity.zero() : remAfterLot,
+        );
 
         resolvedIntakeLotId = lotRow.id;
         resolvedIntakeCode = lotRow.intake_code;
@@ -3356,41 +3479,29 @@ export async function checkoutSale(
       }
     }
 
-    const trackedProductIds = [...requiredQuantitiesByProduct.keys()];
-    if (trackedProductIds.length > 0) {
-      const balanceRows = await trx.db
-        .selectFrom('inventory_balances')
-        .select(['product_id', 'qty_on_hand', 'qty_reserved'])
-        .where('tenant_id', '=', trx.tenantId)
-        .where('warehouse_id', '=', register.warehouse_id)
-        .where('product_id', 'in', trackedProductIds)
-        .forUpdate()
-        .execute();
-      const balanceByProdId = new Map(balanceRows.map((b) => [b.product_id, b]));
+    // Step 4b uses the prefetched & FOR UPDATE locked balanceByProdId (zero extra DB round-trip)
+    for (const [productId, req] of requiredQuantitiesByProduct.entries()) {
+      const balanceRow = preloadedBalanceByProdId.get(productId);
+      const onHand = balanceRow
+        ? Quantity.fromDecimalString(String(balanceRow.qty_on_hand))
+        : Quantity.zero();
+      const reserved = balanceRow
+        ? Quantity.fromDecimalString(String(balanceRow.qty_reserved))
+        : Quantity.zero();
+      const available = onHand.subtract(reserved);
 
-      for (const [productId, req] of requiredQuantitiesByProduct.entries()) {
-        const balanceRow = balanceByProdId.get(productId);
-        const onHand = balanceRow
-          ? Quantity.fromDecimalString(String(balanceRow.qty_on_hand))
-          : Quantity.zero();
-        const reserved = balanceRow
-          ? Quantity.fromDecimalString(String(balanceRow.qty_reserved))
-          : Quantity.zero();
-        const available = onHand.subtract(reserved);
-
-        if (available.compare(req.qty) < 0) {
-          throw new AppError({
-            statusCode: 409,
-            errorCode: 'INV_INSUFFICIENT_AVAILABLE_STOCK',
-            title: 'Insufficient Available Stock',
-            detail: `Product "${req.name}" (${req.sku}) has only ${available.toDecimalString()} available in warehouse, but ${req.qty.toDecimalString()} was requested in cart.`,
-            extensions: {
-              productId,
-              available: available.toDecimalString(),
-              requested: req.qty.toDecimalString(),
-            },
-          });
-        }
+      if (available.compare(req.qty) < 0) {
+        throw new AppError({
+          statusCode: 409,
+          errorCode: 'INV_INSUFFICIENT_AVAILABLE_STOCK',
+          title: 'Insufficient Available Stock',
+          detail: `Product "${req.name}" (${req.sku}) has only ${available.toDecimalString()} available in warehouse, but ${req.qty.toDecimalString()} was requested in cart.`,
+          extensions: {
+            productId,
+            available: available.toDecimalString(),
+            requested: req.qty.toDecimalString(),
+          },
+        });
       }
     }
   }
@@ -3565,7 +3676,7 @@ export async function checkoutSale(
     });
   }
 
-  // 5. ATOMIC INVENTORY DEDUCTIONS (with preloaded context to minimize DB round-trips)
+  // 5. ATOMIC INVENTORY DEDUCTIONS (with preloaded & locked rows to minimize DB round-trips)
   const balanceAfterByProduct = new Map<string, string>();
   const batchAvailableAfterByBatch = new Map<string, string>();
   const missingIntakeLotIds = new Set<string>();
@@ -3589,6 +3700,12 @@ export async function checkoutSale(
       const allowedSellingUoms = Array.isArray(rawAllowed)
         ? rawAllowed.map((u) => String(u).trim().toUpperCase()).filter(Boolean)
         : [pRow.base_uom];
+      const preloadedBal = preloadedBalanceByProdId.get(line.productId);
+      const preloadedBatch = line.batchId ? preloadedBatchById.get(line.batchId) ?? null : null;
+      const preloadedExplicitLot = line.stockIntakeLotId
+        ? preloadedIntakeLotById.get(line.stockIntakeLotId) ?? null
+        : null;
+      const preloadedActiveLots = preloadedActiveIntakeLotsByProdId.get(line.productId) ?? [];
 
       const moveResult = await postStockMovement(
         trx,
@@ -3620,6 +3737,11 @@ export async function checkoutSale(
           preloadedContext: {
             subscriptionVerified: true,
             baseCurrency: currencyCode,
+            skipBalanceLock: Boolean(preloadedBal),
+            existingBalance: preloadedBal ?? null,
+            preloadedBatchRow: preloadedBatch,
+            preloadedExplicitIntakeLot: preloadedExplicitLot,
+            preloadedActiveIntakeLots: preloadedActiveLots,
             warehouseMeta: {
               warehouseId: register.warehouse_id,
               branchId: register.branch_id,
@@ -3657,8 +3779,11 @@ export async function checkoutSale(
 
       if (!line.stockIntakeLotId && moveResult.stockIntakeLotId) {
         line.stockIntakeLotId = moveResult.stockIntakeLotId;
+        const knownLot = preloadedIntakeLotById.get(moveResult.stockIntakeLotId);
         if (moveResult.intakeCode) {
           line.intakeCode = moveResult.intakeCode;
+        } else if (knownLot) {
+          line.intakeCode = knownLot.intake_code;
         } else {
           missingIntakeLotIds.add(moveResult.stockIntakeLotId);
         }
@@ -3666,7 +3791,14 @@ export async function checkoutSale(
 
       balanceAfterByProduct.set(line.productId, moveResult.balanceAfter);
       if (line.batchId) {
-        batchIdsToRefresh.add(line.batchId);
+        if (preloadedBatch) {
+          batchAvailableAfterByBatch.set(
+            line.batchId,
+            Quantity.fromDecimalString(String(preloadedBatch.current_quantity)).toDecimalString(),
+          );
+        } else {
+          batchIdsToRefresh.add(line.batchId);
+        }
       }
       if (line.serialId) {
         soldSerialIds.push(line.serialId);
@@ -3716,19 +3848,7 @@ export async function checkoutSale(
   }
 
   // 6. INSERT SALE HEADER
-  let assignedShiftId: string | null = input.shiftId ?? null;
-  if (!assignedShiftId) {
-    const activeShiftRow = await trx.db
-      .selectFrom('pos_shifts')
-      .select(['id'])
-      .where('tenant_id', '=', trx.tenantId)
-      .where('register_id', '=', register.id)
-      .where('status', '=', 'OPEN')
-      .executeTakeFirst();
-    if (activeShiftRow) {
-      assignedShiftId = activeShiftRow.id;
-    }
-  }
+  const assignedShiftId: string | null = input.shiftId ?? prefetchedOpenShiftRow?.id ?? null;
 
   const invoiceRow = await trx.db
     .insertInto('sales_invoices')
@@ -4010,8 +4130,8 @@ export async function checkoutSale(
     });
   }
 
-  // 9. AUDIT LOG, OUTBOX EVENT & BRANCH METADATA (concurrently)
-  const [, , branchContactMap] = await Promise.all([
+  // 9. AUDIT LOG & OUTBOX EVENT (concurrently)
+  await Promise.all([
     appendAuditLog(trx, {
       action: 'pos:sale:create',
       resourceType: 'sales_invoices',
@@ -4033,8 +4153,8 @@ export async function checkoutSale(
         cashierUserId: trx.userId,
       },
     }),
-    loadBranchesReceiptContactMap(trx, [invoiceRow.branch_id]),
   ]);
+  const branchContactMap = prefetchedBranchContactMap;
 
   realtimeEventHub.publish({
     tenantId: trx.tenantId,
@@ -4128,6 +4248,8 @@ export async function checkoutSale(
     voidReason: invoiceRow.void_reason,
     lines: lineResponses,
     payments: paymentResponses,
+    balanceAfterByProduct: Object.fromEntries(balanceAfterByProduct),
+    batchAvailableAfterByBatch: Object.fromEntries(batchAvailableAfterByBatch),
   };
 }
 

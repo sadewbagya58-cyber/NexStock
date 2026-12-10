@@ -404,8 +404,8 @@ describe('@nexstock/api — Production Remediation & Master Feature Verification
         initialQuantity: '50.000000',
         unitCost: '340.0000',
         sellingPrice: '480.0000',
-        receivedDate: '2026-11-09',
-        expiryDate: '2026-12-09',
+        receivedDate: new Date(Date.now() - 86400_000).toISOString().slice(0, 10),
+        expiryDate: new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10),
       },
     });
 

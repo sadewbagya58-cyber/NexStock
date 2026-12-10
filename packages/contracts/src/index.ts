@@ -2061,6 +2061,8 @@ export const SalesInvoiceResponseSchema = Type.Object({
   latestReturnAt: Type.Optional(Type.Union([IsoTimestampSchema, Type.Null()])),
   lines: Type.Array(SalesInvoiceLineResponseSchema),
   payments: Type.Array(SalesPaymentResponseSchema),
+  balanceAfterByProduct: Type.Optional(Type.Record(Type.String(), DecimalQuantityStringSchema)),
+  batchAvailableAfterByBatch: Type.Optional(Type.Record(Type.String(), DecimalQuantityStringSchema)),
 });
 export type SalesInvoiceResponse = Static<
   typeof SalesInvoiceResponseSchema

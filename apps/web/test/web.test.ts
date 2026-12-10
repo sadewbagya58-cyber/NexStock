@@ -5164,5 +5164,100 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       );
       expect(getReceiptFooterMessage({ isOfflinePending: true, serverConfirmed: false })).toBe('OFFLINE SALE');
     });
+
+    it('keeps POS stock updated immediately across balance reconciliation, self-sales, and BroadcastChannel', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+      const offlineJs = readFileSync(resolve(WEB_ROOT, 'public/nexstock-offline-client.js'), 'utf8');
+
+      // Never paint stale html:pos-checkout DOM snapshot and always refresh fresh stock when returning to POS Checkout
+      expect(html).toContain("const paintedCachedHtml = viewName === 'pos-checkout' ? false : paintCachedHtmlIfPresent(viewName, container);");
+      expect(html).toContain('!options?.forceRefresh &&\n          isRegisterSwitch &&');
+      // Balances view syncs live stock back into state.posCachedProducts
+      expect(html).toContain('if (cachedProd) cachedProd.availableQuantity = strAvail;');
+      // Checkout applies server-confirmed balanceAfterByProduct & updates offline projection
+      expect(html).toContain("const authBalances = (sale.balanceAfterByProduct && typeof sale.balanceAfterByProduct === 'object') ? sale.balanceAfterByProduct : null;");
+      expect(html).toContain('window.NexStockOfflineClient.applyAuthoritativeStockUpdate({');
+      expect(offlineJs).toContain('async function applyAuthoritativeStockUpdate(params)');
+      // Realtime STOCK_CHANGED applies authoritative balanceAfter even on self-sale
+      expect(html).toContain('if (line.balanceAfter != null && line.balanceAfter !== \'\') {\n              const authBal = String(Math.max(0, parseFloat(line.balanceAfter)));');
+    });
+
+    it('pins chosen POS register (REG-01 vs REG 2) naturally and prevents silent shift hijacking', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      const fnSort = html.match(/function sortRegistersNaturally\(registers\) \{[\s\S]*?\n {4}\}/);
+      const fnRestore = html.match(/function getPosRegisterStorageKey\([\s\S]*?function restorePersistedRegister\([\s\S]*?\n {4}\}/);
+      expect(fnSort).toBeTruthy();
+      expect(fnRestore).toBeTruthy();
+
+      const storageMap = new Map<string, string>();
+      const sandbox: Record<string, unknown> = {
+        state: { tenantId: 't1', branchId: 'b1', registerId: '', registerCode: '' },
+        localStorage: {
+          getItem: (k: string) => storageMap.get(k) ?? null,
+          setItem: (k: string, v: string) => { storageMap.set(k, v); },
+        },
+      };
+      vm.createContext(sandbox);
+      vm.runInContext(`${fnSort![0]}\n${fnRestore![0]}`, sandbox);
+
+      const sortRegistersNaturally = sandbox['sortRegistersNaturally'] as (regs: Array<{ id: string; code: string }>) => Array<{ id: string; code: string }>;
+      const persistSelectedRegister = sandbox['persistSelectedRegister'] as (r: { id: string; code: string }) => void;
+      const restorePersistedRegister = sandbox['restorePersistedRegister'] as (regs: Array<{ id: string; code: string }>) => { id: string; code: string } | null;
+
+      // ASCII sort puts "REG 2" before "REG-01"; natural sort must place REG-01 first
+      const asciiOrdered = [{ id: 'reg2', code: 'REG 2' }, { id: 'reg1', code: 'REG-01' }];
+      const naturallySorted = sortRegistersNaturally(asciiOrdered);
+      expect(naturallySorted.map((r) => r.code)).toEqual(['REG-01', 'REG 2']);
+      expect(restorePersistedRegister(asciiOrdered)?.code).toBe('REG-01');
+
+      // Explicit persisted preference stays pinned across re-renders/reloads
+      persistSelectedRegister({ id: 'reg1', code: 'REG-01' });
+      expect(restorePersistedRegister(asciiOrdered)?.id).toBe('reg1');
+
+      // Cashier Shifts must offer voluntary switch notice instead of silently mutating state.registerId
+      expect(html).toContain('otherRegisterOpenShift = userActiveShift;');
+      expect(html).toContain("function selectRegister(id, code) {\n      const reg = (state.cachedRegisters || []).find(r => r.id === id);\n      const resolvedCode = code || reg?.code || 'REG-01';");
+      expect(html).toContain('(!state.registerId || state.activeShift.registerId === state.registerId)');
+    });
+
+    it('prevents delayed/stale POS cart notifications, fixes hardware test console cart leak, and includes POS Scanner & Device Management', () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // Action-sequence & cart generation cancellation guards
+      expect(html).toContain('let posCartActionSeq = 0;');
+      expect(html).toContain('let posCartGeneration = 0;');
+      expect(html).toContain('const isStaleTileAction = Boolean(scanOpts.fromTileProduct && actionSeq !== posCartActionSeq);');
+      expect(html).toContain("if (cartGen !== posCartGeneration) return;");
+      expect(html).toContain("category: 'pos-cart-feedback'");
+
+      // Hardware test console inside Device Manager must never alter live POS cart
+      expect(html).toContain("const isInsideTestModal = Boolean(document.getElementById('posScannerTestInput')");
+      expect(html).toContain('async function openPosScannerDevicesModal()');
+      expect(html).toContain('DEVICE_UNAVAILABLE');
+      expect(html).toContain('PERMISSION_REQUIRED');
+      expect(html).toContain('CONNECTION_FAILED');
+      expect(html).toContain("hasAnyPermission(['pos:sale:create', 'pos:shift:open', 'pos:register:read'])");
+
+      // Test status metadata & capability checks execute cleanly in VM
+      const fnCaps = html.match(/const POS_SCANNER_STATUS_META = \{[\s\S]*?function getPosScannerHeaderSummaryText\(\) \{[\s\S]*?\n {4}\}/);
+      expect(fnCaps).toBeTruthy();
+      const sandbox: Record<string, unknown> = {
+        navigator: {},
+        window: {},
+        escapeHtml: (s: unknown) => String(s ?? ''),
+      };
+      vm.createContext(sandbox);
+      vm.runInContext(fnCaps![0], sandbox);
+      const getStatusMeta = sandbox['getPosScannerStatusMeta'] as (k: string) => { label: string; badgeClass: string };
+      expect(getStatusMeta('CONNECTED').label).toBe('Connected');
+      expect(getStatusMeta('DISCONNECTED').label).toBe('Disconnected');
+      expect(getStatusMeta('CONNECTING').label).toBe('Connecting');
+      expect(getStatusMeta('CONNECTION_FAILED').label).toBe('Connection Failed');
+      expect(getStatusMeta('PERMISSION_REQUIRED').label).toBe('Permission Required');
+      expect(getStatusMeta('DEVICE_UNAVAILABLE').label).toBe('Device Unavailable');
+      const getSummary = sandbox['getPosScannerHeaderSummaryText'] as () => string;
+      expect(getSummary()).toBe('HID Ready');
+    });
   });
 });

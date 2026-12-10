@@ -22,7 +22,7 @@ import {
   divideAndRoundBigInt,
   type FifoCostLayer,
 } from '@nexstock/domain-core';
-import { sql } from 'kysely';
+import { type Selectable, sql } from 'kysely';
 
 export * from './batch.service.js';
 export * from './serial.service.js';
@@ -44,6 +44,9 @@ import {
 import { assertAuthorized } from '../../iam/index.js';
 import {
   AppError,
+  type InventoryBalancesTable,
+  type InventoryBatchesTable,
+  type StockIntakeLotsTable,
   type TenantTransactionContext,
   appendAuditLog,
   enqueueOutboxEvent,
@@ -299,6 +302,11 @@ export async function postStockMovement(
     readonly preloadedContext?: {
       readonly subscriptionVerified?: boolean;
       readonly baseCurrency?: string;
+      readonly skipBalanceLock?: boolean;
+      readonly existingBalance?: Selectable<InventoryBalancesTable> | null;
+      readonly preloadedBatchRow?: Selectable<InventoryBatchesTable> | null;
+      readonly preloadedExplicitIntakeLot?: Selectable<StockIntakeLotsTable> | null;
+      readonly preloadedActiveIntakeLots?: Array<Selectable<StockIntakeLotsTable>>;
       readonly warehouseMeta?: {
         readonly warehouseId: string;
         readonly branchId: string;
@@ -510,11 +518,15 @@ export async function postStockMovement(
   }
 
   // Serialize concurrent movements on (tenant, warehouse, product)
-  const existingBalance = await lockWarehouseProductBalance(
-    trx,
-    input.warehouseId,
-    input.productId,
-  );
+  const existingBalance =
+    options?.preloadedContext?.skipBalanceLock &&
+    options.preloadedContext.existingBalance !== undefined
+      ? (options.preloadedContext.existingBalance ?? undefined)
+      : await lockWarehouseProductBalance(
+          trx,
+          input.warehouseId,
+          input.productId,
+        );
 
   const balanceBefore = existingBalance
     ? Quantity.fromDecimalString(String(existingBalance.qty_on_hand))
@@ -525,15 +537,20 @@ export async function postStockMovement(
 
   // Validate and handle Batch Tracking if applicable
   const batchRow = input.batchId
-    ? await trx.db
-        .selectFrom('inventory_batches')
-        .selectAll()
-        .where('tenant_id', '=', trx.tenantId)
-        .where('id', '=', input.batchId)
-        .where('warehouse_id', '=', input.warehouseId)
-        .where('product_id', '=', input.productId)
-        .forUpdate()
-        .executeTakeFirst()
+    ? options?.preloadedContext?.preloadedBatchRow &&
+      options.preloadedContext.preloadedBatchRow.id === input.batchId &&
+      options.preloadedContext.preloadedBatchRow.warehouse_id === input.warehouseId &&
+      options.preloadedContext.preloadedBatchRow.product_id === input.productId
+      ? options.preloadedContext.preloadedBatchRow
+      : await trx.db
+          .selectFrom('inventory_batches')
+          .selectAll()
+          .where('tenant_id', '=', trx.tenantId)
+          .where('id', '=', input.batchId)
+          .where('warehouse_id', '=', input.warehouseId)
+          .where('product_id', '=', input.productId)
+          .forUpdate()
+          .executeTakeFirst()
     : undefined;
 
   if (input.batchId) {
@@ -887,6 +904,13 @@ export async function postStockMovement(
       qtyToConsumeBase: qtyDelta.abs(),
       explicitIntakeLotId: input.stockIntakeLotId ?? null,
       enforceExplicitLotStock: Boolean(input.stockIntakeLotId),
+      baseCurrency,
+      ...(options?.preloadedContext?.preloadedExplicitIntakeLot !== undefined
+        ? { preloadedExplicitLot: options.preloadedContext.preloadedExplicitIntakeLot }
+        : {}),
+      ...(options?.preloadedContext?.preloadedActiveIntakeLots !== undefined
+        ? { preloadedActiveLots: options.preloadedContext.preloadedActiveIntakeLots }
+        : {}),
     });
     if (!assignedIntakeLotId && consumedIntakeSlices.length > 0) {
       assignedIntakeLotId = consumedIntakeSlices[0]!.intakeLotId;
@@ -942,13 +966,16 @@ export async function postStockMovement(
 
   if (existingBalance) {
     const nextSyncVersion = Number(existingBalance.sync_version) + 1;
+    const nextQtyStr = balanceAfter.toDecimalString();
+    const nextMacStr = nextMovingAvgCost.toDecimalString();
+    const nextValStr = nextTotalInventoryValue.toDecimalString();
     postLedgerWrites.push(
       trx.db
         .updateTable('inventory_balances')
         .set({
-          qty_on_hand: balanceAfter.toDecimalString(),
-          moving_avg_cost: nextMovingAvgCost.toDecimalString(),
-          total_inventory_value: nextTotalInventoryValue.toDecimalString(),
+          qty_on_hand: nextQtyStr,
+          moving_avg_cost: nextMacStr,
+          total_inventory_value: nextValStr,
           last_ledger_entry_id: movementId,
           last_movement_at: occurredAt,
           sync_version: nextSyncVersion,
@@ -958,6 +985,10 @@ export async function postStockMovement(
         .where('id', '=', existingBalance.id)
         .execute(),
     );
+    (existingBalance as { qty_on_hand: string; moving_avg_cost: string; total_inventory_value: string; sync_version: number }).qty_on_hand = nextQtyStr;
+    (existingBalance as { moving_avg_cost: string }).moving_avg_cost = nextMacStr;
+    (existingBalance as { total_inventory_value: string }).total_inventory_value = nextValStr;
+    (existingBalance as { sync_version: number }).sync_version = nextSyncVersion;
   } else {
     postLedgerWrites.push(
       trx.db
@@ -1057,6 +1088,8 @@ export async function postStockMovement(
           .where('id', '=', batchRow.id)
           .execute(),
       );
+      (batchRow as { current_quantity: string; status: string }).current_quantity = batchQtyAfter;
+      (batchRow as { status: string }).status = preservedStatus;
     } else {
       const currentBatchQty = Quantity.fromDecimalString(
         String(batchRow.current_quantity),
@@ -1090,6 +1123,8 @@ export async function postStockMovement(
           .where('id', '=', batchRow.id)
           .execute(),
       );
+      (batchRow as { current_quantity: string; status: string }).current_quantity = batchQtyAfter;
+      (batchRow as { status: string }).status = nextRemainingBatchStatus;
     }
   }
 

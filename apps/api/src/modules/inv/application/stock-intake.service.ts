@@ -732,20 +732,26 @@ export async function consumeStockIntakeLotsForOutbound(
     readonly qtyToConsumeBase: Quantity;
     readonly explicitIntakeLotId?: string | null;
     readonly enforceExplicitLotStock?: boolean;
+    readonly baseCurrency?: string;
+    readonly preloadedExplicitLot?: Selectable<StockIntakeLotsTable> | null;
+    readonly preloadedActiveLots?: Array<Selectable<StockIntakeLotsTable>>;
   },
 ): Promise<readonly ConsumedIntakeSlice[]> {
-  const baseCurrency = await getTenantBaseCurrency(trx);
+  const baseCurrency = params.baseCurrency ?? (await getTenantBaseCurrency(trx));
   const now = new Date();
   const consumed: ConsumedIntakeSlice[] = [];
 
   if (params.explicitIntakeLotId) {
-    const lot = await trx.db
-      .selectFrom('stock_intake_lots')
-      .selectAll()
-      .where('tenant_id', '=', trx.tenantId)
-      .where('id', '=', params.explicitIntakeLotId)
-      .forUpdate()
-      .executeTakeFirst();
+    const lot =
+      params.preloadedExplicitLot !== undefined
+        ? params.preloadedExplicitLot
+        : await trx.db
+            .selectFrom('stock_intake_lots')
+            .selectAll()
+            .where('tenant_id', '=', trx.tenantId)
+            .where('id', '=', params.explicitIntakeLotId)
+            .forUpdate()
+            .executeTakeFirst();
 
     if (!lot || lot.product_id !== params.productId || lot.warehouse_id !== params.warehouseId) {
       throw new AppError({
@@ -783,16 +789,21 @@ export async function consumeStockIntakeLotsForOutbound(
 
     const nextRem = rem.subtract(params.qtyToConsumeBase);
     const clampedRem = nextRem.isNegative() ? Quantity.zero() : nextRem;
+    const nextStatus = clampedRem.isZero() ? 'DEPLETED' : 'ACTIVE';
     await trx.db
       .updateTable('stock_intake_lots')
       .set({
         base_qty_remaining: clampedRem.toDecimalString(),
-        status: clampedRem.isZero() ? 'DEPLETED' : 'ACTIVE',
+        status: nextStatus,
         updated_at: now,
       })
       .where('tenant_id', '=', trx.tenantId)
       .where('id', '=', lot.id)
       .execute();
+
+    // Mutate preloaded row in-memory so subsequent cart lines in the same transaction see the updated balance
+    (lot as { base_qty_remaining: string; status: StockIntakeStatus }).base_qty_remaining = clampedRem.toDecimalString();
+    (lot as { status: StockIntakeStatus }).status = nextStatus;
 
     consumed.push({
       intakeLotId: lot.id,
@@ -811,19 +822,38 @@ export async function consumeStockIntakeLotsForOutbound(
   }
 
   // Product-level allocation: consume active intake lots in FIFO order (oldest received first)
-  const openLots = await trx.db
-    .selectFrom('stock_intake_lots')
-    .selectAll()
-    .where('tenant_id', '=', trx.tenantId)
-    .where('warehouse_id', '=', params.warehouseId)
-    .where('product_id', '=', params.productId)
-    .where('status', '=', 'ACTIVE')
-    .where('base_qty_remaining', '>', '0.000000')
-    .orderBy('is_legacy_aggregate', 'desc')
-    .orderBy('received_at', 'asc')
-    .orderBy('created_at', 'asc')
-    .forUpdate()
-    .execute();
+  const openLots =
+    params.preloadedActiveLots !== undefined
+      ? params.preloadedActiveLots
+          .filter(
+            (l) =>
+              l.status === 'ACTIVE' &&
+              Quantity.fromDecimalString(String(l.base_qty_remaining)).isPositive(),
+          )
+          .sort((a, b) => {
+            if (Boolean(a.is_legacy_aggregate) !== Boolean(b.is_legacy_aggregate)) {
+              return a.is_legacy_aggregate ? -1 : 1;
+            }
+            const ra = a.received_at instanceof Date ? a.received_at.getTime() : new Date(String(a.received_at)).getTime();
+            const rb = b.received_at instanceof Date ? b.received_at.getTime() : new Date(String(b.received_at)).getTime();
+            if (ra !== rb) return ra - rb;
+            const ca = a.created_at instanceof Date ? a.created_at.getTime() : new Date(String(a.created_at)).getTime();
+            const cb = b.created_at instanceof Date ? b.created_at.getTime() : new Date(String(b.created_at)).getTime();
+            return ca - cb;
+          })
+      : await trx.db
+          .selectFrom('stock_intake_lots')
+          .selectAll()
+          .where('tenant_id', '=', trx.tenantId)
+          .where('warehouse_id', '=', params.warehouseId)
+          .where('product_id', '=', params.productId)
+          .where('status', '=', 'ACTIVE')
+          .where('base_qty_remaining', '>', '0.000000')
+          .orderBy('is_legacy_aggregate', 'desc')
+          .orderBy('received_at', 'asc')
+          .orderBy('created_at', 'asc')
+          .forUpdate()
+          .execute();
 
   let remainingNeeded = params.qtyToConsumeBase;
   for (const lot of openLots) {
@@ -833,17 +863,21 @@ export async function consumeStockIntakeLotsForOutbound(
 
     const take = rem.compare(remainingNeeded) <= 0 ? rem : remainingNeeded;
     const nextRem = rem.subtract(take);
+    const nextStatus = nextRem.isZero() ? 'DEPLETED' : 'ACTIVE';
 
     await trx.db
       .updateTable('stock_intake_lots')
       .set({
         base_qty_remaining: nextRem.toDecimalString(),
-        status: nextRem.isZero() ? 'DEPLETED' : 'ACTIVE',
+        status: nextStatus,
         updated_at: now,
       })
       .where('tenant_id', '=', trx.tenantId)
       .where('id', '=', lot.id)
       .execute();
+
+    (lot as { base_qty_remaining: string; status: StockIntakeStatus }).base_qty_remaining = nextRem.toDecimalString();
+    (lot as { status: StockIntakeStatus }).status = nextStatus;
 
     consumed.push({
       intakeLotId: lot.id,

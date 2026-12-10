@@ -532,6 +532,76 @@
     return null;
   }
 
+  async function applyAuthoritativeStockUpdate(params) {
+    const {
+      tenantId,
+      branchId,
+      warehouseId,
+      balanceAfterByProduct,
+      batchAvailableAfterByBatch,
+    } = params || {};
+    if (!tenantId || !branchId) return;
+    const snap = await getSnapshot(tenantId, branchId).catch(() => null);
+    if (!snap) return;
+    if (warehouseId && snap.warehouseId && snap.warehouseId !== warehouseId) {
+      return;
+    }
+
+    let modified = false;
+    if (balanceAfterByProduct && typeof balanceAfterByProduct === 'object') {
+      const balByProd = new Map();
+      if (Array.isArray(snap.balances)) {
+        for (const b of snap.balances) balByProd.set(b.productId, b);
+      }
+      const gpByProd = new Map();
+      if (Array.isArray(snap.globalPrices)) {
+        for (const g of snap.globalPrices) gpByProd.set(g.id, g);
+      }
+      for (const [productId, rawQty] of Object.entries(balanceAfterByProduct)) {
+        const numQty = parseFloat(String(rawQty ?? ''));
+        if (!Number.isFinite(numQty)) continue;
+        const cleanQty = Math.max(0, numQty).toFixed(6);
+        const existingBal = balByProd.get(productId);
+        if (existingBal) {
+          existingBal.qtyOnHand = cleanQty;
+          existingBal.availableQty = cleanQty;
+        } else {
+          if (!Array.isArray(snap.balances)) snap.balances = [];
+          snap.balances.push({
+            productId,
+            warehouseId: warehouseId || snap.warehouseId || null,
+            qtyOnHand: cleanQty,
+            qtyReserved: '0.000000',
+            availableQty: cleanQty,
+          });
+        }
+        const gp = gpByProd.get(productId);
+        if (gp && gp.availableQty != null) {
+          gp.availableQty = cleanQty;
+        }
+        modified = true;
+      }
+    }
+
+    if (batchAvailableAfterByBatch && typeof batchAvailableAfterByBatch === 'object' && Array.isArray(snap.batches)) {
+      const batchById = new Map(snap.batches.map((b) => [b.id, b]));
+      for (const [batchId, rawQty] of Object.entries(batchAvailableAfterByBatch)) {
+        const b = batchById.get(batchId);
+        if (!b) continue;
+        const numQty = parseFloat(String(rawQty ?? ''));
+        if (!Number.isFinite(numQty)) continue;
+        const cleanQty = Math.max(0, numQty);
+        b.currentQuantity = cleanQty.toFixed(6);
+        if (cleanQty <= 1e-9) b.status = 'DEPLETED';
+        modified = true;
+      }
+    }
+
+    if (modified) {
+      await idbPut(STORES.SNAPSHOTS, snap);
+    }
+  }
+
   async function resolveBarcodeOffline(tenantId, branchId, warehouseId, code) {
     const clean = String(code || '').trim();
     if (!clean) return null;
@@ -2253,6 +2323,16 @@
     return false;
   }
 
+  async function discoverDesktopScanners() {
+    if (!hasTauriIpc()) return null;
+    return invokeTauriStrict('desktop_discover_scanner_devices', {});
+  }
+
+  async function probeDesktopSerialScanner(params) {
+    if (!hasTauriIpc()) return null;
+    return invokeTauriStrict('desktop_probe_serial_scanner', { req: params });
+  }
+
   global.NexStockOfflineClient = {
     detectClientPlatform,
     hasTauriIpc,
@@ -2260,6 +2340,7 @@
     bindDeviceSession,
     getDeviceContext,
     ingestServerSnapshot,
+    applyAuthoritativeStockUpdate,
     getDataFreshness,
     getPosProductsOffline,
     resolveBarcodeOffline,
@@ -2296,6 +2377,8 @@
     checkDesktopIntegrity,
     openExternalUrl,
     queueDesktopPrintJob,
+    discoverDesktopScanners,
+    probeDesktopSerialScanner,
     flushDesktopSyncOutbox,
     enrollDeviceIfEntitled,
   };
