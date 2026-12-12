@@ -5259,5 +5259,295 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       const getSummary = sandbox['getPosScannerHeaderSummaryText'] as () => string;
       expect(getSummary()).toBe('HID Ready');
     });
+
+    it('rejects unregistered 999111 substring matches during barcode scan, cleans modal DOM on close, opens serial picker immediately, and delegates product card clicks', async () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // 1. Substring fallback must NEVER auto-add partial text matches like 999111 -> SKU-W999111
+      const execMatch = html.match(/async function executeBarcodeScan\(barcodeOrSku\) \{[\s\S]*?\n {4}\}\n\n {4}async function openUnknownBarcodeModal/);
+      expect(execMatch).toBeTruthy();
+
+      const addedToCart: Array<{ sku: string; name: string }> = [];
+      const toasts: Array<{ msg: string; type: string }> = [];
+      let unknownBarcodeModalCalledWith: string | null = null;
+      const prodW = {
+        id: 'prod-w999111',
+        sku: 'SKU-W999111',
+        name: 'Widget 999111 Special Pack',
+        primaryBarcode: '890111000002',
+        barcodes: ['890111000002', 'ALT-BC-999'],
+        baseUom: 'PCS',
+        trackingMode: 'NONE',
+        trackInventory: true,
+        availableQuantity: '10',
+        retailPrice: '150.0000',
+      };
+      const prodDup = {
+        id: 'prod-dup-001',
+        sku: 'DUP-SKU-01',
+        name: 'Duplicate Barcode Item',
+        primaryBarcode: 'AMBIG-BC-1',
+        barcodes: ['AMBIG-BC-1'],
+        baseUom: 'PCS',
+        trackingMode: 'NONE',
+        trackInventory: true,
+        availableQuantity: '5',
+        retailPrice: '90.0000',
+      };
+      const sandbox: Record<string, unknown> = {
+        state: {
+          warehouseId: 'wh-1',
+          branchId: 'br-1',
+          posCachedProducts: [],
+          posProductsMap: new Map(),
+          posBatchesByProductId: new Map(),
+          cart: [],
+        },
+        posCartActionSeq: 0,
+        posCartGeneration: 0,
+        lastExecutedScanCode: '',
+        lastExecutedScanTime: 0,
+        lastBarcodeScanTime: 0,
+        lastScannedBarcode: '',
+        document: { getElementById: () => null },
+        window: {},
+        apiFetch: async (url: string, opts?: { body?: string }) => {
+          if (url === '/v1/barcodes/resolve') {
+            const raw = JSON.parse(opts?.body || '{}').rawBarcode;
+            if (raw === '890111000002') {
+              return { matchedBy: 'MANUFACTURER_PRODUCT_BARCODE', product: prodW, effectiveUnitPrice: '150.0000' };
+            }
+            if (raw === 'ALT-BC-999') {
+              return { matchedBy: 'MANUFACTURER_PRODUCT_BARCODE', product: prodW, effectiveUnitPrice: '150.0000' };
+            }
+            return { matchedBy: 'UNRESOLVED', product: null };
+          }
+          if (url.startsWith('/v1/pos/products/search')) {
+            if (url.includes('AMBIG-BC-1')) {
+              return [
+                { ...prodW, barcodes: ['AMBIG-BC-1'] },
+                prodDup,
+              ];
+            }
+            // Simulated substring ILIKE match returning Widget 999111 Special Pack for query "999111" or "sku-w999111"
+            if (url.includes('999111') || url.includes('sku-w999111')) {
+              return [prodW];
+            }
+            return [];
+          }
+          return null;
+        },
+        normalizeClientBarcodeDigits: (s: string) => s.trim(),
+        isDeviceOffline: () => false,
+        playScanChime: () => {},
+        showToast: (msg: string, type: string) => toasts.push({ msg, type }),
+        openUnknownBarcodeModal: (code: string) => { unknownBarcodeModalCalledWith = code; },
+        addToCart: (_id: string, sku: string, name: string) => {
+          addedToCart.push({ sku, name });
+          return true;
+        },
+        encodeURIComponent,
+      };
+      const cleanExecFn = execMatch![0].replace(/\n {4}async function openUnknownBarcodeModal$/, '');
+      vm.createContext(sandbox);
+      vm.runInContext(cleanExecFn, sandbox);
+
+      const runScan = sandbox['executeBarcodeScan'] as (code: string) => Promise<void>;
+      // Invalid & unregistered substring codes must never add an approximate product
+      await runScan('999111');
+      await runScan('INVALID-UNKNOWN-CODE');
+      expect(addedToCart).toHaveLength(0);
+      expect(unknownBarcodeModalCalledWith).toBe('INVALID-UNKNOWN-CODE');
+      expect((sandbox['state'] as { posProductsMap: Map<string, unknown> }).posProductsMap.has('999111')).toBe(false);
+
+      // Ambiguous duplicate exact match in fallback must refuse to auto-add
+      await runScan('AMBIG-BC-1');
+      expect(addedToCart).toHaveLength(0);
+      expect(toasts.some((t) => t.msg.includes('Ambiguous'))).toBe(true);
+
+      // Exact primary barcode, exact alternate barcode, and exact case-insensitive SKU work
+      await runScan('890111000002');
+      await runScan('ALT-BC-999');
+      await runScan('sku-w999111');
+      expect(addedToCart).toHaveLength(3);
+      expect(addedToCart.every((i) => i.sku === 'SKU-W999111')).toBe(true);
+
+      // 2. closeModal clears modalBody & modalFooter and purges disconnected NexSelect menus
+      expect(html).toContain("const bodyEl = document.getElementById('modalBody');\n      if (bodyEl) bodyEl.innerHTML = '';");
+      expect(html).toContain("const footerEl = document.getElementById('modalFooter');\n      if (footerEl) footerEl.innerHTML = '';");
+
+      // 3. Serial picker opens modal synchronously with search + loading state BEFORE awaiting /v1/inventory/serials
+      expect(html).toContain('id="posSerialPickerSearchInput"');
+      expect(html).toContain('Loading available serial numbers...');
+
+      // 4. Product cards use event delegation for both click AND Enter/Space keyboard handlers
+      const delegMatch = html.match(/function ensurePosCatalogDelegatedHandlers\(container\) \{[\s\S]*?\n {4}\}/);
+      expect(delegMatch).toBeTruthy();
+      expect(delegMatch![0]).toContain("container.addEventListener('click'");
+      expect(delegMatch![0]).toContain("container.addEventListener('keydown'");
+      expect(delegMatch![0]).toContain("e.key !== 'Enter' && e.key !== ' '");
+      expect(html).toContain('data-product-id="${p.id}"');
+      expect(html).not.toContain('onclick="handlePosProductCardClick(');
+    });
+
+    it('allows adding 5 distinct IN_STOCK serials for iphone 18 pro max without false 1 PCS limit, blocks duplicate/excess/N%-SBBU}uxN&D, and preserves crisp integer Code128 SVG labels', async () => {
+      const html = readFileSync(resolve(WEB_ROOT, 'public/index.html'), 'utf8');
+
+      // 1. Verify Code128 SVG preserves crisp integer widths and serial label preview uses quietZoneModules=12 without 220px squeeze
+      const renderSvgMatch = html.match(/function renderBarcodeSvg\([\s\S]*?\n {4}\}/);
+      expect(renderSvgMatch).toBeTruthy();
+      expect(renderSvgMatch![0]).toContain('shape-rendering="crispEdges"');
+      expect(html).toContain('openSerialGroupLabelPrintModal');
+      expect(html).toContain("height:auto; display:block; margin:0 auto;");
+      expect(html).toContain("addEventListener('keydown', async (e) => {\n          if (e.key !== 'Enter') return;");
+
+      // 2. VM test of selectManualPosSerialIndex + executeBarcodeScan + addToCart + updateCartQty + validateCartStockBeforeCheckout
+      const serialFnMatch = html.match(/function selectManualPosSerialIndex\(idx\) \{[\s\S]*?\n {4}\}/);
+      const execMatch = html.match(/async function executeBarcodeScan\(barcodeOrSku\) \{[\s\S]*?\n {4}\}\n\n {4}async function openUnknownBarcodeModal/);
+      const addToCartMatch = html.match(/function addToCart\([\s\S]*?\n {4}\}\n\n {4}function isDecimalUom/);
+      const updateCartQtyMatch = html.match(/async function updateCartQty\([\s\S]*?\n {4}\}\n\n {4}async function setCartQty/);
+      const validateMatch = html.match(/function validateCartStockBeforeCheckout\(\) \{[\s\S]*?\n {4}\}\n\n {4}\/\/ Checkout & Payment Modal/);
+      expect(serialFnMatch && execMatch && addToCartMatch && updateCartQtyMatch && validateMatch).toBeTruthy();
+
+      const iphoneProd = {
+        id: 'prod-iph18pm',
+        sku: 'IPHONE-18-PM',
+        name: 'iphone 18 pro max',
+        baseUom: 'PCS',
+        priceUom: 'PCS',
+        trackingMode: 'SERIAL',
+        trackInventory: true,
+        availableQuantity: '5.000000',
+        retailPrice: '485000.0000',
+        sellingPrice: '485000.0000',
+      };
+      const allSerials = [
+        { id: 'ser-1', serialNumber: 'IPH18-SN-001', internalBarcode: 'NB-S111111111111', serialGroupId: 'grp-1', sellingPrice: '485000.0000' },
+        { id: 'ser-2', serialNumber: 'IPH18-SN-002', internalBarcode: 'NB-S222222222222', serialGroupId: 'grp-2', sellingPrice: '490000.0000' },
+        { id: 'ser-3', serialNumber: 'IPH18-SN-003', internalBarcode: 'NB-S333333333333', serialGroupId: 'grp-2', sellingPrice: '490000.0000' },
+        { id: 'ser-4', serialNumber: 'IPH18-SN-004', internalBarcode: 'NB-S444444444444', serialGroupId: 'grp-2', sellingPrice: '490000.0000' },
+        { id: 'ser-5', serialNumber: 'IPH18-SN-005', internalBarcode: 'NB-S555555555555', serialGroupId: 'grp-2', sellingPrice: '490000.0000' },
+      ];
+      const extra6thSerial = { id: 'ser-6', serialNumber: 'IPH18-SN-006', internalBarcode: 'NB-S666666666666', serialGroupId: 'grp-2', sellingPrice: '490000.0000' };
+
+      const toasts: Array<{ msg: string; type: string }> = [];
+      let unknownCalledWith: string | null = null;
+      const sandbox: Record<string, unknown> = {
+        state: {
+          warehouseId: 'wh-1',
+          branchId: 'br-1',
+          activeShift: { id: 'shift-1', status: 'OPEN' },
+          posCachedProducts: [iphoneProd],
+          posProductsMap: new Map([[iphoneProd.id, iphoneProd], ['iphone-18-pm', iphoneProd]]),
+          posBatchesByProductId: new Map(),
+          cart: [],
+        },
+        posCartActionSeq: 0,
+        posCartGeneration: 0,
+        lastExecutedScanCode: '',
+        lastExecutedScanTime: 0,
+        lastBarcodeScanTime: 0,
+        lastScannedBarcode: '',
+        document: { getElementById: () => null },
+        window: { _manualSerialSelectionContext: { product: iphoneProd, serials: allSerials } },
+        encodeURIComponent,
+        formatQty: (q: unknown) => String(q),
+        escapeHtml: (s: unknown) => String(s ?? ''),
+        formatTenantMoney: (m: unknown) => `LKR ${m}`,
+        closeModal: () => {},
+        openShiftModal: () => {},
+        playScanChime: () => {},
+        renderPosCartPanel: () => {},
+        isDeviceOffline: () => false,
+        normalizeClientBarcodeDigits: (s: string) => s.trim(),
+        showToast: (msg: string, type: string) => toasts.push({ msg, type }),
+        openUnknownBarcodeModal: (code: string) => { unknownCalledWith = code; },
+        convertClientUomQty: (q: unknown) => Number(q),
+        getCartLineBaseQty: (item: { qty: number }) => item.qty,
+        getTotalCartBaseQtyForProduct: (pid: string, excludeIdx = -1) =>
+          (sandbox['state'] as { cart: Array<{ productId: string; qty: number }> }).cart
+            .reduce((acc, it, idx) => (idx !== excludeIdx && it.productId === pid ? acc + it.qty : acc), 0),
+        getTotalCartBaseQtyForBatch: () => 0,
+        getTotalCartBaseQtyForIntakeLot: () => 0,
+        apiFetch: async (url: string, opts?: { body?: string }) => {
+          if (url === '/v1/barcodes/resolve') {
+            const raw = JSON.parse(opts?.body || '{}').rawBarcode;
+            const hit = [...allSerials, extra6thSerial].find((s) => s.internalBarcode === raw);
+            if (hit) {
+              return {
+                matchedBy: 'SERIAL_BARCODE',
+                isExactSerialLocked: true,
+                product: { ...iphoneProd, availableQuantity: '5.000000' },
+                exactSerial: hit,
+                availableQuantityTotal: '5.000000',
+                effectiveUnitPrice: hit.sellingPrice,
+                priceSource: 'SERIAL_GROUP',
+                blockedReason: null,
+              };
+            }
+            return { matchedBy: 'UNRESOLVED', product: null };
+          }
+          if (url.startsWith('/v1/pos/products/search')) return [];
+          return null;
+        },
+      };
+
+      const cleanExecFn = execMatch![0].replace(/\n {4}async function openUnknownBarcodeModal$/, '');
+      const cleanAddFn = addToCartMatch![0].replace(/\n {4}function isDecimalUom$/, '');
+      const cleanUpdFn = updateCartQtyMatch![0].replace(/\n {4}async function setCartQty$/, '');
+      const cleanValFn = validateMatch![0].replace(/\n {4}\/\/ Checkout & Payment Modal$/, '');
+      vm.createContext(sandbox);
+      vm.runInContext(
+        [
+          'function isDecimalUom(u) { return false; }',
+          cleanAddFn,
+          cleanUpdFn,
+          cleanValFn,
+          serialFnMatch![0],
+          cleanExecFn,
+        ].join('\n'),
+        sandbox,
+      );
+
+      const selectIdx = sandbox['selectManualPosSerialIndex'] as (idx: number) => void;
+      const runScan = sandbox['executeBarcodeScan'] as (code: string) => Promise<void>;
+      const updQty = sandbox['updateCartQty'] as (idx: number, d: number) => Promise<void>;
+      const validateCart = sandbox['validateCartStockBeforeCheckout'] as () => boolean;
+      const stateRef = sandbox['state'] as { cart: Array<{ serialId?: string; qty: number }> };
+
+      // Add serial #1 manually and serial #2..#5 via serial barcode scans (must all succeed up to 5 PCS)
+      selectIdx(0);
+      await runScan(allSerials[1]!.internalBarcode);
+      await runScan(allSerials[2]!.internalBarcode);
+      await runScan(allSerials[3]!.internalBarcode);
+      await runScan(allSerials[4]!.internalBarcode);
+      expect(stateRef.cart).toHaveLength(5);
+      expect(toasts.some((t) => t.msg.includes('stock limit reached (1 PCS available)'))).toBe(false);
+      expect(validateCart()).toBe(true);
+
+      // Scanning duplicate already-in-cart serial #2 is blocked
+      await runScan(allSerials[1]!.internalBarcode);
+      expect(stateRef.cart).toHaveLength(5);
+      expect(toasts.some((t) => t.msg.includes('already in the cart'))).toBe(true);
+
+      // Trying to increment qty > 1 on a serial line refuses without corrupting qty
+      await updQty(0, 1);
+      expect(stateRef.cart[0]!.qty).toBe(1);
+      expect(toasts.some((t) => t.msg.includes('always quantity 1'))).toBe(true);
+
+      // Attempting a 6th distinct serial when product availability is 5 is blocked cleanly
+      await runScan(extra6thSerial.internalBarcode);
+      expect(stateRef.cart).toHaveLength(5);
+      expect(toasts.some((t) => t.msg.includes('5 PCS available'))).toBe(true);
+
+      // Unexpected decoded garbled value N%-SBBU}uxN&D never adds anything and prompts unknown modal
+      await runScan('N%-SBBU}uxN&D');
+      expect(stateRef.cart).toHaveLength(5);
+      expect(unknownCalledWith).toBe('N%-SBBU}uxN&D');
+
+      // Decrementing a serial line removes it cleanly
+      await updQty(0, -1);
+      expect(stateRef.cart).toHaveLength(4);
+    });
   });
 });

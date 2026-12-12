@@ -2026,8 +2026,24 @@ export async function resolveHybridBarcode(
     productId: string,
     trackInventory: boolean,
     targetWarehouseId: string | null,
+    trackingMode?: string | null,
   ): Promise<string> {
     if (!trackInventory) return '0.000000';
+    if (trackingMode === 'SERIAL') {
+      let serialQuery = trx.db
+        .selectFrom('inventory_serials')
+        .select(sql<string>`COUNT(*)::text`.as('in_stock_count'))
+        .where('tenant_id', '=', trx.tenantId)
+        .where('product_id', '=', productId)
+        .where('status', '=', 'IN_STOCK');
+      if (targetWarehouseId) {
+        serialQuery = serialQuery.where('warehouse_id', '=', targetWarehouseId);
+      }
+      const serialAgg = await serialQuery.executeTakeFirst();
+      return Quantity.fromDecimalString(
+        String(serialAgg?.in_stock_count ?? '0'),
+      ).toDecimalString();
+    }
     if (targetWarehouseId) {
       const balRow = await trx.db
         .selectFrom('inventory_balances')
@@ -2278,6 +2294,19 @@ export async function resolveHybridBarcode(
     const wrongWarehouse =
       (input.warehouseId && serialMatch.warehouse_id !== input.warehouseId) ||
       (input.branchId && serialMatch.branch_id !== input.branchId);
+    const targetWarehouseIdForSerial = wrongWarehouse
+      ? null
+      : (input.warehouseId ?? serialMatch.warehouse_id);
+    const totalInStockForSerial =
+      !wrongWarehouse && targetWarehouseIdForSerial
+        ? await resolveProductAvailableBalance(
+            serialProduct.id,
+            Boolean(serialProduct.track_inventory),
+            targetWarehouseIdForSerial,
+            'SERIAL',
+          )
+        : '0.000000';
+
     const serialBlocked =
       serialMatch.status !== 'IN_STOCK'
         ? `SERIAL_${serialMatch.status}`
@@ -2286,7 +2315,7 @@ export async function resolveHybridBarcode(
           : null;
     const serialAvailStr =
       serialMatch.status === 'IN_STOCK' && !wrongWarehouse
-        ? '1.000000'
+        ? totalInStockForSerial
         : '0.000000';
 
     const effectiveUnitPrice =
@@ -2498,6 +2527,7 @@ export async function resolveHybridBarcode(
         productRow.id,
         Boolean(productRow.track_inventory),
         targetWarehouseId,
+        productRow.tracking_mode,
       ),
       trx.db
         .selectFrom('product_unit_conversions')

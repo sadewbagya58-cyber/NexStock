@@ -1011,6 +1011,8 @@
       box-sizing: border-box;
       user-select: none;
       touch-action: manipulation;
+      content-visibility: auto;
+      contain-intrinsic-size: 0 96px;
     }
     .pos-product-name-clamp {
       display: -webkit-box;
@@ -6082,12 +6084,23 @@
     function closeModal() {
       if (state.isSubmittingCheckout) return;
       state.activeCheckoutKey = null;
+      window._manualSerialSelectionContext = null;
       if (typeof cleanupActiveHostPrintMount === 'function') {
         cleanupActiveHostPrintMount();
       }
       if (typeof closeAllNexSelects === 'function') closeAllNexSelects();
       const modalBox = document.querySelector('.modal-box');
       if (modalBox) modalBox.style.maxWidth = '540px';
+      const bodyEl = document.getElementById('modalBody');
+      if (bodyEl) bodyEl.innerHTML = '';
+      const footerEl = document.getElementById('modalFooter');
+      if (footerEl) footerEl.innerHTML = '';
+      // Purge any disconnected NexSelect menus left on body from closed modals
+      document.querySelectorAll('body > .nex-select-menu').forEach((menuEl) => {
+        if (!menuEl.classList.contains('open')) {
+          menuEl.remove();
+        }
+      });
       const containerEl = document.getElementById('modalContainer');
       if (containerEl) {
         containerEl.classList.remove('active');
@@ -6988,6 +7001,21 @@
     const AUTH_VIEWS = ['welcome', 'login', 'signup', 'forgot-password', 'onboard-business', 'tenant-select', 'accept-invitation', 'membership-restricted', 'legal', 'privacy-policy', 'terms', 'account-deletion', 'cookie-notice'];
 
     // Background non-blocking hydration for fallback warehouse & POS register (BUG-048)
+    const _inFlightRegistersByBranch = new Map();
+    async function fetchPosRegistersDeduped(branchId) {
+      if (!branchId) return [];
+      const key = String(branchId);
+      const existing = _inFlightRegistersByBranch.get(key);
+      if (existing) return existing;
+      const promise = apiFetch(`/v1/pos/registers?branchId=${encodeURIComponent(branchId)}`, { silent: true })
+        .catch(() => [])
+        .finally(() => {
+          _inFlightRegistersByBranch.delete(key);
+        });
+      _inFlightRegistersByBranch.set(key, promise);
+      return promise;
+    }
+
     async function hydrateTenantLocationContext(targetTenantId) {
       if (!targetTenantId || state.tenantId !== targetTenantId) return;
       try {
@@ -7013,11 +7041,12 @@
         }
 
         if (state.branchId && state.tenantId === targetTenantId && !state.registerId && canAccessView('pos-checkout')) {
-          const regRes = await apiFetch(`/v1/pos/registers?branchId=${encodeURIComponent(state.branchId)}`, { silent: true }).catch(() => []);
+          const regRes = await fetchPosRegistersDeduped(state.branchId);
           if (state.tenantId !== targetTenantId) return;
           const regList = sortRegistersNaturally(Array.isArray(regRes) ? regRes : (regRes?.data || []));
           if (regList.length > 0) {
             state.cachedRegisters = regList;
+            setViewCache(`pos-registers::${state.branchId}`, regList);
             const chosenReg = restorePersistedRegister(regList);
             if (chosenReg) {
               state.registerId = chosenReg.id;
@@ -7029,16 +7058,9 @@
         if (state.tenantId === targetTenantId) {
           Promise.all([
             apiFetch('/v1/org/branding', { silent: true }).catch(() => null),
-            apiFetch('/v1/pricing/settings', { silent: true }).catch(() => null),
-            apiFetch('/v1/subscriptions/entitlement', { silent: true }).catch(() => null)
-          ]).then(([branding, pricing, entitlement]) => {
+            apiFetch('/v1/pricing/settings', { silent: true }).catch(() => null)
+          ]).then(([branding, pricing]) => {
             if (state.tenantId !== targetTenantId) return;
-            if (entitlement) {
-              state.cachedSubscriptionEntitlement = entitlement;
-              if (typeof renderGlobalSubscriptionBanner === 'function') {
-                renderGlobalSubscriptionBanner();
-              }
-            }
             if (branding) {
               state.tenantBranding = {
                 shopDisplayName: branding.shopDisplayName || state.tenantName || null,
@@ -16461,7 +16483,7 @@
           state.cachedRegisters = registers;
         }
         const regPromise = ((!registers || registers.length === 0) && state.branchId)
-          ? apiFetch(`/v1/pos/registers?branchId=${encodeURIComponent(state.branchId)}`, { silent: true }).catch(() => [])
+          ? fetchPosRegistersDeduped(state.branchId)
           : Promise.resolve(registers);
 
         // Authoritative Active Shift Fetching strictly for the requested register/branch
@@ -16908,15 +16930,26 @@
         // Barcode Scanner & Live Instant Catalog Search Listener
         const scannerInput = document.getElementById('posBarcodeScannerInput');
         if (scannerInput) {
+          let scannerFilterTimer = null;
           scannerInput.addEventListener('input', () => {
             state.posSearchFilter = scannerInput.value.trim();
-            renderPosProductSections();
+            if (scannerFilterTimer) clearTimeout(scannerFilterTimer);
+            scannerFilterTimer = setTimeout(() => {
+              scannerFilterTimer = null;
+              if (document.getElementById('posProductSectionsContainer')) {
+                renderPosProductSections();
+              }
+            }, 90);
           });
           scannerInput.addEventListener('keydown', async (e) => {
             if (e.repeat) return;
             if (e.key === 'Enter') {
               e.preventDefault();
               e.stopPropagation();
+              if (scannerFilterTimer) {
+                clearTimeout(scannerFilterTimer);
+                scannerFilterTimer = null;
+              }
               if (typeof hardwareBarcodeBuffer !== 'undefined') hardwareBarcodeBuffer = '';
               const query = scannerInput.value.trim();
               if (query) {
@@ -16994,7 +17027,13 @@
     const posBgVerifyInFlight = new Set();
     function verifyPosBatchStockInBackground(product, allocatedBatchId) {
       if (!product?.id || !state.warehouseId || posBgVerifyInFlight.has(product.id)) return;
-      const cartGen = posCartGeneration;
+      if (item.serialId) {
+        item.qty = 1;
+        item.normalizedBaseQty = getCartLineBaseQty(item, 1);
+        showToast(`Serial unit "${item.serialNumber || item.name}" is locked at quantity 1.`, 'warning', { category: 'pos-cart-feedback' });
+        renderPosCartPanel();
+        return;
+      }
       posBgVerifyInFlight.add(product.id);
       const lookupCode = product.primaryBarcode || product.sku;
       if (!lookupCode) {
@@ -17138,47 +17177,161 @@
       showToast(`Selected Batch ${b.batchNumber} (${formatTenantMoney(price)})`, 'success');
     }
 
-    async function openPosManualSerialSelectModal(product) {
-      let serials = [];
-      try {
-        const res = await apiFetch(`/v1/inventory/serials?warehouseId=${encodeURIComponent(state.warehouseId)}&productId=${encodeURIComponent(product.id)}&status=IN_STOCK&limit=50`, { silent: true });
-        serials = res?.data || [];
-      } catch {
-        serials = [];
-      }
-      if (!serials.length) {
-        playScanChime(false);
-        showToast(`No IN_STOCK serial units available for "${product.name}" in this warehouse`, 'warning');
+    function renderPosSerialPickerList(serials, product, filterText = '') {
+      const listEl = document.getElementById('posSerialPickerList');
+      if (!listEl) return;
+      const q = String(filterText || '').trim().toLowerCase();
+      const filtered = q
+        ? (serials || []).filter(s =>
+            String(s.serialNumber || '').toLowerCase().includes(q) ||
+            String(s.internalBarcode || '').toLowerCase().includes(q) ||
+            String(s.groupCode || '').toLowerCase().includes(q)
+          )
+        : (serials || []);
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div style="padding: 18px; text-align: center; font-size: 12px; color: var(--text-secondary);">No matching available serial units${q ? ` for "${escapeHtml(filterText)}"` : ''}.</div>`;
         return;
       }
-      window._manualSerialSelectionContext = { product, serials };
+      listEl.innerHTML = filtered.map((s) => {
+        const idx = serials.indexOf(s);
+        const price = s.sellingPrice ?? product.retailPrice ?? product.sellingPrice ?? '0.0000';
+        return `
+          <button type="button" class="btn btn-secondary" data-serial-idx="${idx}" style="display: flex; justify-content: space-between; align-items: center; text-align: left; padding: 10px 12px; border: 1px solid var(--border-subtle);">
+            <div>
+              <div style="font-weight: 700; color: var(--text-primary); font-family: monospace;">${escapeHtml(s.serialNumber)}</div>
+              <div style="font-size: 11px; color: var(--text-secondary);">
+                ${s.internalBarcode ? `Barcode: <strong>${escapeHtml(s.internalBarcode)}</strong>` : 'No label barcode yet'}
+                ${s.groupCode ? ` &bull; Group: ${escapeHtml(s.groupCode)}` : ''}
+              </div>
+            </div>
+            <div style="font-weight: 700; color: var(--accent-primary);">${formatTenantMoney(price)}</div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    async function openPosManualSerialSelectModal(product) {
+      const openSeq = (window._posSerialModalSeq = (window._posSerialModalSeq || 0) + 1);
+      window._manualSerialSelectionContext = { product, serials: [] };
+
       openModal({
         title: `Select Serial Unit: ${escapeHtml(product.name)}`,
         maxWidth: '580px',
         bodyHtml: `
-          <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 10px;">
+          <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 8px;">
             Scan a serial barcode directly or choose an available unit below:
           </div>
-          <div style="display: flex; flex-direction: column; gap: 8px; max-height: 55vh; overflow-y: auto;">
-            ${serials.map((s, idx) => {
-              const price = s.sellingPrice ?? product.retailPrice ?? product.sellingPrice ?? '0.0000';
-              return `
-                <button type="button" class="btn btn-secondary" style="display: flex; justify-content: space-between; align-items: center; text-align: left; padding: 10px 12px; border: 1px solid var(--border-subtle);" onclick="selectManualPosSerialIndex(${idx})">
-                  <div>
-                    <div style="font-weight: 700; color: var(--text-primary); font-family: monospace;">${escapeHtml(s.serialNumber)}</div>
-                    <div style="font-size: 11px; color: var(--text-secondary);">
-                      ${s.internalBarcode ? `Barcode: <strong>${escapeHtml(s.internalBarcode)}</strong>` : 'No label barcode yet'}
-                      ${s.groupCode ? ` &bull; Group: ${escapeHtml(s.groupCode)}` : ''}
-                    </div>
-                  </div>
-                  <div style="font-weight: 700; color: var(--accent-primary);">${formatTenantMoney(price)}</div>
-                </button>
-              `;
-            }).join('')}
+          <input type="text" id="posSerialPickerSearchInput" class="form-input" placeholder="Filter or scan serial number..." style="margin-bottom: 10px;" autocomplete="off" />
+          <div id="posSerialPickerList" style="display: flex; flex-direction: column; gap: 8px; max-height: 55vh; overflow-y: auto;">
+            <div style="padding: 20px; text-align: center; color: var(--text-secondary); font-size: 13px;">Loading available serial numbers...</div>
           </div>
         `,
         footerHtml: `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>`
       });
+
+      const searchInputEl = document.getElementById('posSerialPickerSearchInput');
+      const listEl = document.getElementById('posSerialPickerList');
+      if (listEl) {
+        listEl.addEventListener('click', (e) => {
+          const btn = e.target.closest('button[data-serial-idx]');
+          if (!btn) return;
+          const idx = parseInt(btn.getAttribute('data-serial-idx') || '-1', 10);
+          if (idx >= 0) selectManualPosSerialIndex(idx);
+        });
+      }
+      if (searchInputEl) {
+        setTimeout(() => { try { searchInputEl.focus(); } catch {} }, 0);
+        let searchTimer = null;
+        searchInputEl.addEventListener('input', () => {
+          const val = searchInputEl.value || '';
+          const ctx = window._manualSerialSelectionContext;
+          if (ctx) renderPosSerialPickerList(ctx.serials || [], product, val);
+          clearTimeout(searchTimer);
+          const trimmed = val.trim();
+          if (trimmed.length >= 2) {
+            searchTimer = setTimeout(async () => {
+              if (window._posSerialModalSeq !== openSeq || !document.getElementById('posSerialPickerList')) return;
+              try {
+                const sRes = await apiFetch(`/v1/inventory/serials?warehouseId=${encodeURIComponent(state.warehouseId)}&productId=${encodeURIComponent(product.id)}&status=IN_STOCK&serialNumber=${encodeURIComponent(trimmed)}&limit=50`, { silent: true });
+                if (window._posSerialModalSeq !== openSeq || !document.getElementById('posSerialPickerList')) return;
+                const found = sRes?.data || [];
+                window._manualSerialSelectionContext = { product, serials: found };
+                renderPosSerialPickerList(found, product, trimmed);
+              } catch {}
+            }, 180);
+          }
+        });
+        searchInputEl.addEventListener('keydown', async (e) => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          e.stopPropagation();
+          const trimmed = (searchInputEl.value || '').trim();
+          if (!trimmed) return;
+          clearTimeout(searchTimer);
+          const ctx = window._manualSerialSelectionContext;
+          const lower = trimmed.toLowerCase();
+          let list = ctx?.serials || [];
+          let matchIdx = list.findIndex((s) =>
+            String(s.serialNumber || '').trim().toLowerCase() === lower ||
+            String(s.internalBarcode || '').trim().toLowerCase() === lower
+          );
+          if (matchIdx < 0) {
+            const matchingSubset = list.filter((s) =>
+              String(s.serialNumber || '').toLowerCase().includes(lower) ||
+              String(s.internalBarcode || '').toLowerCase().includes(lower)
+            );
+            if (matchingSubset.length === 1) {
+              matchIdx = list.indexOf(matchingSubset[0]);
+            }
+          }
+          if (matchIdx < 0) {
+            try {
+              const sRes = await apiFetch(`/v1/inventory/serials?warehouseId=${encodeURIComponent(state.warehouseId)}&productId=${encodeURIComponent(product.id)}&status=IN_STOCK&serialNumber=${encodeURIComponent(trimmed)}&limit=50`, { silent: true });
+              if (window._posSerialModalSeq !== openSeq || !document.getElementById('posSerialPickerList')) return;
+              list = sRes?.data || [];
+              window._manualSerialSelectionContext = { product, serials: list };
+              renderPosSerialPickerList(list, product, trimmed);
+              matchIdx = list.findIndex((s) =>
+                String(s.serialNumber || '').trim().toLowerCase() === lower ||
+                String(s.internalBarcode || '').trim().toLowerCase() === lower
+              );
+              if (matchIdx < 0 && list.length === 1) matchIdx = 0;
+            } catch {}
+          }
+          if (matchIdx >= 0) {
+            selectManualPosSerialIndex(matchIdx);
+          } else {
+            playScanChime(false);
+            showToast(`No IN_STOCK serial matching "${trimmed}" for "${product.name}".`, 'warning', { category: 'pos-cart-feedback' });
+          }
+        });
+      }
+
+      let serials = [];
+      let serialRes = null;
+      try {
+        serialRes = await apiFetch(`/v1/inventory/serials?warehouseId=${encodeURIComponent(state.warehouseId)}&productId=${encodeURIComponent(product.id)}&status=IN_STOCK&limit=50`, { silent: true });
+        serials = serialRes?.data || [];
+      } catch {
+        serials = [];
+      }
+      if (window._posSerialModalSeq !== openSeq || !document.getElementById('posSerialPickerList')) return;
+      if (!serials.length) {
+        closeModal();
+        playScanChime(false);
+        showToast(`No IN_STOCK serial units available for "${product.name}" in this warehouse`, 'warning');
+        return;
+      }
+      if (!serialRes?.pageInfo?.hasNextPage && Array.isArray(state.posCachedProducts)) {
+        const cachedProd = state.posCachedProducts.find(x => x.id === product.id);
+        const exactCountStr = String(serials.length);
+        if (cachedProd && parseFloat(cachedProd.availableQuantity || '0') !== serials.length) {
+          cachedProd.availableQuantity = exactCountStr;
+          product.availableQuantity = exactCountStr;
+        }
+      }
+      window._manualSerialSelectionContext = { product, serials };
+      renderPosSerialPickerList(serials, product, searchInputEl ? searchInputEl.value : '');
     }
 
     function selectManualPosSerialIndex(idx) {
@@ -17186,10 +17339,15 @@
       const s = ctx?.serials?.[idx];
       if (!ctx || !s) return;
       const p = ctx.product;
+      const cachedProd = (state.posCachedProducts || []).find(x => x.id === p.id);
+      const productAvail = Math.max(
+        parseFloat(cachedProd?.availableQuantity ?? p.availableQuantity ?? '0') || 0,
+        Array.isArray(ctx.serials) ? ctx.serials.length : 0,
+        1
+      );
       const price = s.sellingPrice ?? p.retailPrice ?? p.sellingPrice ?? '0.0000';
       closeModal();
-      playScanChime(true);
-      addToCart(p.id, p.sku, p.name, price, p.baseUom || 'PCS', p.trackInventory !== false, 1, {
+      const didAdd = addToCart(p.id, p.sku, p.name, price, p.baseUom || 'PCS', p.trackInventory !== false, productAvail, {
         serialId: s.id,
         serialGroupId: s.serialGroupId || null,
         serialNumber: s.serialNumber,
@@ -17198,13 +17356,20 @@
         priceSource: s.sellingPrice != null ? 'SERIAL_GROUP' : 'PRODUCT',
         entrySource: 'MANUAL'
       });
+      playScanChime(Boolean(didAdd));
     }
 
     async function handlePosProductCardClick(productId, cardEl = null) {
       const p = (state.posCachedProducts || []).find(x => x.id === productId);
       if (!p) return;
       const actionSeq = ++posCartActionSeq;
-      const cartGen = posCartGeneration;
+      if (item.serialId) {
+        item.qty = 1;
+        item.normalizedBaseQty = getCartLineBaseQty(item, 1);
+        showToast(`Serial unit "${item.serialNumber || item.name}" is locked at quantity 1.`, 'warning', { category: 'pos-cart-feedback' });
+        renderPosCartPanel();
+        return;
+      }
 
       if (cardEl && cardEl.classList) {
         cardEl.classList.add('pos-card-added-flash');
@@ -17294,7 +17459,7 @@
         const priceUom = escapeHtml(p.priceUom || p.baseUom || 'PCS');
         const isVar = p.productQtyMode === 'VARIABLE';
         return `
-          <div class="pos-product-card" role="button" tabindex="0" onclick="handlePosProductCardClick('${p.id}', this)">
+          <div class="pos-product-card" role="button" tabindex="0" data-product-id="${p.id}">
             <div style="display: flex; gap: 10px; align-items: flex-start; min-width: 0;">
               ${imgUrl ? `
                 <img src="${imgUrl}" alt="${escapeHtml(p.name)}" style="width: 44px; height: 44px; border-radius: 8px; object-fit: cover; border: 1px solid var(--border-subtle); flex-shrink: 0; background: var(--bg-hover);" onerror="this.style.display='none'" />
@@ -17325,9 +17490,29 @@
       }).join('');
     }
 
+    function ensurePosCatalogDelegatedHandlers(container) {
+      if (!container || container.dataset.posCatalogDelegated === '1') return;
+      container.dataset.posCatalogDelegated = '1';
+      container.addEventListener('click', (e) => {
+        const card = e.target.closest('.pos-product-card[data-product-id]');
+        if (!card || !container.contains(card)) return;
+        const pid = card.getAttribute('data-product-id');
+        if (pid) handlePosProductCardClick(pid, card);
+      });
+      container.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const card = e.target.closest('.pos-product-card[data-product-id]');
+        if (!card || !container.contains(card)) return;
+        e.preventDefault();
+        const pid = card.getAttribute('data-product-id');
+        if (pid) handlePosProductCardClick(pid, card);
+      });
+    }
+
     function renderPosProductSections() {
       const container = document.getElementById('posProductSectionsContainer');
       if (!container) return;
+      ensurePosCatalogDelegatedHandlers(container);
 
       if (!state.warehouseId) {
         container.innerHTML = `
@@ -17441,12 +17626,36 @@
         `;
       }
 
-      const renderedProductIds = new Set();
+      // Group products into category buckets in one O(N) pass instead of scanning all products per category
+      const catById = new Map();
+      const catByNameLower = new Map();
+      const bucketByCatId = new Map();
+      for (const cat of categories) {
+        if (!cat) continue;
+        if (cat.id) {
+          catById.set(cat.id, cat);
+          bucketByCatId.set(cat.id, []);
+        }
+        if (cat.name) {
+          catByNameLower.set(cat.name.toLowerCase().trim(), cat);
+        }
+      }
+      const uncategorizedProducts = [];
+      for (const p of products) {
+        let matchedCat = p.categoryId ? catById.get(p.categoryId) : null;
+        if (!matchedCat && p.categoryName) {
+          matchedCat = catByNameLower.get(p.categoryName.toLowerCase().trim()) || null;
+        }
+        if (matchedCat && matchedCat.id) {
+          bucketByCatId.get(matchedCat.id).push(p);
+        } else {
+          uncategorizedProducts.push(p);
+        }
+      }
 
       for (const cat of categories) {
-        const catProducts = products.filter(p => matchesCat(p, cat));
+        const catProducts = cat?.id ? (bucketByCatId.get(cat.id) || []) : [];
         if (catProducts.length > 0) {
-          catProducts.forEach(p => renderedProductIds.add(p.id));
           const catColor = cat.color || '#6366f1';
           const bg = getSoftPastelBg(catColor);
           html += `
@@ -17466,8 +17675,6 @@
         }
       }
 
-      // Check for uncategorized products (only those not matched to any existing category)
-      const uncategorizedProducts = products.filter(p => !renderedProductIds.has(p.id));
       if (uncategorizedProducts.length > 0) {
         html += `
           <div class="pos-category-section" style="background: rgba(148, 163, 184, 0.08);">
@@ -17807,8 +18014,17 @@
               }
               return;
             }
+            const cachedProd = (state.posCachedProducts || []).find(x => x.id === p.id);
+            const resolvedSerialAvail = resolved.availableQuantityTotal ?? resolved.product?.availableQuantity ?? null;
+            if (cachedProd && resolvedSerialAvail != null) {
+              cachedProd.availableQuantity = resolvedSerialAvail;
+            }
+            const serialProductAvail = Math.max(
+              1,
+              parseFloat(resolvedSerialAvail ?? cachedProd?.availableQuantity ?? '1') || 1
+            );
             const unitPrice = resolved.effectiveUnitPrice ?? s.sellingPrice ?? p.sellingPrice ?? '0.0000';
-            const didAdd = addToCart(p.id, p.sku, p.name, unitPrice, p.baseUom || 'PCS', p.trackInventory !== false, 1, {
+            const didAdd = addToCart(p.id, p.sku, p.name, unitPrice, p.baseUom || 'PCS', p.trackInventory !== false, serialProductAvail, {
               serialId: s.id,
               serialGroupId: s.serialGroupId || null,
               serialNumber: s.serialNumber,
@@ -18074,11 +18290,25 @@
       }
 
       try {
-        // 3. Fallback to text query (SKU or name match)
-        const textResults = await apiFetch(`/v1/pos/products/search?warehouseId=${encodeURIComponent(state.warehouseId)}&q=${encodeURIComponent(cleanCode)}&limit=1`, { silent: true }).catch(() => []);
+        // 3. Fallback ONLY for exact case-insensitive SKU or barcode match (never auto-add partial/substring text matches)
+        const textResults = await apiFetch(`/v1/pos/products/search?warehouseId=${encodeURIComponent(state.warehouseId)}&q=${encodeURIComponent(cleanCode)}&limit=10`, { silent: true }).catch(() => []);
         if (cartGen !== posCartGeneration) return;
-        if (textResults && textResults.length > 0) {
-          const p = textResults[0];
+        const exactMatches = Array.isArray(textResults)
+          ? textResults.filter((cand) => {
+              if (!cand) return false;
+              if (cand.sku && String(cand.sku).trim().toLowerCase() === lowerCode) return true;
+              if (cand.primaryBarcode && String(cand.primaryBarcode).trim().toLowerCase() === lowerCode) return true;
+              if (Array.isArray(cand.barcodes) && cand.barcodes.some((b) => String(typeof b === 'string' ? b : b?.barcode || '').trim().toLowerCase() === lowerCode)) return true;
+              return false;
+            })
+          : [];
+        if (exactMatches.length > 1) {
+          playScanChime(false);
+          showToast(`Ambiguous barcode/SKU "${cleanCode}" matched ${exactMatches.length} products — select manually`, 'warning');
+          return;
+        }
+        const p = exactMatches.length === 1 ? exactMatches[0] : null;
+        if (p) {
           if (state.posProductsMap) {
             state.posProductsMap.set(lowerCode, p);
             if (p.id) state.posProductsMap.set(p.id, p);
@@ -19928,6 +20158,8 @@
       }
 
       if (e.key && e.key.length === 1) {
+        const chCode = e.key.charCodeAt(0);
+        if (chCode < 32 || chCode === 127) return;
         if (!hardwareBarcodeBuffer) {
           hardwareBurstStartTime = now;
         }
@@ -20168,8 +20400,17 @@
       }
     }
 
-    async function refreshPosScannerDevices(rerenderModal = true) {
+    let _inFlightDesktopDiscoveryPromise = null;
+    let _lastDesktopDiscoveryMs = 0;
+    async function refreshPosScannerDevices(rerenderModal = true, forceRefresh = false) {
+      if (!rerenderModal && !forceRefresh && _inFlightDesktopDiscoveryPromise) {
+        return _inFlightDesktopDiscoveryPromise;
+      }
       const caps = getPosScannerPlatformCapabilities();
+      if (caps.isDesktop && !forceRefresh && !rerenderModal && _lastDesktopDiscoveryMs > 0 && (Date.now() - _lastDesktopDiscoveryMs) < 15000) {
+        refreshPosScannerHeaderBadge();
+        return posScannerManagerState.desktopDevices;
+      }
       posScannerManagerState.isDiscovering = true;
       posScannerManagerState.lastDiscoveryError = null;
       if (rerenderModal && document.getElementById('posScannerDeviceModalBody')) {
@@ -20189,7 +20430,12 @@
         }
 
         if (caps.isDesktop && window.NexStockOfflineClient && typeof window.NexStockOfflineClient.discoverDesktopScanners === 'function') {
-          const res = await window.NexStockOfflineClient.discoverDesktopScanners();
+          if (!_inFlightDesktopDiscoveryPromise || forceRefresh) {
+            _inFlightDesktopDiscoveryPromise = window.NexStockOfflineClient.discoverDesktopScanners()
+              .finally(() => { _inFlightDesktopDiscoveryPromise = null; });
+          }
+          const res = await _inFlightDesktopDiscoveryPromise;
+          _lastDesktopDiscoveryMs = Date.now();
           const devs = Array.isArray(res?.devices) ? res.devices : [];
           posScannerManagerState.desktopDevices = devs;
 
@@ -21351,6 +21597,11 @@
         return;
       }
 
+      if (item.serialId && delta > 0) {
+        showToast(`Serial unit "${item.serialNumber || item.name}" is always quantity 1. Scan or pick another serial number to add another unit.`, 'warning', { category: 'pos-cart-feedback' });
+        return;
+      }
+
       const nextQty = isDecimalUom(item.uomCode) ? Math.round((item.qty + delta) * 1000000) / 1000000 : item.qty + delta;
       if (delta > 0 && item.trackInventory) {
         const otherUsed = item.batchId
@@ -21391,6 +21642,13 @@
       const item = state.cart[index];
       if (!item) return;
       const cartGen = posCartGeneration;
+      if (item.serialId) {
+        item.qty = 1;
+        item.normalizedBaseQty = getCartLineBaseQty(item, 1);
+        showToast(`Serial unit "${item.serialNumber || item.name}" is locked at quantity 1.`, 'warning', { category: 'pos-cart-feedback' });
+        renderPosCartPanel();
+        return;
+      }
       const isDec = isDecimalUom(item.uomCode) || item.productQtyMode === 'VARIABLE';
       let val = isDec ? Math.round(parseFloat(rawVal) * 1000000) / 1000000 : parseInt(rawVal, 10);
       if (isNaN(val) || val <= 0) val = isDec ? 0.001 : 1;
@@ -21535,13 +21793,17 @@
         item.normalizedBaseQty = convertedBase;
 
         const avail = parseFloat(item.availableQuantity ?? prod?.availableQuantity ?? '0') || 0;
+        const prodAvail = parseFloat(prod?.availableQuantity ?? '0') || 0;
         if (item.batchId) {
           const prev = batchGroups.get(item.batchId) || { qty: 0, avail, baseUom, label: `${item.name} (Batch ${item.batchNumber || ''})` };
           prev.qty += convertedBase;
+          prev.avail = Math.max(prev.avail, avail);
           batchGroups.set(item.batchId, prev);
         } else {
-          const prev = productGroups.get(item.productId) || { qty: 0, avail, baseUom, label: item.name };
+          const effectiveAvail = item.serialId ? Math.max(avail, prodAvail) : avail;
+          const prev = productGroups.get(item.productId) || { qty: 0, avail: effectiveAvail, baseUom, label: item.name };
           prev.qty += convertedBase;
+          prev.avail = Math.max(prev.avail, effectiveAvail);
           productGroups.set(item.productId, prev);
         }
       }
@@ -31530,10 +31792,10 @@
           height: spec.bcHeight,
           barWidth: spec.bcBarW,
           fontSize: spec.bcFont,
-          quietZone: 8,
+          quietZoneModules: 12,
           svgStyle: opts.forPrint
             ? `width:100%; max-width:${spec.svgMaxW}; height:${spec.svgH}; max-height:${spec.svgH}; display:block; margin:0 auto;`
-            : `width:100%; max-width:220px; height:42px; display:block; margin:0 auto;`
+            : `width:100%; max-width:100%; height:auto; display:block; margin:0 auto;`
         });
         const serialMeta = `S/N: <strong>${escapeHtml(serialItem.serialNumber)}</strong>`;
         const sellPrice = serialItem.sellingPrice ?? group.sellingPrice;
@@ -32065,6 +32327,9 @@
 
           const shouldAutoPrint = Boolean(document.getElementById('regSerialAutoPrint')?.checked);
           showToast(`Registered ${serialNumbers.length} serials with unique NB-S barcodes`, 'success');
+          if (typeof invalidateProductCatalogCaches === 'function') {
+            invalidateProductCatalogCaches('updated', { id: payload.productId });
+          }
           closeModal();
           await renderSerialsView();
           if (shouldAutoPrint && Array.isArray(createdSerials) && createdSerials[0]?.serialGroupId) {
@@ -32121,6 +32386,9 @@
           });
 
           showToast(`Serial "${serialNumber}" updated to ${payload.toStatus}`, 'success');
+          if (typeof invalidateProductCatalogCaches === 'function') {
+            invalidateProductCatalogCaches('updated');
+          }
           closeModal();
           await renderSerialsView();
         } catch (err) {

@@ -32,6 +32,30 @@ export async function appendAuditLog(
   return id;
 }
 
+export async function appendAuditLogBatch(
+  trx: TenantTransaction,
+  inputs: ReadonlyArray<AppendAuditLogInput>,
+): Promise<string[]> {
+  if (inputs.length === 0) return [];
+  if (inputs.length === 1) {
+    return [await appendAuditLog(trx, inputs[0]!)];
+  }
+  const { tenantId, userId, traceId } = trx.tenantContext;
+  const rows = inputs.map((input) => ({
+    id: generateUuidV7(),
+    tenant_id: tenantId,
+    actor_user_id: userId,
+    action: input.action,
+    resource_type: input.resourceType,
+    resource_id: input.resourceId,
+    metadata_json: JSON.stringify(input.metadata ?? {}),
+    trace_id: traceId,
+  }));
+
+  await trx.insertInto('audit_logs').values(rows).execute();
+  return rows.map((r) => r.id);
+}
+
 export interface EnqueueOutboxEventInput {
   readonly aggregateType: string;
   readonly aggregateId: string;
@@ -61,4 +85,28 @@ export async function enqueueOutboxEvent(
     .execute();
 
   return id;
+}
+
+export async function enqueueOutboxEventBatch(
+  trx: TenantTransaction,
+  inputs: ReadonlyArray<EnqueueOutboxEventInput>,
+): Promise<string[]> {
+  if (inputs.length === 0) return [];
+  if (inputs.length === 1) {
+    return [await enqueueOutboxEvent(trx, inputs[0]!)];
+  }
+  const { tenantId } = trx.tenantContext;
+  const rows = inputs.map((input) => ({
+    id: generateUuidV7(),
+    tenant_id: tenantId,
+    aggregate_type: input.aggregateType,
+    aggregate_id: input.aggregateId,
+    event_type: input.eventType,
+    payload_json: JSON.stringify(input.payload),
+    status: 'PENDING' as const,
+    processed_at: null,
+  }));
+
+  await trx.insertInto('outbox_events').values(rows).execute();
+  return rows.map((r) => r.id);
 }

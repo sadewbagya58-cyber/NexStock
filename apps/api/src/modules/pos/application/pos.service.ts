@@ -39,12 +39,18 @@ import {
   assertAuthorized,
   resolveMemberAuthorizationContext,
 } from '../../iam/index.js';
-import { postStockMovement } from '../../inv/index.js';
+import {
+  type DeferredStockMovementBatch,
+  type PreloadedSerialSnapshot,
+  postStockMovement,
+} from '../../inv/index.js';
 import {
   AppError,
   type TenantTransactionContext,
   appendAuditLog,
+  appendAuditLogBatch,
   enqueueOutboxEvent,
+  enqueueOutboxEventBatch,
   generateUuidV7,
   realtimeEventHub,
 } from '../../shared/index.js';
@@ -1432,14 +1438,38 @@ export async function searchPosProducts(
   const limit = Math.min(Math.max(Number(query.limit ?? 25), 1), 100);
 
   let targetBranchId = query.branchId ?? null;
+  const [whRow, tenantRow] = await Promise.all([
+    targetBranchId
+      ? Promise.resolve(null)
+      : trx.db
+          .selectFrom('warehouses')
+          .select(['branch_id'])
+          .where('tenant_id', '=', trx.tenantId)
+          .where('id', '=', query.warehouseId)
+          .executeTakeFirst(),
+    trx.db
+      .selectFrom('tenants')
+      .select(['base_currency'])
+      .where('id', '=', trx.tenantId)
+      .executeTakeFirst(),
+  ]);
   if (!targetBranchId) {
-    const wh = await trx.db
-      .selectFrom('warehouses')
-      .select(['branch_id'])
+    targetBranchId = whRow?.branch_id ?? null;
+  }
+  const baseCurrency = tenantRow?.base_currency || 'USD';
+
+  let branchCreatedAt: Date | string | null = null;
+  if (targetBranchId) {
+    const branchRow = await trx.db
+      .selectFrom('branches')
+      .select(['id', 'created_at'])
       .where('tenant_id', '=', trx.tenantId)
-      .where('id', '=', query.warehouseId)
+      .where('id', '=', targetBranchId)
       .executeTakeFirst();
-    targetBranchId = wh?.branch_id ?? null;
+    if (!branchRow) {
+      return [];
+    }
+    branchCreatedAt = branchRow.created_at;
   }
 
   let dbQuery = trx.db
@@ -1485,6 +1515,36 @@ export async function searchPosProducts(
     .where('products.tenant_id', '=', trx.tenantId)
     .where('products.status', '=', 'ACTIVE');
 
+  if (targetBranchId && branchCreatedAt !== null) {
+    const resolvedBranchCreatedAt = branchCreatedAt;
+    dbQuery = dbQuery.where((eb) =>
+      eb.or([
+        eb.exists(
+          eb
+            .selectFrom('product_branch_assignments as pba_target')
+            .select(['pba_target.id'])
+            .where('pba_target.tenant_id', '=', trx.tenantId)
+            .whereRef('pba_target.product_id', '=', 'products.id')
+            .where('pba_target.branch_id', '=', targetBranchId)
+            .where('pba_target.status', '=', 'ACTIVE'),
+        ),
+        eb.and([
+          eb('products.origin_branch_id', 'is', null),
+          eb('products.created_at', '>=', resolvedBranchCreatedAt),
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom('product_branch_assignments as pba_any')
+                .select(['pba_any.id'])
+                .where('pba_any.tenant_id', '=', trx.tenantId)
+                .whereRef('pba_any.product_id', '=', 'products.id'),
+            ),
+          ),
+        ]),
+      ]),
+    );
+  }
+
   if (query.categoryId) {
     dbQuery = dbQuery.where('products.category_id', '=', query.categoryId);
   }
@@ -1508,8 +1568,9 @@ export async function searchPosProducts(
         .execute(),
       trx.db
         .selectFrom('inventory_serials')
-        .select(['product_id', 'branch_id'])
+        .select(['product_id', 'branch_id', 'warehouse_id'])
         .where('tenant_id', '=', trx.tenantId)
+        .where('warehouse_id', '=', query.warehouseId)
         .where((eb) =>
           eb.or([
             eb('serial_number', '=', trimmedBarcode.toUpperCase()),
@@ -1544,91 +1605,48 @@ export async function searchPosProducts(
     }
   } else if (query.q) {
     const trimmedQ = query.q.trim();
-    const matchedBarcodeProductIds = await trx.db
-      .selectFrom('product_barcodes')
-      .select(['product_id', 'branch_id'])
-      .where('tenant_id', '=', trx.tenantId)
-      .where('barcode', 'ilike', `%${trimmedQ}%`)
-      .where('is_active', '=', true)
-      .execute();
-
-    const matchedIds = matchedBarcodeProductIds
-      .filter((b) => !targetBranchId || b.branch_id === null || b.branch_id === targetBranchId)
-      .map((b) => b.product_id);
-
-    dbQuery = dbQuery.where((eb) => {
-      const conditions = [
+    dbQuery = dbQuery.where((eb) =>
+      eb.or([
         eb('products.sku', 'ilike', `%${trimmedQ}%`),
         eb('products.name', 'ilike', `%${trimmedQ}%`),
-      ];
-      if (matchedIds.length > 0) {
-        conditions.push(eb('products.id', 'in', matchedIds));
-      }
-      return eb.or(conditions);
-    });
+        eb.exists(
+          eb
+            .selectFrom('product_barcodes as pb_q')
+            .select(['pb_q.id'])
+            .where('pb_q.tenant_id', '=', trx.tenantId)
+            .whereRef('pb_q.product_id', '=', 'products.id')
+            .where('pb_q.barcode', 'ilike', `%${trimmedQ}%`)
+            .where('pb_q.is_active', '=', true)
+            .$if(Boolean(targetBranchId), (qb) =>
+              qb.where((subEb) =>
+                subEb.or([
+                  subEb('pb_q.branch_id', 'is', null),
+                  subEb('pb_q.branch_id', '=', targetBranchId!),
+                ]),
+              ),
+            ),
+        ),
+      ]),
+    );
   }
 
-  let rows = await dbQuery
+  const rows = await dbQuery
     .orderBy('products.name', 'asc')
-    .$if(!targetBranchId, (qb) => qb.limit(limit))
+    .limit(limit)
     .execute();
-
-  if (targetBranchId && rows.length > 0) {
-    const [branchRow, pbaRows] = await Promise.all([
-      trx.db
-        .selectFrom('branches')
-        .select(['id', 'created_at'])
-        .where('tenant_id', '=', trx.tenantId)
-        .where('id', '=', targetBranchId)
-        .executeTakeFirst(),
-      trx.db
-        .selectFrom('product_branch_assignments')
-        .select(['product_id', 'branch_id', 'status'])
-        .where('tenant_id', '=', trx.tenantId)
-        .where(
-          'product_id',
-          'in',
-          rows.map((r) => r.product_id),
-        )
-        .execute(),
-    ]);
-    if (!branchRow) {
-      return [];
-    }
-    const branchCreatedAtMs = new Date(branchRow.created_at).getTime();
-    const pbaByProduct = new Map<string, Array<{ branch_id: string; status: string }>>();
-    for (const a of pbaRows) {
-      const list = pbaByProduct.get(a.product_id) ?? [];
-      list.push(a);
-      pbaByProduct.set(a.product_id, list);
-    }
-
-    rows = rows
-      .filter((r) => {
-        const assigns = pbaByProduct.get(r.product_id) ?? [];
-        const match = assigns.find((a) => a.branch_id === targetBranchId);
-        if (match) return match.status === 'ACTIVE';
-        if (r.origin_branch_id !== null || assigns.length > 0) return false;
-        return new Date(r.product_created_at).getTime() >= branchCreatedAtMs;
-      })
-      .slice(0, limit);
-  }
 
   if (rows.length === 0) {
     return [];
   }
 
-  const tenant = await trx.db
-    .selectFrom('tenants')
-    .select(['base_currency'])
-    .where('id', '=', trx.tenantId)
-    .executeTakeFirst();
-  const baseCurrency = tenant?.base_currency || 'USD';
-
   const productIds = rows.map((r) => r.product_id);
 
+  const serialProductIds = rows
+    .filter((r) => Boolean(r.track_inventory) && r.tracking_mode === 'SERIAL')
+    .map((r) => r.product_id);
+
   const todayStr = new Date().toISOString().slice(0, 10);
-  const [barcodes, unitConvRows, branchPriceRows] = await Promise.all([
+  const [barcodes, unitConvRows, branchPriceRows, inStockSerialRows] = await Promise.all([
     trx.db
       .selectFrom('product_barcodes')
       .select([
@@ -1662,7 +1680,28 @@ export async function searchPosProducts(
           .where('is_active', '=', true)
           .execute()
       : Promise.resolve([]),
+    serialProductIds.length > 0
+      ? trx.db
+          .selectFrom('inventory_serials')
+          .select([
+            'product_id',
+            sql<string>`COUNT(*)::text`.as('in_stock_count'),
+          ])
+          .where('tenant_id', '=', trx.tenantId)
+          .where('warehouse_id', '=', query.warehouseId)
+          .where('product_id', 'in', serialProductIds)
+          .where('status', '=', 'IN_STOCK')
+          .groupBy('product_id')
+          .execute()
+      : Promise.resolve([]),
   ]);
+
+  const inStockSerialCountByProduct = new Map<string, string>(
+    inStockSerialRows.map((sr) => [
+      sr.product_id,
+      Quantity.fromDecimalString(String(sr.in_stock_count ?? '0')).toDecimalString(),
+    ]),
+  );
 
   const branchPriceByProduct = new Map<string, string>();
   for (const bp of branchPriceRows) {
@@ -1723,7 +1762,9 @@ export async function searchPosProducts(
 
   return rows.map((r) => {
     let availableQtyStr = '0.000000';
-    if (r.track_inventory && r.qty_on_hand) {
+    if (r.track_inventory && r.tracking_mode === 'SERIAL') {
+      availableQtyStr = inStockSerialCountByProduct.get(r.product_id) ?? '0.000000';
+    } else if (r.track_inventory && r.qty_on_hand) {
       const onHand = Quantity.fromDecimalString(r.qty_on_hand);
       const reserved = Quantity.fromDecimalString(r.qty_reserved ?? '0.000000');
       availableQtyStr = onHand.subtract(reserved).toDecimalString();
@@ -2071,6 +2112,7 @@ export async function checkoutSale(
   trx._trxCache?.set(`baseCurrency:${trx.tenantId}`, currencyCode);
   const preloadedBalanceByProdId = new Map(cartBalances.map((b) => [b.product_id, b]));
   const preloadedBatchById = new Map(cartBatches.map((b) => [b.id, b]));
+  const preloadedSerialById = new Map<string, PreloadedSerialSnapshot>();
   const preloadedBatchesByProdWh = new Map<string, typeof cartBatches>();
   const remainingBatchAvailOverlay = new Map<string, Quantity>();
   for (const b of cartBatches) {
@@ -2456,21 +2498,7 @@ export async function checkoutSale(
           detail: `Serial-tracked product "${product.sku}" must be sold 1 unit per line (requested ${normalizedBaseQty.toDecimalString()}).`,
         });
       }
-      let sRow:
-        | {
-            id: string;
-            product_id: string;
-            warehouse_id: string;
-            branch_id: string;
-            status: string;
-            serial_number: string;
-            internal_barcode: string | null;
-            serial_group_id: string | null;
-            unit_cost: string;
-            selling_price: string | null;
-            currency_code: string;
-          }
-        | undefined;
+      let sRow: PreloadedSerialSnapshot | undefined;
 
       if (serialId) {
         sRow = await trx.db
@@ -2487,6 +2515,7 @@ export async function checkoutSale(
             'unit_cost',
             'selling_price',
             'currency_code',
+            'sold_at',
           ])
           .where('tenant_id', '=', trx.tenantId)
           .where('id', '=', serialId)
@@ -2509,6 +2538,7 @@ export async function checkoutSale(
             'unit_cost',
             'selling_price',
             'currency_code',
+            'sold_at',
           ])
           .where('tenant_id', '=', trx.tenantId)
           .where((eb) =>
@@ -2535,6 +2565,7 @@ export async function checkoutSale(
             'unit_cost',
             'selling_price',
             'currency_code',
+            'sold_at',
           ])
           .where('tenant_id', '=', trx.tenantId)
           .where('product_id', '=', product.id)
@@ -2558,6 +2589,7 @@ export async function checkoutSale(
           detail: `Serial "${lineItem.scannedBarcode ?? lineItem.serialNumber ?? serialId}" not found for product "${product.sku}".`,
         });
       }
+      preloadedSerialById.set(sRow.id, sRow);
 
       if (sRow.product_id !== product.id) {
         throw new AppError({
@@ -3676,12 +3708,20 @@ export async function checkoutSale(
     });
   }
 
-  // 5. ATOMIC INVENTORY DEDUCTIONS (with preloaded & locked rows to minimize DB round-trips)
+  // 5. ATOMIC INVENTORY DEDUCTIONS (with preloaded & locked rows + batched ledger/balance writes to minimize DB round-trips)
   const balanceAfterByProduct = new Map<string, string>();
   const batchAvailableAfterByBatch = new Map<string, string>();
   const missingIntakeLotIds = new Set<string>();
   const batchIdsToRefresh = new Set<string>();
   const soldSerialIds: string[] = [];
+  const deferredStockBatch: DeferredStockMovementBatch = {
+    ledgerRows: [],
+    balanceInserts: new Map(),
+    balanceUpdates: new Map(),
+    batchUpdates: new Map(),
+    auditEntries: [],
+    outboxEvents: [],
+  };
 
   for (const line of processedLines) {
     if (line.trackInventory) {
@@ -3702,6 +3742,7 @@ export async function checkoutSale(
         : [pRow.base_uom];
       const preloadedBal = preloadedBalanceByProdId.get(line.productId);
       const preloadedBatch = line.batchId ? preloadedBatchById.get(line.batchId) ?? null : null;
+      const preloadedSerial = line.serialId ? preloadedSerialById.get(line.serialId) ?? null : null;
       const preloadedExplicitLot = line.stockIntakeLotId
         ? preloadedIntakeLotById.get(line.stockIntakeLotId) ?? null
         : null;
@@ -3740,8 +3781,13 @@ export async function checkoutSale(
             skipBalanceLock: Boolean(preloadedBal),
             existingBalance: preloadedBal ?? null,
             preloadedBatchRow: preloadedBatch,
+            preloadedSerialRow: preloadedSerial,
             preloadedExplicitIntakeLot: preloadedExplicitLot,
             preloadedActiveIntakeLots: preloadedActiveLots,
+            deferredBatch: deferredStockBatch,
+            onBalanceCreated: (newBalRow) => {
+              preloadedBalanceByProdId.set(line.productId, newBalRow);
+            },
             warehouseMeta: {
               warehouseId: register.warehouse_id,
               branchId: register.branch_id,
@@ -3804,6 +3850,85 @@ export async function checkoutSale(
         soldSerialIds.push(line.serialId);
       }
     }
+  }
+
+  // Flush batched immutable ledger entries FIRST so `inventory_balances_ledger_integrity_trg` succeeds
+  if (deferredStockBatch.ledgerRows.length > 0) {
+    await trx.db
+      .insertInto('stock_ledger_entries')
+      .values(deferredStockBatch.ledgerRows)
+      .execute();
+  }
+  if (deferredStockBatch.balanceInserts.size > 0) {
+    await trx.db
+      .insertInto('inventory_balances')
+      .values([...deferredStockBatch.balanceInserts.values()])
+      .execute();
+  }
+
+  const flushInventoryUpdates: Promise<unknown>[] = [];
+  if (deferredStockBatch.balanceUpdates.size === 1) {
+    const bu = [...deferredStockBatch.balanceUpdates.values()][0]!;
+    flushInventoryUpdates.push(
+      trx.db
+        .updateTable('inventory_balances')
+        .set({
+          qty_on_hand: bu.qty_on_hand,
+          moving_avg_cost: bu.moving_avg_cost,
+          total_inventory_value: bu.total_inventory_value,
+          last_ledger_entry_id: bu.last_ledger_entry_id,
+          last_movement_at: bu.last_movement_at,
+          sync_version: bu.sync_version,
+          updated_at: bu.updated_at,
+        })
+        .where('tenant_id', '=', trx.tenantId)
+        .where('id', '=', bu.id)
+        .execute(),
+    );
+  } else if (deferredStockBatch.balanceUpdates.size > 1) {
+    const valuesSql = sql.join(
+      [...deferredStockBatch.balanceUpdates.values()].map(
+        (bu) =>
+          sql`(${bu.id}::uuid, ${bu.qty_on_hand}::numeric(18, 6), ${bu.moving_avg_cost}::numeric(19, 4), ${bu.total_inventory_value}::numeric(19, 4), ${bu.last_ledger_entry_id}::uuid, ${bu.last_movement_at.toISOString()}::timestamptz, ${bu.sync_version}::bigint, ${bu.updated_at.toISOString()}::timestamptz)`,
+      ),
+    );
+    flushInventoryUpdates.push(
+      sql`UPDATE inventory_balances AS b SET qty_on_hand = v.qty_on_hand, moving_avg_cost = v.moving_avg_cost, total_inventory_value = v.total_inventory_value, last_ledger_entry_id = v.last_ledger_entry_id, last_movement_at = v.last_movement_at, sync_version = v.sync_version, updated_at = v.updated_at FROM (VALUES ${valuesSql}) AS v(id, qty_on_hand, moving_avg_cost, total_inventory_value, last_ledger_entry_id, last_movement_at, sync_version, updated_at) WHERE b.tenant_id = ${trx.tenantId}::uuid AND b.id = v.id`.execute(
+        trx.db,
+      ),
+    );
+  }
+
+  if (deferredStockBatch.batchUpdates.size === 1) {
+    const btu = [...deferredStockBatch.batchUpdates.values()][0]!;
+    flushInventoryUpdates.push(
+      trx.db
+        .updateTable('inventory_batches')
+        .set({
+          current_quantity: btu.current_quantity,
+          status: btu.status,
+          updated_at: btu.updated_at,
+        })
+        .where('tenant_id', '=', trx.tenantId)
+        .where('id', '=', btu.id)
+        .execute(),
+    );
+  } else if (deferredStockBatch.batchUpdates.size > 1) {
+    const batchValuesSql = sql.join(
+      [...deferredStockBatch.batchUpdates.values()].map(
+        (btu) =>
+          sql`(${btu.id}::uuid, ${btu.current_quantity}::numeric(18, 6), ${btu.status}::text, ${btu.updated_at.toISOString()}::timestamptz)`,
+      ),
+    );
+    flushInventoryUpdates.push(
+      sql`UPDATE inventory_batches AS b SET current_quantity = v.current_quantity, status = v.status, updated_at = v.updated_at FROM (VALUES ${batchValuesSql}) AS v(id, current_quantity, status, updated_at) WHERE b.tenant_id = ${trx.tenantId}::uuid AND b.id = v.id`.execute(
+        trx.db,
+      ),
+    );
+  }
+
+  if (flushInventoryUpdates.length > 0) {
+    await Promise.all(flushInventoryUpdates);
   }
 
   if (missingIntakeLotIds.size > 0 || batchIdsToRefresh.size > 0 || soldSerialIds.length > 0) {
@@ -4130,29 +4255,31 @@ export async function checkoutSale(
     });
   }
 
-  // 9. AUDIT LOG & OUTBOX EVENT (concurrently)
+  // 9. AUDIT LOG & OUTBOX EVENT (batched concurrently)
+  deferredStockBatch.auditEntries.push({
+    action: 'pos:sale:create',
+    resourceType: 'sales_invoices',
+    resourceId: saleId,
+    metadata: {
+      invoiceNumber,
+      grandTotal: grandTotalMoney.toDecimalString(),
+      lineCount: processedLines.length,
+    },
+  });
+  deferredStockBatch.outboxEvents.push({
+    eventType: 'PosSaleCompletedEvent',
+    aggregateType: 'sales_invoices',
+    aggregateId: saleId,
+    payload: {
+      invoiceId: saleId,
+      invoiceNumber,
+      grandTotal: grandTotalMoney.toDecimalString(),
+      cashierUserId: trx.userId,
+    },
+  });
   await Promise.all([
-    appendAuditLog(trx, {
-      action: 'pos:sale:create',
-      resourceType: 'sales_invoices',
-      resourceId: saleId,
-      metadata: {
-        invoiceNumber,
-        grandTotal: grandTotalMoney.toDecimalString(),
-        lineCount: processedLines.length,
-      },
-    }),
-    enqueueOutboxEvent(trx, {
-      eventType: 'PosSaleCompletedEvent',
-      aggregateType: 'sales_invoices',
-      aggregateId: saleId,
-      payload: {
-        invoiceId: saleId,
-        invoiceNumber,
-        grandTotal: grandTotalMoney.toDecimalString(),
-        cashierUserId: trx.userId,
-      },
-    }),
+    appendAuditLogBatch(trx, deferredStockBatch.auditEntries),
+    enqueueOutboxEventBatch(trx, deferredStockBatch.outboxEvents),
   ]);
   const branchContactMap = prefetchedBranchContactMap;
 

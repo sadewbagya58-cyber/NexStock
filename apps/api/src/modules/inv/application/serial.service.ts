@@ -718,7 +718,6 @@ export async function listSerials(
   });
 
   const limit = Math.min(Math.max(Number(query.limit ?? 50), 1), 100);
-  const baseCurrency = await getTenantBaseCurrency(trx);
 
   let dbQuery = trx.db
     .selectFrom('inventory_serials')
@@ -759,17 +758,25 @@ export async function listSerials(
   }
   if (query.serialNumber) {
     const s = `%${query.serialNumber.trim().toUpperCase()}%`;
-    dbQuery = dbQuery.where('serial_number', 'like', s);
+    dbQuery = dbQuery.where((eb) =>
+      eb.or([
+        eb('serial_number', 'like', s),
+        eb(sql<string>`UPPER(COALESCE(internal_barcode, ''))`, 'like', s),
+      ]),
+    );
   }
   if (query.cursor) {
     dbQuery = dbQuery.where('id', '<', query.cursor);
   }
 
-  const rows = await dbQuery
-    .orderBy('created_at', 'desc')
-    .orderBy('id', 'desc')
-    .limit(limit + 1)
-    .execute();
+  const [baseCurrency, rows] = await Promise.all([
+    getTenantBaseCurrency(trx),
+    dbQuery
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(limit + 1)
+      .execute(),
+  ]);
 
   const hasNextPage = rows.length > limit;
   const items = hasNextPage ? rows.slice(0, limit) : rows;
