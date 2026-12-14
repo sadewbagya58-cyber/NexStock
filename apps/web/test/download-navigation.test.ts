@@ -68,10 +68,18 @@ describe('@nexstock/web — Official Desktop Download Navigation & /download Pag
     expect(makeLocationSandbox('/')).toBeNull();
   });
 
-  it('renders NexStock Desktop for Windows 10/11 64-bit with a verified Preparing Download state and no fabricated GitHub Release URL', () => {
-    // Ensure no hardcoded fake GitHub release download URL exists anywhere in index.html
-    expect(html).not.toMatch(/https:\/\/github\.com\/[^\s"'`]+\/releases\/download\//i);
-    expect(html).toContain('installerUrl: null');
+  it('renders NexStock Desktop v0.1.0 Unsigned Beta with verified GitHub Pre-release URL, SHA-256, copy control, and prominent unsigned warning', () => {
+    const expectedInstallerUrl =
+      'https://github.com/sadewbagya58-cyber/NexStock/releases/download/v0.1.0-beta.1/NexStock_0.1.0_x64-setup.exe';
+    const expectedReleaseUrl =
+      'https://github.com/sadewbagya58-cyber/NexStock/releases/tag/v0.1.0-beta.1';
+    const expectedSha256 =
+      'E68AE51236994D34DECD46E5169777C6D921C973F7B2F612E6B960EB962F75BD';
+
+    expect(html).toContain(expectedInstallerUrl);
+    expect(html).toContain(expectedReleaseUrl);
+    expect(html).toContain(expectedSha256);
+    expect(html).not.toContain('Verified Release Ready');
 
     const dlStart = html.indexOf('const NEXSTOCK_DESKTOP_RELEASE = {');
     const dlEnd = html.indexOf('function renderLoginView()', dlStart);
@@ -80,11 +88,20 @@ describe('@nexstock/web — Official Desktop Download Navigation & /download Pag
     const dlSlice = html.slice(dlStart, dlEnd);
 
     const mainContainer = { innerHTML: '' };
+    let copiedText = '';
     const sandbox: Record<string, unknown> & {
       renderDownloadView?: () => void;
+      copyDesktopSha256?: () => void;
     } = {
       document: {
         getElementById: (id: string) => (id === 'mainContainer' ? mainContainer : null),
+      },
+      navigator: {
+        clipboard: {
+          writeText: async (text: string) => {
+            copiedText = text;
+          },
+        },
       },
       state: { token: '', tenantId: '' },
       escapeHtml: (v: unknown) => String(v ?? ''),
@@ -92,14 +109,21 @@ describe('@nexstock/web — Official Desktop Download Navigation & /download Pag
     vm.runInNewContext(dlSlice, sandbox);
     sandbox.renderDownloadView?.();
 
+    expect(mainContainer.innerHTML).toContain('NexStock Desktop v0.1.0');
     expect(mainContainer.innerHTML).toContain('Windows 10 / 11 (64-bit)');
-    expect(mainContainer.innerHTML).toContain('Windows 10 &amp; 11');
-    expect(mainContainer.innerHTML).toContain('Preparing Download');
-    expect(mainContainer.innerHTML).toContain('Coming Soon');
-    expect(mainContainer.innerHTML).toContain('disabled aria-disabled="true"');
+    expect(mainContainer.innerHTML).toContain('5.19 MB (5,436,860 bytes)');
+    expect(mainContainer.innerHTML).toContain('NOT SIGNED / UNVERIFIED');
+    expect(mainContainer.innerHTML).toContain('<strong>UNSIGNED BETA:</strong> This installer is not digitally signed.');
+    expect(mainContainer.innerHTML).toContain('Only download from official NexStock sources and verify the SHA-256 checksum.');
+    expect(mainContainer.innerHTML).toContain(`href="${expectedInstallerUrl}"`);
+    expect(mainContainer.innerHTML).toContain(`href="${expectedReleaseUrl}"`);
+    expect(mainContainer.innerHTML).toContain(expectedSha256);
+    expect(mainContainer.innerHTML).toContain('onclick="copyDesktopSha256()"');
     expect(mainContainer.innerHTML).toContain('Embedded Local SQLite');
     expect(mainContainer.innerHTML).toContain('Windows DPAPI Security');
-    expect(mainContainer.innerHTML).not.toMatch(/href="https:\/\/github\.com\/[^"]+\/releases/i);
+
+    sandbox.copyDesktopSha256?.();
+    expect(copiedText).toBe(expectedSha256);
   });
 
   it('keeps Download button styled for light/dark themes and responsive desktop/mobile viewports', () => {

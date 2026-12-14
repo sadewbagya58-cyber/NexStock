@@ -3208,6 +3208,31 @@
       cursor: not-allowed;
     }
 
+    .download-sha-box {
+      background: var(--bg-primary);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .download-sha-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      word-break: break-all;
+      line-height: 1.45;
+      flex: 1 1 240px;
+      min-width: 0;
+      user-select: all;
+    }
+
     .download-specs-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -9658,44 +9683,110 @@
       `;
     }
 
-    // Verified against GitHub repository sadewbagya58-cyber/NexStock (0 published releases / 0 tags).
-    // Set installerUrl only after a verified installer asset is published to GitHub Releases.
+    // Published GitHub Pre-release v0.1.0-beta.1 on sadewbagya58-cyber/NexStock.
+    // UNSIGNED BETA: Installer is NotSigned (no Authenticode code signing certificate).
     const NEXSTOCK_DESKTOP_RELEASE = {
-      status: 'PREPARING',
+      status: 'UNSIGNED_BETA',
+      tag: 'v0.1.0-beta.1',
       version: '0.1.0',
       platform: 'Windows 10 / 11 (64-bit)',
-      architecture: 'x64',
+      architecture: 'x64 (64-bit)',
       installerFormat: 'Windows NSIS Setup (.exe)',
-      installerUrl: null,
-      releasePageUrl: null
+      fileName: 'NexStock_0.1.0_x64-setup.exe',
+      fileSizeDisplay: '5.19 MB (5,436,860 bytes)',
+      publisherStatus: 'NOT SIGNED / UNVERIFIED',
+      sha256: 'E68AE51236994D34DECD46E5169777C6D921C973F7B2F612E6B960EB962F75BD',
+      installerUrl: 'https://github.com/sadewbagya58-cyber/NexStock/releases/download/v0.1.0-beta.1/NexStock_0.1.0_x64-setup.exe',
+      checksumsUrl: 'https://github.com/sadewbagya58-cyber/NexStock/releases/download/v0.1.0-beta.1/SHA256SUMS.txt',
+      releasePageUrl: 'https://github.com/sadewbagya58-cyber/NexStock/releases/tag/v0.1.0-beta.1'
     };
+
+    function copyDesktopSha256() {
+      const hash = NEXSTOCK_DESKTOP_RELEASE.sha256 || '';
+      if (!hash) return;
+      const btn = typeof document !== 'undefined' ? document.getElementById('btnCopyDesktopSha256') : null;
+      const markCopied = () => {
+        if (btn) {
+          btn.textContent = 'Copied SHA-256';
+          setTimeout(() => {
+            if (btn) btn.textContent = 'Copy SHA-256';
+          }, 2200);
+        }
+        if (typeof showToast === 'function') {
+          showToast('SHA-256 checksum copied to clipboard.', 'success');
+        }
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(hash).then(markCopied).catch(() => {
+          fallbackCopyText(hash, markCopied);
+        });
+      } else {
+        fallbackCopyText(hash, markCopied);
+      }
+    }
+
+    function fallbackCopyText(text, onDone) {
+      try {
+        if (typeof document === 'undefined') return;
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (typeof onDone === 'function') onDone();
+      } catch {
+        if (typeof showToast === 'function') {
+          showToast('Copy failed. Please copy the SHA-256 checksum manually.', 'warning');
+        }
+      }
+    }
 
     function renderDownloadView() {
       const container = document.getElementById('mainContainer');
       if (!container) return;
       const release = NEXSTOCK_DESKTOP_RELEASE;
-      const hasVerifiedInstaller = Boolean(
+      const hasReleaseInstaller = Boolean(
         release &&
         typeof release.installerUrl === 'string' &&
         /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/.+/i.test(release.installerUrl)
       );
       const isSignedIn = Boolean(state.token && state.tenantId);
 
-      const actionSectionHtml = hasVerifiedInstaller
+      const actionSectionHtml = hasReleaseInstaller
         ? `
+          <div class="download-notice-box" id="downloadUnsignedWarning">
+            <strong>UNSIGNED BETA:</strong> This installer is not digitally signed. Windows may show an Unknown Publisher or SmartScreen warning. Some Windows security configurations may block unsigned applications. Only download from official NexStock sources and verify the SHA-256 checksum.
+          </div>
+          <div class="download-sha-box">
+            <div style="min-width: 0; flex: 1 1 240px;">
+              <div class="download-meta-label">SHA-256 Checksum (${escapeHtml(release.fileName)})</div>
+              <div class="download-sha-code" id="desktopSha256Code">${escapeHtml(release.sha256)}</div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnCopyDesktopSha256" onclick="copyDesktopSha256()">
+              Copy SHA-256
+            </button>
+          </div>
           <div class="download-actions-row">
             <a href="${escapeHtml(release.installerUrl)}" class="btn btn-primary" id="btnDesktopDownloadAction" rel="noopener noreferrer">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              <span>Download for Windows (64-bit)</span>
+              <span>Download Windows 64-bit Installer (Unsigned Beta)</span>
             </a>
-            <button type="button" class="btn btn-secondary" onclick="renderView('${isSignedIn ? 'dashboard' : 'welcome'}')">
-              ${isSignedIn ? 'Back to Dashboard' : 'Back to Overview'}
-            </button>
+            <a href="${escapeHtml(release.releasePageUrl)}" class="btn btn-secondary" id="btnDesktopReleaseNotes" target="_blank" rel="noopener noreferrer">
+              Release Notes (${escapeHtml(release.tag)})
+            </a>
+            <a href="${escapeHtml(release.checksumsUrl)}" class="btn btn-secondary" id="btnDesktopChecksumsLink" target="_blank" rel="noopener noreferrer">
+              SHA256SUMS.txt
+            </a>
           </div>
         `
         : `
           <div class="download-notice-box" id="downloadPreparingNotice">
-            <strong>Preparing Download &mdash; Official Release Pending:</strong> No signed Windows installer package has been published to the official NexStock GitHub Releases feed yet. To ensure you only receive an authentic, verified build, direct installer downloads are temporarily held until release publication completes.
+            <strong>Preparing Download &mdash; Official Release Pending:</strong> No Windows installer package has been published to the official NexStock GitHub Releases feed yet. Direct installer downloads are temporarily held until release publication completes.
           </div>
           <div class="download-actions-row">
             <button type="button" class="btn btn-secondary" id="btnDesktopDownloadAction" disabled aria-disabled="true">
@@ -9721,10 +9812,10 @@
 
           <div class="landing-hero" style="padding-top: 20px; padding-bottom: 28px;">
             <div class="landing-pill">
-              Official Desktop Client &bull; Windows 10 / 11 (64-bit)
+              Unsigned Beta Pre-release &bull; Windows 10 / 11 (64-bit)
             </div>
             <h1 class="landing-title">
-              NexStock Desktop for <span class="landing-title-accent">Windows 10 &amp; 11</span>
+              NexStock Desktop v${escapeHtml(release.version)} for <span class="landing-title-accent">Windows 10 &amp; 11</span>
             </h1>
             <p class="landing-subtitle">
               Built for dedicated retail and wholesale counters. Run NexStock with an embedded local SQLite database, crash-safe offline POS queuing, Windows DPAPI session protection, and automatic cloud sync.
@@ -9735,29 +9826,43 @@
             <div class="download-status-header">
               <div>
                 <h2 style="font-size: 20px; font-weight: 800; color: var(--text-primary); margin-bottom: 4px;">
-                  NexStock Desktop Installer (64-bit)
+                  NexStock Desktop v${escapeHtml(release.version)} (64-bit)
                 </h2>
                 <p style="font-size: 13.5px; color: var(--text-secondary);">
-                  Native Tauri v2 desktop runtime for Windows 10 and Windows 11 (x64)
+                  Native Tauri v2 desktop runtime for Windows 10 and Windows 11 (64-bit)
                 </p>
               </div>
-              <span class="badge-pill ${hasVerifiedInstaller ? 'badge-green' : 'badge-yellow'}" id="downloadReleaseStatusBadge">
-                ${hasVerifiedInstaller ? 'Verified Release Ready' : 'Preparing Download'}
+              <span class="badge-pill badge-yellow" id="downloadReleaseStatusBadge">
+                ${hasReleaseInstaller ? 'Unsigned Beta &bull; Not Digitally Signed' : 'Preparing Download'}
               </span>
             </div>
 
             <div class="download-meta-grid">
               <div class="download-meta-item">
-                <div class="download-meta-label">Target OS</div>
-                <div class="download-meta-value">${escapeHtml(release.platform)}</div>
+                <div class="download-meta-label">Version &amp; Release</div>
+                <div class="download-meta-value">NexStock Desktop v${escapeHtml(release.version)} (${escapeHtml(release.tag)})</div>
+              </div>
+              <div class="download-meta-item">
+                <div class="download-meta-label">Platform &amp; Architecture</div>
+                <div class="download-meta-value">${escapeHtml(release.platform)} &bull; ${escapeHtml(release.architecture)}</div>
+              </div>
+              <div class="download-meta-item">
+                <div class="download-meta-label">Installer File Size</div>
+                <div class="download-meta-value">${escapeHtml(release.fileSizeDisplay)}</div>
+              </div>
+              <div class="download-meta-item">
+                <div class="download-meta-label">Publisher Verification</div>
+                <div class="download-meta-value" id="downloadPublisherStatus" style="color: var(--status-warning);">${escapeHtml(release.publisherStatus)}</div>
               </div>
               <div class="download-meta-item">
                 <div class="download-meta-label">Package Format</div>
                 <div class="download-meta-value">${escapeHtml(release.installerFormat)}</div>
               </div>
               <div class="download-meta-item">
-                <div class="download-meta-label">Target Version</div>
-                <div class="download-meta-value">v${escapeHtml(release.version)} (${escapeHtml(release.architecture)})</div>
+                <div class="download-meta-label">GitHub Pre-release</div>
+                <div class="download-meta-value">
+                  <a href="${escapeHtml(release.releasePageUrl)}" target="_blank" rel="noopener noreferrer" style="color: var(--accent-primary); text-decoration: none; font-weight: 600;">${escapeHtml(release.tag)} &nearr;</a>
+                </div>
               </div>
             </div>
 
