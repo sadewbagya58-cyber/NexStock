@@ -17027,13 +17027,7 @@
     const posBgVerifyInFlight = new Set();
     function verifyPosBatchStockInBackground(product, allocatedBatchId) {
       if (!product?.id || !state.warehouseId || posBgVerifyInFlight.has(product.id)) return;
-      if (item.serialId) {
-        item.qty = 1;
-        item.normalizedBaseQty = getCartLineBaseQty(item, 1);
-        showToast(`Serial unit "${item.serialNumber || item.name}" is locked at quantity 1.`, 'warning', { category: 'pos-cart-feedback' });
-        renderPosCartPanel();
-        return;
-      }
+      const cartGen = posCartGeneration;
       posBgVerifyInFlight.add(product.id);
       const lookupCode = product.primaryBarcode || product.sku;
       if (!lookupCode) {
@@ -17363,13 +17357,7 @@
       const p = (state.posCachedProducts || []).find(x => x.id === productId);
       if (!p) return;
       const actionSeq = ++posCartActionSeq;
-      if (item.serialId) {
-        item.qty = 1;
-        item.normalizedBaseQty = getCartLineBaseQty(item, 1);
-        showToast(`Serial unit "${item.serialNumber || item.name}" is locked at quantity 1.`, 'warning', { category: 'pos-cart-feedback' });
-        renderPosCartPanel();
-        return;
-      }
+      const cartGen = posCartGeneration;
 
       if (cardEl && cardEl.classList) {
         cardEl.classList.add('pos-card-added-flash');
@@ -17494,18 +17482,28 @@
       if (!container || container.dataset.posCatalogDelegated === '1') return;
       container.dataset.posCatalogDelegated = '1';
       container.addEventListener('click', (e) => {
-        const card = e.target.closest('.pos-product-card[data-product-id]');
+        const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : e.target?.parentElement;
+        const card = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.pos-product-card[data-product-id]') : null;
         if (!card || !container.contains(card)) return;
         const pid = card.getAttribute('data-product-id');
-        if (pid) handlePosProductCardClick(pid, card);
+        if (pid) {
+          Promise.resolve(handlePosProductCardClick(pid, card)).catch((err) => {
+            console.error('[POS] Product card click failed:', err);
+          });
+        }
       });
       container.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter' && e.key !== ' ') return;
-        const card = e.target.closest('.pos-product-card[data-product-id]');
+        const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : e.target?.parentElement;
+        const card = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.pos-product-card[data-product-id]') : null;
         if (!card || !container.contains(card)) return;
         e.preventDefault();
         const pid = card.getAttribute('data-product-id');
-        if (pid) handlePosProductCardClick(pid, card);
+        if (pid) {
+          Promise.resolve(handlePosProductCardClick(pid, card)).catch((err) => {
+            console.error('[POS] Product card keydown failed:', err);
+          });
+        }
       });
     }
 
