@@ -175,6 +175,7 @@ export type AuthViewId = (typeof AUTH_VIEW_IDS)[number];
 
 export const ALL_SPA_VIEW_IDS = [
   ...AUTH_VIEW_IDS,
+  'download',
   'dashboard',
   'products',
   'pricing',

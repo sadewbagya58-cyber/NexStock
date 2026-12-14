@@ -7,8 +7,8 @@
       "destination": "https://nexstock-vu5i.onrender.com/v1/:path*"
     },
     {
-      "source": "/((?!.*\\.[a-zA-Z0-9]+$).*)",
-      "destination": "/index.html"
+      "source": "/((?!v1/|.*\\.[a-zA-Z0-9]+$).*)",
+      "destination": "/"
     }
   ]
 }

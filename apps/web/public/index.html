@@ -3094,6 +3094,127 @@
       background: var(--bg-surface);
     }
 
+    .btn-download {
+      background: var(--accent-light);
+      color: var(--accent-primary);
+      border-color: rgba(37, 99, 235, 0.28);
+      font-weight: 600;
+      gap: 6px;
+      white-space: nowrap;
+    }
+
+    .btn-download:hover {
+      background: rgba(37, 99, 235, 0.14);
+      border-color: var(--accent-primary);
+      color: var(--accent-hover);
+    }
+
+    .btn-download.active {
+      background: var(--accent-primary);
+      border-color: var(--accent-primary);
+      color: #FFFFFF;
+    }
+
+    [data-theme="dark"] .btn-download {
+      background: rgba(59, 130, 246, 0.16);
+      border-color: rgba(96, 165, 250, 0.35);
+      color: #93C5FD;
+    }
+
+    [data-theme="dark"] .btn-download:hover {
+      background: rgba(59, 130, 246, 0.26);
+      border-color: #60A5FA;
+      color: #DBEAFE;
+    }
+
+    [data-theme="dark"] .btn-download.active {
+      background: var(--accent-primary);
+      border-color: var(--accent-primary);
+      color: #FFFFFF;
+    }
+
+    .download-status-card {
+      background: var(--surface-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: var(--shadow-lg);
+      max-width: 840px;
+      margin: 0 auto 44px;
+      text-align: left;
+    }
+
+    .download-status-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+
+    .download-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin: 18px 0 22px;
+    }
+
+    .download-meta-item {
+      background: var(--bg-primary);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 12px 14px;
+      min-width: 0;
+    }
+
+    .download-meta-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .download-meta-value {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+
+    .download-notice-box {
+      background: var(--bg-primary);
+      border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--status-warning);
+      border-radius: 10px;
+      padding: 14px 16px;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--text-secondary);
+      margin-bottom: 20px;
+    }
+
+    .download-actions-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .download-actions-row .btn[disabled] {
+      opacity: 0.72;
+      cursor: not-allowed;
+    }
+
+    .download-specs-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 20px;
+      margin-bottom: 48px;
+    }
+
     @media (max-width: 1120px) {
       .landing-pricing-grid,
       .landing-features-grid {
@@ -3105,8 +3226,13 @@
       .landing-nav-anchor {
         display: none;
       }
-      .landing-offline-grid {
+      .landing-offline-grid,
+      .download-meta-grid,
+      .download-specs-grid {
         grid-template-columns: minmax(0, 1fr);
+      }
+      .download-status-card {
+        padding: 20px 16px;
       }
     }
 
@@ -3629,6 +3755,11 @@
       .modal-footer .btn {
         flex: 1 1 auto;
       }
+      #btnLandingDownload, #btnLandingSignIn, #btnLandingGetStarted {
+        padding: 8px 12px;
+        font-size: 12.5px;
+        min-height: 44px;
+      }
     }
 
     /* Small Mobile Screen Media Query */
@@ -3665,11 +3796,6 @@
       }
       .empty-state-card {
         padding: 24px 12px;
-      }
-      #btnLandingSignIn, #btnLandingGetStarted {
-        padding: 8px 12px;
-        font-size: 12px;
-        min-height: 44px;
       }
       .pos-product-grid {
         grid-template-columns: 1fr !important;
@@ -3723,12 +3849,17 @@
       .kpi-grid {
         grid-template-columns: 1fr !important;
       }
+      #btnLandingDownload,
       #btnLandingSignIn,
       #btnLandingGetStarted {
         padding: 6px 8px !important;
         font-size: 11.5px !important;
         min-height: 44px;
         white-space: nowrap;
+      }
+      #btnLandingDownload svg {
+        width: 12px;
+        height: 12px;
       }
       .pos-product-grid {
         grid-template-columns: 1fr !important;
@@ -4265,11 +4396,10 @@
         grid-template-columns: minmax(0, 1fr);
       }
       header.topbar {
-        padding: 0 10px;
-        gap: 6px;
+        padding: 0;
       }
       #topbarAuthActions {
-        gap: 4px !important;
+        gap: 6px !important;
         min-width: 0;
       }
       #topbarAuthActions .btn-sm {
@@ -4277,8 +4407,59 @@
         font-size: 11.5px;
         white-space: nowrap;
       }
+      #btnLandingDownload {
+        gap: 4px;
+      }
       .legal-public-hide-xs {
         display: none !important;
+      }
+    }
+
+    @media (max-width: 440px) {
+      header.topbar.topbar-public-nav {
+        height: auto;
+        padding: 0;
+      }
+      header.topbar.topbar-public-nav .topbar-primary-row {
+        flex-wrap: wrap;
+        height: auto;
+        padding: 8px 12px;
+        gap: 8px;
+      }
+      header.topbar.topbar-public-nav .brand-section {
+        order: 1;
+      }
+      header.topbar.topbar-public-nav .topbar-actions {
+        display: contents;
+      }
+      header.topbar.topbar-public-nav #btnThemeToggle {
+        order: 2;
+        margin-left: auto;
+        width: 44px;
+        min-width: 44px;
+        height: 44px;
+        min-height: 44px;
+        padding: 0;
+      }
+      header.topbar.topbar-public-nav #topbarAuthActions {
+        order: 3;
+        width: 100%;
+        flex-basis: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px !important;
+        padding-top: 8px;
+        border-top: 1px solid var(--border-subtle);
+      }
+      header.topbar.topbar-public-nav #topbarAuthActions .btn {
+        flex: 1 1 0;
+        min-width: 0;
+        justify-content: center;
+        min-height: 44px;
+        padding: 8px 6px !important;
+        font-size: 12px !important;
+        white-space: nowrap;
       }
     }
 
@@ -5118,6 +5299,7 @@
     // Valid Application Views & Route Resolver
     const VALID_VIEWS = [
       'welcome',
+      'download',
       'login',
       'signup',
       'forgot-password',
@@ -5172,6 +5354,8 @@
       'cookie-notice'
     ];
 
+    const PUBLIC_DOWNLOAD_VIEWS = ['download'];
+
     function normalizePublicLegalRoute(routeSegment) {
       const clean = String(routeSegment || '').trim().toLowerCase();
       if (!clean) return null;
@@ -5186,13 +5370,13 @@
     function getRouteFromLocation() {
       if (typeof window === 'undefined' || !window.location) return null;
       const rawHash = (window.location.hash || '').replace(/^#\/?/, '').trim();
-      const hashView = rawHash.split('?')[0].trim();
+      const hashView = rawHash.split('?')[0].replace(/\/+$/, '').trim();
       const normalizedHashLegal = normalizePublicLegalRoute(hashView);
       if (normalizedHashLegal) return normalizedHashLegal;
       if (hashView && VALID_VIEWS.includes(hashView)) {
         return hashView;
       }
-      const pathname = (window.location.pathname || '').replace(/^\//, '').split('?')[0].trim();
+      const pathname = (window.location.pathname || '').replace(/^\/+|\/+$/g, '').split('?')[0].trim();
       const normalizedPathLegal = normalizePublicLegalRoute(pathname);
       if (normalizedPathLegal) return normalizedPathLegal;
       if (pathname && VALID_VIEWS.includes(pathname)) {
@@ -6998,7 +7182,7 @@
     // Phase 5.0 Authentication & Session Management
     // =========================================================================
 
-    const AUTH_VIEWS = ['welcome', 'login', 'signup', 'forgot-password', 'onboard-business', 'tenant-select', 'accept-invitation', 'membership-restricted', 'legal', 'privacy-policy', 'terms', 'account-deletion', 'cookie-notice'];
+    const AUTH_VIEWS = ['welcome', 'download', 'login', 'signup', 'forgot-password', 'onboard-business', 'tenant-select', 'accept-invitation', 'membership-restricted', 'legal', 'privacy-policy', 'terms', 'account-deletion', 'cookie-notice'];
 
     // Background non-blocking hydration for fallback warehouse & POS register (BUG-048)
     const _inFlightRegistersByBranch = new Map();
@@ -8279,7 +8463,7 @@
     };
 
     function canAccessView(viewName) {
-      if (AUTH_VIEWS.includes(viewName) || PUBLIC_LEGAL_VIEWS.includes(viewName)) return true;
+      if (AUTH_VIEWS.includes(viewName) || PUBLIC_LEGAL_VIEWS.includes(viewName) || PUBLIC_DOWNLOAD_VIEWS.includes(viewName)) return true;
       if (viewName === 'platform-admin') {
         return Boolean(state.user && state.user.isPlatformAdmin === true);
       }
@@ -8815,18 +8999,37 @@
         }
       } catch {}
 
-      // Synchronize URL hash for browser history & bookmarking without full reloads (preserving query parameters)
+      // Synchronize URL path/hash for browser history & bookmarking without full reloads (preserving query parameters)
       if (typeof window !== 'undefined' && window.location) {
+        const isHttpOrigin = !isDesktopNativeRuntime() && (window.location.protocol === 'http:' || window.location.protocol === 'https:');
+        const currentPathname = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
         const rawHash = (window.location.hash || '').replace(/^#\/?/, '').trim();
         const currentRoute = rawHash.split('?')[0].trim();
-        if (currentRoute !== viewName && !options.fromHashChange) {
+        if (!options.fromHashChange) {
           try {
-            if (options.pushHistory && window.history && window.history.pushState) {
-              window.history.pushState(null, '', '#' + viewName);
-            } else if (window.history && window.history.replaceState) {
-              window.history.replaceState(null, '', '#' + viewName);
-            } else {
-              window.location.hash = '#' + viewName;
+            if (viewName === 'download' && isHttpOrigin) {
+              if (currentPathname !== '/download' || window.location.hash) {
+                if (options.pushHistory && window.history && window.history.pushState) {
+                  window.history.pushState(null, '', '/download');
+                } else if (window.history && window.history.replaceState) {
+                  window.history.replaceState(null, '', '/download');
+                }
+              }
+            } else if (currentPathname === '/download' && isHttpOrigin) {
+              const targetUrl = viewName === 'welcome' ? '/' : ('/#' + viewName);
+              if (options.pushHistory && window.history && window.history.pushState) {
+                window.history.pushState(null, '', targetUrl);
+              } else if (window.history && window.history.replaceState) {
+                window.history.replaceState(null, '', targetUrl);
+              }
+            } else if (currentRoute !== viewName) {
+              if (options.pushHistory && window.history && window.history.pushState) {
+                window.history.pushState(null, '', '#' + viewName);
+              } else if (window.history && window.history.replaceState) {
+                window.history.replaceState(null, '', '#' + viewName);
+              } else {
+                window.location.hash = '#' + viewName;
+              }
             }
           } catch {
             // Safe fallback
@@ -8835,7 +9038,15 @@
       }
 
       const isPublicLegalStandalone = PUBLIC_LEGAL_VIEWS.includes(viewName) && (!state.token || !state.tenantId);
-      const isAuthView = isPublicLegalStandalone || (AUTH_VIEWS.includes(viewName) && !PUBLIC_LEGAL_VIEWS.includes(viewName));
+      const isPublicDownloadStandalone = PUBLIC_DOWNLOAD_VIEWS.includes(viewName) && (!state.token || !state.tenantId);
+      const isAuthView = isPublicLegalStandalone || isPublicDownloadStandalone || (AUTH_VIEWS.includes(viewName) && !PUBLIC_LEGAL_VIEWS.includes(viewName) && !PUBLIC_DOWNLOAD_VIEWS.includes(viewName));
+      const topbarEl = document.querySelector('header.topbar');
+      if (topbarEl) {
+        topbarEl.classList.toggle(
+          'topbar-public-nav',
+          Boolean(isPublicLegalStandalone || isPublicDownloadStandalone || viewName === 'welcome')
+        );
+      }
       const sidebar = document.querySelector('aside.sidebar');
       const topbarContext = document.getElementById('topbarContext');
       const topbarAuthActions = document.getElementById('topbarAuthActions');
@@ -8870,8 +9081,27 @@
             topbarAuthActions.style.display = 'flex';
             topbarAuthActions.innerHTML = `
               <button type="button" class="btn btn-secondary btn-sm" onclick="renderView(resolveUnauthenticatedEntryView())">Home</button>
+              <a href="/download" class="btn btn-download btn-sm legal-public-hide-xs" id="btnLegalDownload" onclick="handleDownloadNavClick(event)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span>Download</span>
+              </a>
               <button type="button" class="btn btn-secondary btn-sm" onclick="renderView('login')">Sign In</button>
               <button type="button" class="btn btn-primary btn-sm legal-public-hide-xs" onclick="renderView('signup')">Get Started</button>
+            `;
+          }
+        } else if (isPublicDownloadStandalone) {
+          if (topbarAuthActions) {
+            topbarAuthActions.style.display = 'flex';
+            topbarAuthActions.innerHTML = `
+              <button type="button" class="landing-nav-anchor" onclick="navigateLandingSection('landingCapabilitiesSection')">Capabilities</button>
+              <button type="button" class="landing-nav-anchor" onclick="navigateLandingSection('landingOfflineSection')">Offline</button>
+              <button type="button" class="landing-nav-anchor" onclick="navigateLandingSection('landingPricingSection')">Pricing</button>
+              <a href="/download" class="btn btn-download btn-sm active" id="btnLandingDownload" aria-current="page" onclick="handleDownloadNavClick(event)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span>Download</span>
+              </a>
+              <button class="btn btn-secondary btn-sm" id="btnLandingSignIn" onclick="renderView('login')">Sign In</button>
+              <button class="btn btn-primary btn-sm" id="btnLandingGetStarted" onclick="renderView('signup')">Get Started</button>
             `;
           }
         } else if (viewName === 'onboard-business' || viewName === 'tenant-select' || viewName === 'membership-restricted') {
@@ -8889,6 +9119,10 @@
               <button type="button" class="landing-nav-anchor" onclick="scrollLandingTo('landingCapabilitiesSection')">Capabilities</button>
               <button type="button" class="landing-nav-anchor" onclick="scrollLandingTo('landingOfflineSection')">Offline</button>
               <button type="button" class="landing-nav-anchor" onclick="scrollLandingTo('landingPricingSection')">Pricing</button>
+              <a href="/download" class="btn btn-download btn-sm" id="btnLandingDownload" onclick="handleDownloadNavClick(event)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span>Download</span>
+              </a>
               <button class="btn btn-secondary btn-sm" id="btnLandingSignIn" onclick="renderView('login')">Sign In</button>
               <button class="btn btn-primary btn-sm" id="btnLandingGetStarted" onclick="renderView('signup')">Get Started</button>
             `;
@@ -8930,6 +9164,7 @@
 
       switch (viewName) {
         case 'welcome': renderWelcomeView(); break;
+        case 'download': renderDownloadView(); break;
         case 'login': renderLoginView(); break;
         case 'signup': renderSignUpView(); break;
         case 'forgot-password': renderForgotPasswordView(); break;
@@ -9024,13 +9259,14 @@
 
     function handleBrowserRouteSync() {
       const hashView = getRouteFromLocation();
-      if (hashView && hashView !== state.activeView) {
-        if (AUTH_VIEWS.includes(hashView) || PUBLIC_LEGAL_VIEWS.includes(hashView)) {
-          renderView(hashView, { fromHashChange: true });
+      const targetView = hashView || ((!state.token) ? resolveUnauthenticatedEntryView() : (state.tenantId ? resolveDefaultLandingView() : null));
+      if (targetView && targetView !== state.activeView) {
+        if (AUTH_VIEWS.includes(targetView) || PUBLIC_LEGAL_VIEWS.includes(targetView) || PUBLIC_DOWNLOAD_VIEWS.includes(targetView)) {
+          renderView(targetView, { fromHashChange: true });
         } else if (state.token && state.tenantId) {
-          renderView(hashView, { fromHashChange: true });
+          renderView(targetView, { fromHashChange: true });
         } else if (state.isInitializing) {
-          state.pendingTargetView = hashView;
+          state.pendingTargetView = targetView;
         }
       }
     }
@@ -9046,6 +9282,26 @@
       const el = document.getElementById(sectionId);
       if (el && typeof el.scrollIntoView === 'function') {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+
+    function navigateLandingSection(sectionId) {
+      if (state.activeView !== 'welcome') {
+        renderView('welcome', { pushHistory: true });
+      }
+      setTimeout(() => scrollLandingTo(sectionId), 30);
+    }
+
+    function handleDownloadNavClick(event) {
+      if (event) {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || (typeof event.button === 'number' && event.button !== 0)) {
+          return;
+        }
+        event.preventDefault();
+      }
+      renderView('download', { pushHistory: true });
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     }
 
@@ -9385,6 +9641,7 @@
               <span>NexStock SaaS</span>
             </div>
             <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+              <a href="/download" class="landing-nav-anchor" style="display:inline-block;text-decoration:none;" onclick="handleDownloadNavClick(event)">Download Desktop</a>
               <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="renderView('legal')">Legal Center</button>
               <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="openLandingLegalModal('terms')">Terms</button>
               <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="openLandingLegalModal('privacy')">Privacy</button>
@@ -9395,6 +9652,196 @@
             </div>
             <div>
               &copy; 2026 NexStock &bull; Individual / Sole Owner (Unregistered) &bull; Mon–Sat 08:30–18:00 IST
+            </div>
+          </footer>
+        </div>
+      `;
+    }
+
+    // Verified against GitHub repository sadewbagya58-cyber/NexStock (0 published releases / 0 tags).
+    // Set installerUrl only after a verified installer asset is published to GitHub Releases.
+    const NEXSTOCK_DESKTOP_RELEASE = {
+      status: 'PREPARING',
+      version: '0.1.0',
+      platform: 'Windows 10 / 11 (64-bit)',
+      architecture: 'x64',
+      installerFormat: 'Windows NSIS Setup (.exe)',
+      installerUrl: null,
+      releasePageUrl: null
+    };
+
+    function renderDownloadView() {
+      const container = document.getElementById('mainContainer');
+      if (!container) return;
+      const release = NEXSTOCK_DESKTOP_RELEASE;
+      const hasVerifiedInstaller = Boolean(
+        release &&
+        typeof release.installerUrl === 'string' &&
+        /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/.+/i.test(release.installerUrl)
+      );
+      const isSignedIn = Boolean(state.token && state.tenantId);
+
+      const actionSectionHtml = hasVerifiedInstaller
+        ? `
+          <div class="download-actions-row">
+            <a href="${escapeHtml(release.installerUrl)}" class="btn btn-primary" id="btnDesktopDownloadAction" rel="noopener noreferrer">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              <span>Download for Windows (64-bit)</span>
+            </a>
+            <button type="button" class="btn btn-secondary" onclick="renderView('${isSignedIn ? 'dashboard' : 'welcome'}')">
+              ${isSignedIn ? 'Back to Dashboard' : 'Back to Overview'}
+            </button>
+          </div>
+        `
+        : `
+          <div class="download-notice-box" id="downloadPreparingNotice">
+            <strong>Preparing Download &mdash; Official Release Pending:</strong> No signed Windows installer package has been published to the official NexStock GitHub Releases feed yet. To ensure you only receive an authentic, verified build, direct installer downloads are temporarily held until release publication completes.
+          </div>
+          <div class="download-actions-row">
+            <button type="button" class="btn btn-secondary" id="btnDesktopDownloadAction" disabled aria-disabled="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              <span>Preparing Download (Coming Soon)</span>
+            </button>
+            <button type="button" class="btn btn-primary" onclick="renderView('${isSignedIn ? 'pos-checkout' : 'signup'}')">
+              ${isSignedIn ? 'Open Web POS Checkout' : 'Use Web &amp; PWA Now'}
+            </button>
+            <button type="button" class="btn btn-secondary" onclick="navigateLandingSection('landingPricingSection')">
+              View Pricing Plans
+            </button>
+          </div>
+        `;
+
+      container.innerHTML = `
+        <div class="landing-wrapper" id="downloadPageRoot">
+          <div style="margin-bottom: 12px;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="renderView('${isSignedIn ? 'dashboard' : 'welcome'}')">
+              &larr; ${isSignedIn ? 'Back to Workspace' : 'Back to NexStock Home'}
+            </button>
+          </div>
+
+          <div class="landing-hero" style="padding-top: 20px; padding-bottom: 28px;">
+            <div class="landing-pill">
+              Official Desktop Client &bull; Windows 10 / 11 (64-bit)
+            </div>
+            <h1 class="landing-title">
+              NexStock Desktop for <span class="landing-title-accent">Windows 10 &amp; 11</span>
+            </h1>
+            <p class="landing-subtitle">
+              Built for dedicated retail and wholesale counters. Run NexStock with an embedded local SQLite database, crash-safe offline POS queuing, Windows DPAPI session protection, and automatic cloud sync.
+            </p>
+          </div>
+
+          <div class="download-status-card">
+            <div class="download-status-header">
+              <div>
+                <h2 style="font-size: 20px; font-weight: 800; color: var(--text-primary); margin-bottom: 4px;">
+                  NexStock Desktop Installer (64-bit)
+                </h2>
+                <p style="font-size: 13.5px; color: var(--text-secondary);">
+                  Native Tauri v2 desktop runtime for Windows 10 and Windows 11 (x64)
+                </p>
+              </div>
+              <span class="badge-pill ${hasVerifiedInstaller ? 'badge-green' : 'badge-yellow'}" id="downloadReleaseStatusBadge">
+                ${hasVerifiedInstaller ? 'Verified Release Ready' : 'Preparing Download'}
+              </span>
+            </div>
+
+            <div class="download-meta-grid">
+              <div class="download-meta-item">
+                <div class="download-meta-label">Target OS</div>
+                <div class="download-meta-value">${escapeHtml(release.platform)}</div>
+              </div>
+              <div class="download-meta-item">
+                <div class="download-meta-label">Package Format</div>
+                <div class="download-meta-value">${escapeHtml(release.installerFormat)}</div>
+              </div>
+              <div class="download-meta-item">
+                <div class="download-meta-label">Target Version</div>
+                <div class="download-meta-value">v${escapeHtml(release.version)} (${escapeHtml(release.architecture)})</div>
+              </div>
+            </div>
+
+            ${actionSectionHtml}
+          </div>
+
+          <div class="landing-features-grid">
+            <div class="landing-feature-box">
+              <div class="landing-feature-icon">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
+              </div>
+              <h3 class="landing-feature-title">Embedded Local SQLite</h3>
+              <p class="landing-feature-desc">
+                Persists product catalog, cashier shift state, and queued offline Cash POS sales in an encrypted local SQLite store for durable counter operation.
+              </p>
+            </div>
+
+            <div class="landing-feature-box">
+              <div class="landing-feature-icon">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+              </div>
+              <h3 class="landing-feature-title">Offline Outbox &amp; Sync</h3>
+              <p class="landing-feature-desc">
+                Automatically queues offline counter activity and reconciles with the NexStock API when connectivity returns, with sync queue visibility (<code>Ctrl+Shift+S</code>).
+              </p>
+            </div>
+
+            <div class="landing-feature-box">
+              <div class="landing-feature-icon">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+              </div>
+              <h3 class="landing-feature-title">Windows DPAPI Security</h3>
+              <p class="landing-feature-desc">
+                Protects refresh sessions using native Windows DPAPI credential storage while keeping short-lived access tokens strictly in memory.
+              </p>
+            </div>
+
+            <div class="landing-feature-box">
+              <div class="landing-feature-icon">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+              </div>
+              <h3 class="landing-feature-title">Counter Hardware Ready</h3>
+              <p class="landing-feature-desc">
+                Supports USB/HID barcode scanners, <code>F11</code> fullscreen counter mode, dark/light themes (<code>Ctrl+Shift+T</code>), and 58mm/80mm/A4 receipt printing.
+              </p>
+            </div>
+          </div>
+
+          <div class="download-specs-grid">
+            <div class="landing-feature-box">
+              <h3 class="landing-feature-title">System Requirements</h3>
+              <ul class="landing-pricing-features" style="margin-bottom: 0;">
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Windows 10 or Windows 11 (64-bit / x64 architecture)</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Microsoft Edge WebView2 Runtime (auto-bootstrapped during install)</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Per-user installation (no administrator elevation required)</li>
+                <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg> Internet access for initial sign-in and cloud synchronization</li>
+              </ul>
+            </div>
+
+            <div class="landing-feature-box">
+              <h3 class="landing-feature-title">Plan &amp; Browser Availability</h3>
+              <p class="landing-feature-desc" style="margin-bottom: 12px;">
+                Embedded SQLite desktop offline POS is included with <strong>Scale</strong> and <strong>Enterprise</strong> plans. All plans can run NexStock immediately in any modern browser, and <strong>Growth+</strong> includes PWA offline Cash POS via IndexedDB.
+              </p>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="navigateLandingSection('landingOfflineSection')">Compare PWA vs Desktop</button>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="renderView('login')">Sign In to Web App</button>
+              </div>
+            </div>
+          </div>
+
+          <footer class="landing-footer">
+            <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--accent-primary);">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path></svg>
+              <span>NexStock Desktop</span>
+            </div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="renderView('welcome')">Home</button>
+              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="navigateLandingSection('landingPricingSection')">Pricing</button>
+              <button type="button" class="landing-nav-anchor" style="display:inline-block;" onclick="renderView('legal')">Legal Center</button>
+              <a href="mailto:sadewbagya58@gmail.com" style="color: var(--accent-primary); font-weight: 600; text-decoration: none;">sadewbagya58@gmail.com</a>
+            </div>
+            <div>
+              &copy; 2026 NexStock &bull; Windows 10/11 64-bit Desktop
             </div>
           </footer>
         </div>

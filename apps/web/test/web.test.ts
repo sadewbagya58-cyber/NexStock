@@ -123,21 +123,24 @@ describe('@nexstock/web — Deployment Configuration, SPA Routing & API URL Reso
       expect(config.rewrites.length).toBeGreaterThan(0);
 
       const spaRewrite = config.rewrites.find(
-        (r: { destination: string }) => r.destination === '/index.html',
+        (r: { destination: string }) => r.destination === '/',
       );
       expect(spaRewrite).toBeDefined();
 
       // Test regex pattern against SPA routes and static assets
       const pattern = new RegExp(`^${spaRewrite.source}$`);
 
-      // SPA navigation routes must be rewritten to /index.html
+      // SPA navigation routes must be rewritten to / (cleanUrls index.html)
+      expect(pattern.test('/download')).toBe(true);
+      expect(pattern.test('/legal')).toBe(true);
       expect(pattern.test('/inventory/products')).toBe(true);
       expect(pattern.test('/inventory/categories')).toBe(true);
       expect(pattern.test('/pos/checkout')).toBe(true);
       expect(pattern.test('/pos/shifts')).toBe(true);
       expect(pattern.test('/settings')).toBe(true);
 
-      // Static assets with extensions must NOT be rewritten to /index.html
+      // API proxy paths & static assets with extensions must NOT match the SPA fallback
+      expect(pattern.test('/v1/health/live')).toBe(false);
       expect(pattern.test('/favicon.ico')).toBe(false);
       expect(pattern.test('/assets/logo.png')).toBe(false);
       expect(pattern.test('/styles/app.css')).toBe(false);
